@@ -23,6 +23,7 @@ def normalize_unit(value):
     s=re.sub(r'\b(?:SOC|organic\s+carbon|carbon)\b','',s,flags=re.I)
     s=re.sub(r'((?:Mg|mg|kg|t|g))\s*(?:SOC|organic\s+carbon|C)\s*(?=(?:ha|kg|g)(?:\b|\s*[-^])|/)',r'\1 ',s,flags=re.I)
     clean=re.sub(r'[\s^{}$·\\]','',s)
+    if clean.lower() in ('kgm-2','kg/m2','kgcm-2','kgc/m2'):return 'kg/m2'
     if clean in ('Mg/ha','Mgha-1','MgCha-1','MgC/ha'):return 'Mg/ha'
     if clean in ('mg/ha','mgha-1','mgCha-1','mgC/ha'):return 'mg/ha'
     z=clean.lower();z=z.replace('soil','').replace('dry','').replace('of','')
@@ -116,8 +117,8 @@ def normalize_local_background(row,inv):
 def metric_key(row):
     domain=row['outcome_domain'];unit=normalize_unit(row.get('unit_reported'));text=' '.join(str(row.get(k,'')) for k in ('outcome_metric','outcome_name_reported','measurement_basis')).casefold()
     if domain in ('SOC','MBC') and unit in ('g/kg aggregate','mg/kg aggregate','g/g aggregate'):return ('soil_organic_carbon_concentration' if domain=='SOC' else 'microbial_biomass_carbon_concentration'),'aggregate_mass'
-    if domain=='SOC' and unit in ('Mg/ha','kg/ha','mg/ha'):return 'soil_organic_carbon_stock','soil_area'
-    if domain=='SOC' and unit in ('g/kg','mg/kg','%'):return 'soil_organic_carbon_concentration','soil_mass'
+    if domain=='SOC' and unit in ('Mg/ha','kg/ha','mg/ha','kg/m2'):return 'soil_organic_carbon_stock','soil_area'
+    if domain=='SOC' and unit in ('g/kg','mg/kg','g/g','%'):return 'soil_organic_carbon_concentration','soil_mass'
     if domain=='MBC':return 'microbial_biomass_carbon_concentration','soil_mass'
     if domain=='WUE':
         if re.search(r'transpiration_efficiency|transpiration efficiency|\bTEg\b',text,re.I):return 'transpiration_efficiency_grain','grain / transpiration'

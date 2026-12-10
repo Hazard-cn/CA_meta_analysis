@@ -190,4 +190,13 @@ class Integrity(unittest.TestCase):
         b['stratum_dimensions']['aggregate_size_um']='20-200'
         self.assertFalse(cross_source_context(a,b))
 
+    def test_area_stock_and_mass_fraction_units_preserve_raw_scale(self):
+        from semantics import normalize_unit,metric_key
+        from gate import unit_info
+        for u in ('kg C m−2','kg SOC m^-2','kg/m2'):
+            self.assertEqual(normalize_unit(u),'kg/m2')
+            self.assertEqual(metric_key({'outcome_domain':'SOC','unit_reported':u,'outcome_metric':'stock','measurement_basis':'fixed depth'})[0],'soil_organic_carbon_stock')
+        self.assertEqual(unit_info('kg/m2'),('Mg/ha',10))
+        self.assertEqual(unit_info('g/g'),('g/kg',1000))
+
 if __name__=='__main__':unittest.main()

@@ -11,6 +11,8 @@ def norm(v):
 def unit_info(unit):
     u=norm(unit).replace('−','-').replace('–','-').replace('^','').replace(' ','').replace('·','').replace('⁻','-')
     if str(unit).strip().startswith('Mg') and u in ('mg/ha','mgha-1'):return 'Mg/ha',1
+    if u in ('kg/m2','kgm-2'):return 'Mg/ha',10
+    if u in ('g/g','gg-1'):return 'g/kg',1000
     groups=[('Mg/ha',1,{'t/ha','tha-1','tonne/ha','tonnes/ha'}),('Mg/ha',.001,{'kg/ha','kgha-1'}),('g/kg',1,{'g/kg','gkg-1'}),('g/kg',.001,{'mg/kg','mgkg-1'}),('mm',1,{'mm'}),('mm',10,{'cm'})]
     for canonical,factor,aliases in groups:
         if u in aliases:return canonical,factor
