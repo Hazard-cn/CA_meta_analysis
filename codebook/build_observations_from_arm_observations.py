@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""v2.5.0: build auditable, review-only pairs; never estimate effects.
+"""v2.6.0: build auditable, review-only pairs; never estimate effects.
 
 Usage:
   python build_observations_from_arm_observations.py --input-dir INPUT --output-dir NEW_DIR
@@ -9,6 +9,8 @@ observation_result_types.csv, and optional
 metadata_evidence.csv, plus arm_scopes.csv when aggregate scopes are present.
 Scope observations are retained in a separate pairing exclusion ledger and are
 never candidates for pair construction in this version.
+--review-delivery preserves structurally valid pending sources and excludes
+each pending paper from all numeric pair selection. The default remains strict.
 Definition/n provenance is required before those values
 can be used. NEW_DIR must not exist. All source files are opened read-only.
 The legacy three-positional-argument interface intentionally fails closed.
@@ -27,7 +29,7 @@ SCRIPTS_DIR = Path(__file__).resolve().parents[1] / "scripts"
 if str(SCRIPTS_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPTS_DIR))
 from path_safety import check_output_location
-from figure_pairing_bridge import validate_figure_pairing
+from figure_pairing_bridge import validate_figure_pairing, validate_review_delivery
 from numeric_contract import validate_numeric_contract
 from dependency_contract import dependency_issues_by_comparison
 from runoff_contract import validate_runoff
@@ -326,6 +328,9 @@ def prepare(row, ev, meta, indexes):
     reasons = []
     figure_proof = indexes.get("figure_pairing_provenance", {}).get(row["arm_observation_id"])
     pid, eid, aid = row.get("paper_id"), row.get("experiment_id"), row.get("arm_id")
+    source_pending = indexes.get("source_pending", {}).get(pid)
+    if source_pending:
+        reasons.append("source_pending: entire paper withheld from numeric pairing; see source_validation.json and pending_review.json")
     experiment, arm = indexes["experiments"].get(eid), indexes["treatment_arms"].get(aid)
     scope = indexes.get("arm_scopes", {}).get(aid)
     result_record = indexes["observation_result_types"][row["arm_observation_id"]]
@@ -394,7 +399,9 @@ def prepare(row, ev, meta, indexes):
     context["effect_cluster_id"] = row.get("effect_cluster_id", "")
     context["result_type"] = result_type
     values, notes = {}, []
-    if result_type != "mean" or scope or ev.get("statistic_level") in SCOPE_STATISTIC_LEVELS:
+    if source_pending:
+        notes.append("source_pending: original values and candidates retained; no standardization, n reconstruction or SD derivation")
+    elif result_type != "mean" or scope or ev.get("statistic_level") in SCOPE_STATISTIC_LEVELS:
         notes.append("excluded scope/non-mean values remain in core source records; no standardization, n reconstruction or SD derivation")
     else:
         try:
@@ -489,7 +496,7 @@ def make_pair(comp, ts, cs, obs_id, status, reason, context, indexes):
     return out, audit
 
 
-def prepare_inputs(tables, evidence_rows, metadata_rows=(), scope_rows=(), result_type_rows=None, *, source_dir=None):
+def prepare_inputs(tables, evidence_rows, metadata_rows=(), scope_rows=(), result_type_rows=None, *, source_dir=None, review_delivery=False):
     indexes = {name: unique_index(tables[name], PKS[name], name) for name in CORE_REQUIRED}
     indexes["arm_scopes"] = scope_index(scope_rows, indexes)
     indexes["observation_result_types"] = result_type_index(result_type_rows, indexes)
@@ -503,8 +510,16 @@ def prepare_inputs(tables, evidence_rows, metadata_rows=(), scope_rows=(), resul
         has_figure = (has_figure or (visual_path.is_file() and bool(_rows(visual_path)))
                       or (Path(source_dir) / "pairing_evidence_manifest.json").is_file()
                       or (Path(source_dir) / "paper_review.json").is_file())
-    indexes["figure_pairing_provenance"] = validate_figure_pairing(source_dir, tables, evidence_rows,
-        metadata_rows, scope_rows, result_type_rows) if source_dir is not None and has_figure else {}
+    if review_delivery:
+        if source_dir is None:
+            raise ValueError("review_delivery requires current source_dir; in-memory review labels cannot grant delivery")
+        delivery = validate_review_delivery(source_dir, tables, evidence_rows, metadata_rows, scope_rows, result_type_rows)
+        indexes["review_delivery"] = delivery
+        indexes["figure_pairing_provenance"] = delivery["figure_provenance"]
+        indexes["source_pending"] = delivery["source_pending"]
+    else:
+        indexes["figure_pairing_provenance"] = validate_figure_pairing(source_dir, tables, evidence_rows,
+            metadata_rows, scope_rows, result_type_rows) if source_dir is not None and has_figure else {}
     indexes["current_source_verified"] = source_dir is not None and has_figure
     ev_index = unique_index(evidence_rows, "arm_observation_id", "observation_evidence")
     unknown = set(ev_index) - set(indexes["arm_observations"])
@@ -517,9 +532,14 @@ def prepare_inputs(tables, evidence_rows, metadata_rows=(), scope_rows=(), resul
     return indexes, by_arm
 
 
-def pairing_exclusions(tables, evidence_rows, metadata_rows=(), scope_rows=(), result_type_rows=None, *, source_dir=None):
+def pairing_exclusions(tables, evidence_rows, metadata_rows=(), scope_rows=(), result_type_rows=None, *, source_dir=None, review_delivery=False):
     """Each aggregate/non-mean observation is retained, even without comparisons."""
-    _, by_arm = prepare_inputs(tables, evidence_rows, metadata_rows, scope_rows, result_type_rows, source_dir=source_dir)
+    _, by_arm = prepare_inputs(tables, evidence_rows, metadata_rows, scope_rows, result_type_rows,
+                              source_dir=source_dir, review_delivery=review_delivery)
+    return _pairing_exclusions_prepared(tables, by_arm)
+
+
+def _pairing_exclusions_prepared(tables, by_arm):
     exclusions = []
     for aid, records in by_arm.items():
         for record in records:
@@ -542,8 +562,13 @@ def pairing_exclusions(tables, evidence_rows, metadata_rows=(), scope_rows=(), r
     return sorted(exclusions, key=lambda row: row["arm_observation_id"])
 
 
-def build_pairs(tables, evidence_rows, metadata_rows=(), scope_rows=(), result_type_rows=None, *, source_dir=None):
-    indexes, by_arm = prepare_inputs(tables, evidence_rows, metadata_rows, scope_rows, result_type_rows, source_dir=source_dir)
+def build_pairs(tables, evidence_rows, metadata_rows=(), scope_rows=(), result_type_rows=None, *, source_dir=None, review_delivery=False):
+    indexes, by_arm = prepare_inputs(tables, evidence_rows, metadata_rows, scope_rows, result_type_rows,
+                                   source_dir=source_dir, review_delivery=review_delivery)
+    return _build_pairs_prepared(tables, indexes, by_arm)
+
+
+def _build_pairs_prepared(tables, indexes, by_arm):
     control_use = Counter((c.get("paper_id"), c.get("experiment_id"), c.get("control_arm_id"))
                           for c in tables["comparisons"] if c.get("comparator_eligible") == "yes")
     output, review = [], []
@@ -601,7 +626,7 @@ def write_csv(path, fields, rows):
         writer.writerows(rows)
 
 
-def run(input_dir, output_dir):
+def run(input_dir, output_dir, *, review_delivery=False):
     source = Path(input_dir).resolve(strict=True)
     output = check_output_location(output_dir, inputs=(source,))
     if not source.is_dir():
@@ -620,9 +645,12 @@ def run(input_dir, output_dir):
     scopes_path = source / "arm_scopes.csv"
     scopes = read_csv(scopes_path, SCOPE_FIELDS) if scopes_path.exists() else []
     result_types = read_csv(source / "observation_result_types.csv", RESULT_TYPE_FIELDS)
-    rows, review = build_pairs(tables, evidence, metadata, scopes, result_types, source_dir=source)
-    exclusions = pairing_exclusions(tables, evidence, metadata, scopes, result_types, source_dir=source)
-    summary = {"version": "2.5.0", "analysis_ready": False, "effect_estimation_performed": False,
+    indexes, by_arm = prepare_inputs(tables, evidence, metadata, scopes, result_types,
+                                   source_dir=source, review_delivery=review_delivery)
+    rows, review = _build_pairs_prepared(tables, indexes, by_arm)
+    exclusions = _pairing_exclusions_prepared(tables, by_arm)
+    summary = {"version": "2.6.0", "analysis_ready": False, "source_accuracy_verified": False,
+               "effect_estimation_performed": False, "review_delivery": review_delivery,
                "input_dir": str(source), "output_dir": str(output), "input_counts": {k: len(v) for k, v in tables.items()},
                "observation_rows": len(rows), "pairing_status_counts": dict(Counter(r["pairing_status"] for r in rows)),
                "scope_count": len(scopes),
@@ -637,6 +665,19 @@ def run(input_dir, output_dir):
     write_csv(output / "observations.csv", OBSERVATIONS_HEADER, rows)
     write_csv(output / "pairing_review.csv", REVIEW_HEADER, review)
     write_csv(output / "pairing_exclusions.csv", EXCLUSION_HEADER, exclusions)
+    if review_delivery:
+        delivery = indexes["review_delivery"]
+        summary.update(review_delivery_complete=delivery["review_delivery_complete"],
+                       extraction_complete=all(r["extraction_complete"] for r in delivery["source_validation"]),
+                       pending_paper_ids=sorted(delivery["source_pending"]),
+                       review_delivery_boundary="Delivery completeness preserves pending source evidence; it does not certify extraction completeness, scientific accuracy or analysis readiness.")
+        for name, key in (("source_validation", "source_validation"), ("pending_review", "pending_review")):
+            with (output / (name + ".json")).open("x", encoding="utf-8") as handle:
+                json.dump({"format": "ca_review_delivery_1", "review_delivery_complete": True,
+                           "extraction_complete": summary["extraction_complete"],
+                           "source_accuracy_verified": False, "analysis_ready": False,
+                           "papers": delivery[key]}, handle, ensure_ascii=False, indent=2, allow_nan=False)
+                handle.write("\n")
     with (output / "build_summary.json").open("x", encoding="utf-8") as handle:
         json.dump(summary, handle, ensure_ascii=False, indent=2, allow_nan=False)
         handle.write("\n")
@@ -647,9 +688,11 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--input-dir", required=True)
     parser.add_argument("--output-dir", required=True, help="new directory; must not exist")
+    parser.add_argument("--review-delivery", action="store_true",
+                        help="retain structurally valid pending sources for review; withhold the whole pending paper from numeric pairing")
     args = parser.parse_args(argv)
     try:
-        summary = run(args.input_dir, args.output_dir)
+        summary = run(args.input_dir, args.output_dir, review_delivery=args.review_delivery)
     except (OSError, ValueError, csv.Error) as exc:
         parser.exit(2, f"安全停止 / stopped safely: {exc}\n")
     print(json.dumps(summary, ensure_ascii=False, indent=2))

@@ -144,16 +144,8 @@ def _same_rows(actual, expected, name):
         raise ValueError(f"Pairing input differs from current source evidence: {name}")
 
 
-def validate_figure_pairing(source, tables, evidence, metadata, scopes, result_types):
-    """Return per-AO verified provenance, or fail closed for any source defect.
-
-    Source review is still a human judgement. Only the exact unavailable-error
-    blocker for a recomputed, usable mean with an unreadable/unknown error may
-    remain; all other errors and blockers prevent numeric pair selection.
-    """
-    from validate_extraction import validate_paper
-    from digitize_xy_points import load_values
-    from numeric_contract import validate_conversion_contract
+def current_source_snapshot(source, tables, evidence, metadata, scopes, result_types):
+    """Check current frozen files and supplied rows, with no eligibility waiver."""
     from evidence_contract import SIDECAR_HEADERS
     roots, versions = current_roots(source, {r["paper_id"] for r in tables["papers"]})
     supplied = dict(tables, observation_evidence=evidence, metadata_evidence=metadata,
@@ -177,6 +169,85 @@ def validate_figure_pairing(source, tables, evidence, metadata, scopes, result_t
                 _same_rows(_rows(path), saved, name)
             elif saved:
                 raise ValueError(f"Merged source sidecar missing: {name}")
+    return roots, versions
+
+
+def verify_rendered_source(root, pid):
+    """Source review mode must not downgrade changed pixels into pending data."""
+    render = json.loads((root / "source/render_manifest.json").read_text(encoding="utf-8-sig"))
+    for page in render.get("pages", []):
+        image = contained(root, "source/" + page.get("image", ""))
+        if not page.get("image_sha256") or digest(image) != page["image_sha256"]:
+            raise ValueError(f"{pid}: rendered source image hash missing or changed")
+        if page.get("text_sha256"):
+            if digest(contained(root, "source/" + page.get("text", ""))) != page["text_sha256"]:
+                raise ValueError(f"{pid}: rendered source text changed")
+
+
+def validate_review_delivery(source, tables, evidence, metadata, scopes, result_types):
+    """Retain incomplete sources for review; never use their numeric candidates.
+
+    Each paper either follows the existing strict bridge unchanged or is held
+    in full. A previously saved validation report is never an input decision.
+    """
+    from evidence_contract import TABLES
+    from validate_extraction import validate_paper
+    roots, versions = current_source_snapshot(source, tables, evidence, metadata, scopes, result_types)
+    output = {"figure_provenance": {}, "source_pending": {}, "source_validation": [],
+              "pending_review": [], "review_delivery_complete": True,
+              "source_accuracy_verified": False, "analysis_ready": False}
+    for pid, root in roots.items():
+        report = validate_paper(root)
+        if report["errors"]:
+            raise ValueError(f"{pid}: review delivery rejected structural source errors: " + "; ".join(report["errors"]))
+        verify_rendered_source(root, pid)
+        source_tables = {name: _rows(root / (name + ".csv")) for name in TABLES}
+        source_sidecars = [(_rows(root / (name + ".csv")) if (root / (name + ".csv")).exists() else [])
+            for name in ("observation_evidence", "metadata_evidence", "arm_scopes", "observation_result_types")]
+        # The strict bridge alone decides the existing narrowly permitted
+        # mean-only exception. A review mode label cannot widen that exception.
+        strict_failure = ""
+        try:
+            proofs = validate_figure_pairing(root, source_tables, *source_sidecars)
+        except ValueError as exc:
+            if not report["blockers"]:
+                raise
+            proofs = {}
+            strict_failure = str(exc)
+        held = bool(strict_failure)
+        report = dict(report, current_source_root=str(root), source_snapshot=versions[pid],
+                      numeric_pairing_held=held, strict_bridge_failure=strict_failure,
+                      review_delivery_complete=True, source_accuracy_verified=False, analysis_ready=False)
+        output["source_validation"].append(report)
+        if held:
+            output["source_pending"][pid] = list(report["blockers"])
+            ledger_path = root / "source_result_ledger.csv"
+            output["pending_review"].append({"paper_id": pid, "source_root": str(root),
+                "source_snapshot": versions[pid], "blockers": list(report["blockers"]),
+                "strict_bridge_failure": strict_failure,
+                "policy": "Whole paper withheld from numeric pairing; original records and candidates retained without standardization or imputation.",
+                "arm_observations": source_tables["arm_observations"],
+                "source_result_ledger": _rows(ledger_path) if ledger_path.exists() else [],
+                "analysis_ready": False, "source_accuracy_verified": False})
+        else:
+            output["figure_provenance"].update(proofs)
+    # Catch a change during revalidation, including deletion/addition of a
+    # frozen sidecar. This is an integrity check, not a source-accuracy claim.
+    current_source_snapshot(source, tables, evidence, metadata, scopes, result_types)
+    return output
+
+
+def validate_figure_pairing(source, tables, evidence, metadata, scopes, result_types):
+    """Return per-AO verified provenance, or fail closed for any source defect.
+
+    Source review is still a human judgement. Only the exact unavailable-error
+    blocker for a recomputed, usable mean with an unreadable/unknown error may
+    remain; all other errors and blockers prevent numeric pair selection.
+    """
+    from validate_extraction import validate_paper
+    from digitize_xy_points import load_values
+    from numeric_contract import validate_conversion_contract
+    roots, versions = current_source_snapshot(source, tables, evidence, metadata, scopes, result_types)
     result = {}
     for pid, root in roots.items():
         review = json.loads((root / "paper_review.json").read_text(encoding="utf-8-sig"))
@@ -191,14 +262,7 @@ def validate_figure_pairing(source, tables, evidence, metadata, scopes, result_t
             continue
         if review.get("visual_contract_version") != "1" or review.get("review_contract_version") != "2.3":
             raise ValueError(f"{pid}: figure pairing requires complete current visual and result contracts")
-        render = json.loads((root / "source/render_manifest.json").read_text(encoding="utf-8-sig"))
-        for page in render.get("pages", []):
-            image = contained(root, "source/" + page.get("image", ""))
-            if not page.get("image_sha256") or digest(image) != page["image_sha256"]:
-                raise ValueError(f"{pid}: rendered source image hash missing or changed")
-            if page.get("text_sha256"):
-                if digest(contained(root, "source/" + page.get("text", ""))) != page["text_sha256"]:
-                    raise ValueError(f"{pid}: rendered source text changed")
+        verify_rendered_source(root, pid)
         observations = {r["arm_observation_id"]: r for r in _rows(root / "arm_observations.csv")}
         evs = {r["arm_observation_id"]: r for r in ev_rows}
         by_oid, by_point = defaultdict(list), Counter()

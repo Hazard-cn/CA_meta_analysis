@@ -1,4 +1,4 @@
-"""Conservative printed-number and unit-scale checks for v2.5.
+"""Conservative printed-number and unit-scale checks for v2.6.
 
 These functions never change source strings, numeric fields or units. A range,
 inequality, decimal-comma ambiguity or unsupported expression stays pending.
@@ -32,8 +32,16 @@ def scaled_equal(value, factor, expected, power=1):
         return values[0] * values[1] ** power == values[2]
 
 
-NUMBER = r"[+\-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+\-]?\d+)?"
-SIGNIFICANCE = r"(?:\s*[a-dA-D]{1,4}|\s*\*{1,3})?"
+# A comma is accepted only inside a conventional thousands group. Do not
+# remove commas before matching: that would also accept decimal commas,
+# missing digits and malformed grouping. Restrict digits to ASCII so Unicode
+# superscripts cannot become values or exponents through normalization.
+INTEGER = r"(?:[1-9][0-9]{0,2}(?:,[0-9]{3})+|[0-9]+)"
+NUMBER = rf"[+\-]?(?:{INTEGER}(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][+\-]?[0-9]+)?"
+# Only the already-supported significance letters a-d and their letter-only
+# superscript forms are allowed. Never NFKC-normalize a source expression:
+# doing so would silently turn superscript numerals/signs into ordinary input.
+SIGNIFICANCE = r"(?:\s*(?:[a-dA-D]{1,4}|[ᵃᵇᶜᵈᴬᴮᴰ]{1,4})|\s*\*{1,3})?"
 PRINTED = re.compile(
     rf"^(?P<mean>{NUMBER}){SIGNIFICANCE}\s*(?P<percent1>%?)"
     rf"(?:\s*(?:±|\+/-)\s*(?P<uncertainty>{NUMBER}){SIGNIFICANCE}\s*(?P<percent2>%?))?$"
@@ -47,8 +55,12 @@ def parse_printed_number(value_raw):
 
     Only a whole-string match is accepted. Letters after a numeric token are
     preserved as significance annotations; an incomplete exponent is rejected.
-    Commas, ranges, inequalities, parenthetic errors and unit-bearing prose are
-    intentionally unresolved until the source supplies an unambiguous string.
+    Commas are accepted only as complete three-digit thousands groups, with a
+    dot as the decimal separator. Decimal commas, malformed groups, ranges,
+    inequalities, parenthetic errors and unit-bearing prose remain unresolved.
+    Only explicit letter significance markers are recognized; no punctuation,
+    superscript numeral, sign or scientific exponent is discarded. This parser
+    checks transcription, never repairs a suspected source typo (e.g. 1135c).
     """
     raw = str("" if value_raw is None else value_raw).strip().replace("−", "-").replace("﹣", "-")
     result = dict(status="unresolved", mean=None, uncertainty=None, percent=False,
@@ -63,7 +75,9 @@ def parse_printed_number(value_raw):
     match = PRINTED.fullmatch(raw)
     if match is None:
         return result
-    mean, unc = decimal_value(match["mean"]), decimal_value(match["uncertainty"])
+    mean = decimal_value(match["mean"].replace(",", ""))
+    uncertainty_token = match["uncertainty"]
+    unc = decimal_value(uncertainty_token.replace(",", "")) if uncertainty_token is not None else None
     if mean is None or (match["uncertainty"] is not None and (unc is None or unc < 0)):
         return result
     result.update(status="parsed", mean=mean, uncertainty=unc,

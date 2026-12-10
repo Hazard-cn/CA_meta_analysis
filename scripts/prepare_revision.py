@@ -72,14 +72,33 @@ def prepare_revision(input_dir, output_dir, source_version):
                   integrity_contract_version=INTEGRITY_CONTRACT_VERSION,
                   review_contract_version=REVIEW_CONTRACT_VERSION,
                   visual_contract_version=VISUAL_CONTRACT_VERSION,
+                  scope_contract_version="1",
                   review_status="pending", independent_review_status="pending",
                   reviewer="", independent_reviewer="", full_text_crosscheck_complete=False)
     pending = review.get("pending_items")
     pending = list(pending) if isinstance(pending, list) else []
-    pending.append("本次独立修订必须核对原文、完成更正台账，并补齐 v2.5.0 契约后重新自检；准备副本不代表复核完成。")
+    pending.append("本次独立修订必须核对原文、完成更正台账，并补齐 v2.6.0 契约后重新自检；准备副本不代表复核完成。")
     review["pending_items"] = pending
 
     shutil.copytree(source, destination, dirs_exist_ok=False)
+    # Legacy inputs lack the newer frozen scope contract. Preserve a mappable
+    # prior family selection; otherwise retain full coverage and pending review.
+    # This creates no source exclusion decisions or source approval.
+    if not (destination / "scope_manifest.json").exists():
+        from scope_contract import canonicalize_families
+        try:
+            families = canonicalize_families(review.get("scope_outcome_families", []))
+        except ValueError:
+            families = []
+        scope = {"format": "ca_outcome_scope_1", "mode": "listed" if families else "full",
+                 "outcome_families": families, "result_basis": "current_observed",
+                 "include_observational": bool(review.get("include_observational", False)),
+                 "source_accuracy_verified": False, "analysis_ready": False}
+        with (destination / "scope_manifest.json").open("x", encoding="utf-8") as handle:
+            json.dump(scope, handle, ensure_ascii=False, indent=2)
+    if not (destination / "source_scope_decisions.json").exists():
+        with (destination / "source_scope_decisions.json").open("x", encoding="utf-8") as handle:
+            json.dump({"format": "ca_source_scope_decisions_1", "decisions": []}, handle)
     historical_names = {"change_log.csv", "change_log_manifest.json", "baseline", "paper_review.json",
                         "task_paths.json", "actual_task_paths.json", "task_prompt.md", "execution_result.json",
                         "revision_provenance.json"}

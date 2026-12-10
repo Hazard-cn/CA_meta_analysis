@@ -188,7 +188,7 @@ class ChangeLogContractTests(unittest.TestCase):
         self.assertFalse((output / "execution_result.json").exists())
         self.assertFalse((output / "validation_after_run.json").exists())
         review = json.loads((output / "paper_review.json").read_text(encoding="utf-8"))
-        self.assertEqual(review["release_version"], "2.5.0")
+        self.assertEqual(review["release_version"], "2.6.0")
         self.assertEqual(review["integrity_contract_version"], "2.5")
         self.assertEqual(review["review_contract_version"], "2.3")
         self.assertEqual(review["visual_contract_version"], "1")

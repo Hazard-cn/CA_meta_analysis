@@ -84,8 +84,8 @@ class PreparationTests(unittest.TestCase):
             page_rows = list(csv.DictReader(handle))
         self.assertEqual([r["source_pdf_page"] for r in page_rows], ["1", "2"])
         self.assertTrue(all(r["review_status"] == "pending" and r["panel_ids"] == "[]" for r in page_rows))
-        self.assertIn("v2.5.0", (paper / "task_prompt.md").read_text(encoding="utf-8"))
-        self.assertEqual(runner.VERSION, "2.5.0")
+        self.assertIn("v2.6.0", (paper / "task_prompt.md").read_text(encoding="utf-8"))
+        self.assertEqual(runner.VERSION, "2.6.0")
         self.assertEqual(json.loads((paper / "change_log_manifest.json").read_text())["mode"], "initial_extraction")
         self.assertEqual(record["release_version"], RELEASE_VERSION)
         self.assertEqual(record["schema_version"], SCHEMA_VERSION)
@@ -104,6 +104,24 @@ class PreparationTests(unittest.TestCase):
         (paper / "source/text/page_0001.txt").write_text("changed")
         with self.assertRaises(ValueError):
             runner.verify_prepared(record["papers"][0], paper)
+
+    def test_outcome_scope_is_frozen_canonical_and_not_removable(self):
+        batch, record = runner.prepare_batch(self.source, self.root / "scoped", dpi=72, outcome_scope=["Yield", "CE/SCE"])
+        paper = batch / "A0011"
+        scope_path = paper / "scope_manifest.json"
+        scope = json.loads(scope_path.read_text())
+        self.assertEqual(scope["outcome_families"], ["Yield", "CE/SCE/CO2"])
+        self.assertEqual(scope["mode"], "listed")
+        self.assertEqual(json.loads((paper / "source_scope_decisions.json").read_text())["decisions"], [])
+        original = scope_path.read_bytes()
+        scope["outcome_families"].append("Runoff")
+        scope_path.write_text(json.dumps(scope))
+        with self.assertRaisesRegex(ValueError, "范围清单"):
+            runner.verify_prepared(record["papers"][0], paper)
+        scope_path.write_bytes(original)
+        changed = dict(record["papers"][0]); changed.pop("scope_contract_version")
+        with self.assertRaisesRegex(ValueError, "范围契约"):
+            runner.verify_prepared(changed, paper)
 
     def test_changed_manifest_prompt_or_scope_is_not_trusted(self):
         for target in ("source/render_manifest.json", "task_prompt.md", "task_paths.json", "paper_review.json"):

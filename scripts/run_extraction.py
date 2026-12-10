@@ -79,14 +79,19 @@ def bundle_relative_path(value):
     return Path(*path.parts)
 
 
-def read_figure_bundle(directory):
+def read_figure_bundle(directory, *, allow_frozen=False):
     root = reject_link_path(directory).resolve(strict=True)
     if not root.is_dir():
         raise ValueError("figure-bundle必须是目录")
+    if (root / "freeze_manifest.json").exists() and not allow_frozen:
+        raise ValueError("冻结副本必须经原准备清单核验，不能当作新生成图形包导入")
     manifest_path = reject_link_path(root / "bundle_manifest.json")
     manifest = json.loads(manifest_path.read_text(encoding="utf-8-sig"))
     if not isinstance(manifest, dict):
         raise ValueError("图形证据bundle清单必须是JSON对象")
+    if manifest.get("bundle_format") == "collection_v1":
+        from figure_delivery import read_collection
+        return read_collection(root, manifest, read_figure_bundle)
     if manifest.get("schema_version") != SCHEMA_VERSION:
         raise ValueError("图形证据bundle版本必须为2.2")
     if manifest.get("bundle_format", "bar_sd_v1") not in {"bar_sd_v1", "xy_v1"}:
@@ -124,6 +129,16 @@ def read_figure_bundle(directory):
             raise ValueError(f"图形证据文件缺失或越界：{relative}")
         if sha256(source) != entry.get("sha256", "").lower():
             raise ValueError(f"图形证据文件与SHA256不符：{relative}")
+    actual = set()
+    for path in root.rglob("*"):
+        reject_link_path(path)
+        if path.is_file():
+            actual.add(path.relative_to(root).as_posix().casefold())
+    expected = seen | {"bundle_manifest.json"}
+    if allow_frozen:
+        expected.add("freeze_manifest.json")
+    if actual != expected:
+        raise ValueError("图形证据实际文件集合与清单不一致；额外证据不能静默丢弃")
     if manifest.get("bundle_format") == "xy_v1":
         from digitize_xy_points import validate_bundle
         issues = validate_bundle(root)
@@ -134,6 +149,8 @@ def read_figure_bundle(directory):
 
 def freeze_figure_bundle(bundle, paper_folder):
     root, manifest, manifest_hash = bundle
+    if read_figure_bundle(root)[2] != manifest_hash:
+        raise ValueError("冻结前图形证据清单变化")
     target = paper_folder / "figure_bundle"
     target.mkdir()
     shutil.copyfile(root / "bundle_manifest.json", target / "bundle_manifest.json")
@@ -148,6 +165,8 @@ def freeze_figure_bundle(bundle, paper_folder):
             raise ValueError(f"复制期间图形证据变化：{relative}")
     if sha256(target / "bundle_manifest.json") != manifest_hash:
         raise ValueError("复制期间图形证据清单变化")
+    if read_figure_bundle(root)[2] != manifest_hash or read_figure_bundle(target)[2] != manifest_hash:
+        raise ValueError("复制期间图形证据或文件集合变化")
     freeze = {"schema_version": SCHEMA_VERSION, "release_version": VERSION, "paper_id": manifest["paper_id"],
               "generation_id": manifest["generation_id"], "source_bundle_read_only": str(root),
               "source_pdf_sha256": manifest["source_pdf_sha256"].lower(),
@@ -169,7 +188,8 @@ def verify_frozen_bundle(record, folder, allow_generated=False):
         if (folder / "figure_bundle").exists():
             if not allow_generated:
                 raise ValueError("执行前存在未在准备快照登记的figure_bundle")
-            _, created, _ = read_figure_bundle(folder / "figure_bundle")
+            from figure_delivery import ensure_collection
+            _, created, _ = ensure_collection(folder / "figure_bundle", record["paper_id"], record["pdf_sha256"], read_figure_bundle)
             if created["paper_id"] != record["paper_id"] or created["source_pdf_sha256"].lower() != record["pdf_sha256"]:
                 raise ValueError("本次新生成的图形证据与指定PDF不一致")
         return
@@ -180,7 +200,7 @@ def verify_frozen_bundle(record, folder, allow_generated=False):
     if sha256(freeze_path) != bundle["freeze_manifest_sha256"]:
         raise ValueError("冻结图形证据清单已改变")
     frozen = json.loads(freeze_path.read_text(encoding="utf-8-sig"))
-    _, current, manifest_hash = read_figure_bundle(root)
+    _, current, manifest_hash = read_figure_bundle(root, allow_frozen=True)
     if manifest_hash != frozen["bundle_manifest_sha256"]:
         raise ValueError("图形证据bundle清单已改变")
     if current["paper_id"] != record["paper_id"] or current["source_pdf_sha256"].lower() != record["pdf_sha256"]:
@@ -195,8 +215,10 @@ def verify_frozen_bundle(record, folder, allow_generated=False):
         raise ValueError("冻结图形证据目录新增或遗失文件")
 
 
-def prepare_batch(pdf_dir, output_dir, selected=(), dpi=180, include_observational=False, figure_bundles=()):
+def prepare_batch(pdf_dir, output_dir, selected=(), dpi=180, include_observational=False, figure_bundles=(), outcome_scope=()):
     found, ignored = discover_pdfs(pdf_dir, selected)
+    from scope_contract import canonicalize_families
+    outcome_scope = canonicalize_families(outcome_scope)
     from evidence_contract import PAPER_REVIEW_TEMPLATE
     for name in TABLES:
         if not (PACKAGE / "codebook" / f"{name}.csv").is_file():
@@ -240,8 +262,14 @@ def prepare_batch(pdf_dir, output_dir, selected=(), dpi=180, include_observation
                                  "review_status": "pending", "reviewer": "", "notes": "尚未查看页图；逐页检查后登记所有面板或无图理由。"})
         review = json.loads(json.dumps(PAPER_REVIEW_TEMPLATE))
         review.update(paper_id=paper, pdf_page_count=manifest["page_count"],
-                      include_observational=include_observational)
+                      include_observational=include_observational, scope_contract_version="1")
         write_json_new(folder / "paper_review.json", review)
+        scope_manifest = {"format": "ca_outcome_scope_1", "mode": "listed" if outcome_scope else "full",
+                          "outcome_families": outcome_scope, "result_basis": "current_observed",
+                          "include_observational": include_observational,
+                          "source_accuracy_verified": False, "analysis_ready": False}
+        write_json_new(folder / "scope_manifest.json", scope_manifest)
+        write_json_new(folder / "source_scope_decisions.json", {"format": "ca_source_scope_decisions_1", "decisions": []})
         change_manifest = dict(CHANGE_LOG_MANIFEST_TEMPLATE)
         write_json_new(folder / "change_log_manifest.json", change_manifest)
         task_paths = {
@@ -249,6 +277,9 @@ def prepare_batch(pdf_dir, output_dir, selected=(), dpi=180, include_observation
             "review_contract_version": REVIEW_CONTRACT_VERSION,
             "visual_contract_version": VISUAL_CONTRACT_VERSION,
             "integrity_contract_version": INTEGRITY_CONTRACT_VERSION,
+            "scope_contract_version": "1", "scope_manifest_read_only": str(folder / "scope_manifest.json"),
+            "outcome_scope": scope_manifest,
+            "source_scope_decisions_instruction": "属于目标结局家族但因基线、二手历史、模拟、模型参数、区域背景、观察性研究排除、环境背景、支持性投入或比较统计量而排除的来源，必须填写source_scope_decisions.json。每项包含source_id、outcome_families（canonical家族数组）、exclusion_basis（baseline/historical_secondary/simulated/model_parameter/regional_background/observational_excluded/environmental_context/supporting_input/comparison_statistic）、source_pdf_page（与inventory一致）、source_locator（精确位置）、source_quote（原文判断依据）、evidence_image（与inventory一致）、review_status=reviewed、实际reviewer与notes。不要为了消除阻断添加没有原文依据的排除。明确非目标家族如Cost_components只登记inventory排除即可。",
             "pdf_read_only": str(pdf), "output_dir": str(folder),
             "schema_dir_read_only": str(PACKAGE / "codebook"),
             "render_manifest": str(folder / "source" / "render_manifest.json"),
@@ -262,9 +293,10 @@ def prepare_batch(pdf_dir, output_dir, selected=(), dpi=180, include_observation
             "new_figure_bundle_output_dir": None if frozen_bundle else str(folder / "figure_bundle"),
             "figure_bundle_instruction": ("读取冻结bundle_manifest及工具输出，对照源图、校准、每个面板图例和第二读点。按bundle_format选择旧bar/SD或xy_v1入口；按provenance_status区分新数字化与既有源图读点复用。逐一核对panel/series/context/definition/unit；保留已有印刷均值，误差单独关联，不能另造重复观测。保留精度警示与不可辨误差；不得修改figure_bundle/。来源声明或工具status不是原文核验。"
                                           if frozen_bundle else "无预制数字化输入；图内清晰印刷数字先抄录核对；真正需读坐标的点才建立校准/逐面板图例/双读文件，选择旧bar-SD或通用XY工具。不能用未报SD阻挡可读均值，也不能伪标SD运行旧工具。"),
-            "scope": ("完整登记原codebook结局；纳入农户观察提取，但研究设计分层保留，不能自动作因果或独立随机试验比较"
+            "scope": (("仅提取这些结局家族：" + ", ".join(outcome_scope) + "。逐页查看完整原文；范围外结果在清单登记来源与排除理由，不要求数值化，不得以范围外缺数阻断范围内结果。") if outcome_scope else "完整登记原codebook结局；") + ("纳入农户观察提取，但研究设计分层保留，不能自动作因果或独立随机试验比较"
                       if include_observational else
-                      "完整登记原codebook结局；survey仅登记范围与排除理由，本轮不纳入分析"),
+                      "survey仅登记范围与排除理由，本轮不纳入分析"),
+            "independent_review_instruction": "同一执行者重复读图不能充当独立二读。需复读时保留needs_independent_review，使用prepare_independent_review.py生成不带一读数值的独立任务，由实际另一个读者/执行上下文完成。不得虚构reader/actor/execution身份，不得为通过检查改名或补值。多个合法子bundle可保存在figure_bundle下；runner将生成collection_v1交付清单，但不会合并为双读结果或宣布独立审核完成。",
             "mandatory": "打开渲染页图逐页检查，填写证据台账；不得以渲染完成充当视觉核验。不得修改source/、预置figure_bundle/、task_paths.json、task_prompt.md、规则包或源PDF。保留paper_review中的release_version、review_contract_version、visual_contract_version和integrity_contract_version。初次提取保留initial_extraction模式与空更正日志；既有版本修订必须另用prepare_revision.py建立可验证基线。无预置bundle时，可用工具在指定new_figure_bundle_output_dir新建本轮数字化证据。不计算效应量。不得写runner保留的validation_after_run.json/execution_result.json；自检报告使用根目录新文件validation_selfcheck01.json。"
         }
         write_json_new(folder / "task_paths.json", task_paths)
@@ -275,6 +307,7 @@ def prepare_batch(pdf_dir, output_dir, selected=(), dpi=180, include_observation
                          "render_manifest_sha256": sha256(folder / "source" / "render_manifest.json"),
                          "task_prompt_sha256": sha256(folder / "task_prompt.md"),
                          "task_paths_sha256": sha256(folder / "task_paths.json"),
+                         "scope_contract_version": "1", "scope_manifest_sha256": sha256(folder / "scope_manifest.json"),
                          "visual_page_seed_sha256": sha256(folder / "visual_page_review.csv"),
                          "review_contract_version": REVIEW_CONTRACT_VERSION,
                          "visual_contract_version": VISUAL_CONTRACT_VERSION,
@@ -287,13 +320,13 @@ def prepare_batch(pdf_dir, output_dir, selected=(), dpi=180, include_observation
               "package": str(PACKAGE), "prompt_sha256": sha256(prompt_path),
               "status": "prepared_not_extracted", "papers": prepared, "ignored_files": ignored,
               "include_observational": include_observational,
+              "scope_contract_version": "1", "outcome_scope": scope_manifest,
               "analysis_ready": False}
     write_json_new(batch / "batch_preparation.json", record)
     return batch, record
 
 
 def verify_prepared(record, folder, allow_generated=False):
-    verify_frozen_bundle(record, folder, allow_generated)
     pdf = Path(record["pdf"])
     if not pdf.is_file() or sha256(pdf) != record["pdf_sha256"]:
         raise ValueError(f"源PDF与准备快照不一致：{record['paper_id']}")
@@ -304,6 +337,10 @@ def verify_prepared(record, folder, allow_generated=False):
         raise ValueError("实际任务提示词与准备快照不一致，请另建批次")
     if sha256(folder / "task_paths.json") != record["task_paths_sha256"]:
         raise ValueError("实际任务路径与版本契约快照不一致，请另建批次")
+    if record.get("scope_contract_version") != "1":
+        raise ValueError("准备记录缺少本版提取范围契约，不能删除或降级")
+    if sha256(folder / "scope_manifest.json") != record.get("scope_manifest_sha256"):
+        raise ValueError("提取范围清单与准备快照不一致")
     review = json.loads((folder / "paper_review.json").read_text(encoding="utf-8-sig"))
     if (review.get("release_version") != RELEASE_VERSION
             or review.get("review_contract_version") != REVIEW_CONTRACT_VERSION
@@ -315,6 +352,8 @@ def verify_prepared(record, folder, allow_generated=False):
         raise ValueError("逐页待审清单已改变，不能覆盖已开始的视觉复核；请另建批次")
     if review.get("include_observational") is not record["include_observational"]:
         raise ValueError("逐篇提取范围与准备时授权范围不一致")
+    if record.get("scope_contract_version") == "1" and review.get("scope_contract_version") != "1":
+        raise ValueError("提取范围契约被移除或降级")
     manifest = json.loads(manifest_path.read_text(encoding="utf-8-sig"))
     if manifest["pdf_sha256"] != record["pdf_sha256"] or not manifest.get("rendering_complete"):
         raise ValueError("渲染manifest与来源不一致或未完成")
@@ -327,6 +366,8 @@ def verify_prepared(record, folder, allow_generated=False):
                 raise ValueError("渲染记录路径越出source目录")
             if not artifact.is_file() or sha256(artifact) != entry[f"{key}_sha256"]:
                 raise ValueError(f"渲染文件缺失或变化：{artifact.name}")
+    # Only after all frozen inputs pass may runner publish a new delivery index.
+    verify_frozen_bundle(record, folder, allow_generated)
 
 
 def execute_batch(batch, codex="codex", model=None, timeout=1800):
@@ -338,6 +379,8 @@ def execute_batch(batch, codex="codex", model=None, timeout=1800):
         raise ValueError("不是有效的v2.2准备目录")
     if preparation.get("release_version") != RELEASE_VERSION:
         raise ValueError(f"准备批次的release_version不匹配当前发行号{RELEASE_VERSION}；请用本版另建准备目录")
+    if preparation.get("scope_contract_version") != "1":
+        raise ValueError("准备批次缺少本版提取范围契约，不能删除或降级")
     executable = shutil.which(codex)
     if not executable:
         raise ValueError("未找到已安装的Codex CLI；本脚本不会自动下载安装或改变登录状态")
@@ -355,6 +398,8 @@ def execute_batch(batch, codex="codex", model=None, timeout=1800):
         if entry.get("include_observational") is not preparation.get("include_observational"):
             raise ValueError("逐篇范围与批次范围不一致")
         verify_prepared(entry, folder)
+        if json.loads((folder / "scope_manifest.json").read_text(encoding="utf-8-sig")) != preparation.get("outcome_scope"):
+            raise ValueError("逐篇结局范围与批次范围不一致")
         for reserved in ("last_message.txt", "codex_stdout.log", "validation_after_run.json", "execution_result.json"):
             if (folder / reserved).exists() or (folder / reserved).is_symlink():
                 raise FileExistsError(f"拒绝覆盖已有运行产物：{folder / reserved}")
@@ -393,10 +438,14 @@ def execute_batch(batch, codex="codex", model=None, timeout=1800):
             verify_prepared(entry, paper_dir, allow_generated=True)
             validation = validate_paper(paper_dir)
             write_json_new(paper_dir / "validation_after_run.json", validation)
+            from figure_delivery import delivery_review_status
+            figure_status = delivery_review_status(paper_dir)
             if process_code != 0:
                 status = "execution_failed"
             elif validation.get("errors"):
                 status = "validation_failed"
+            elif figure_status == "needs_independent_review":
+                status = "needs_independent_review"
             elif validation.get("blockers") or not validation.get("extraction_complete"):
                 status = "needs_review"
             else:
@@ -426,6 +475,7 @@ def main(argv=None):
     parser.add_argument("--paper-ids", nargs="+", default=[])
     parser.add_argument("--dpi", type=int, default=180)
     parser.add_argument("--include-observational", action="store_true", help="显式启用农户观察结果提取，仍按设计分层")
+    parser.add_argument("--outcome-scope", nargs="+", default=[], help="限定结局家族；未提供时保留完整codebook范围")
     parser.add_argument("--figure-bundle", type=Path, action="append", default=[], help="图形来源证据目录，可明确声明复用已核对的原始读点；准备时核对PDF并冻结复制")
     parser.add_argument("--execute", action="store_true", help="明确调用本地Codex执行提取，否则仅准备")
     parser.add_argument("--codex", default="codex")
@@ -438,13 +488,13 @@ def main(argv=None):
         parser.error("paper-ids必须为A####")
     try:
         if args.prepared_dir:
-            if not args.execute or args.output_dir or args.paper_ids or args.include_observational or args.figure_bundle:
+            if not args.execute or args.output_dir or args.paper_ids or args.include_observational or args.figure_bundle or args.outcome_scope:
                 parser.error("prepared-dir只与--execute使用，不另指定output-dir、paper-ids、figure-bundle或范围设置")
             batch = args.prepared_dir
         else:
             if not args.output_dir:
                 parser.error("pdf-dir需要output-dir（必须为新目录）")
-            batch, record = prepare_batch(args.pdf_dir, args.output_dir, args.paper_ids, args.dpi, args.include_observational, args.figure_bundle)
+            batch, record = prepare_batch(args.pdf_dir, args.output_dir, args.paper_ids, args.dpi, args.include_observational, args.figure_bundle, args.outcome_scope)
             print(f"已准备{len(record['papers'])}篇：{batch}；未视为提取完成。")
         if args.execute:
             return execute_batch(batch, args.codex, args.model, args.timeout)

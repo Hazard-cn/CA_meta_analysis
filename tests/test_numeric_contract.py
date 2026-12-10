@@ -62,7 +62,7 @@ class NumericContractTests(unittest.TestCase):
                 self.assertTrue(validate_printed_value(text, "23.8", "kg/ha", approximate="no")["errors"])
 
     def test_ranges_inequalities_decimal_ambiguities_and_prose_stay_pending(self):
-        for text in ("5-7", "5–7", "between 5 and 7", "<5", "≤5", ">=5", "1,234", "1,23",
+        for text in ("5-7", "5–7", "between 5 and 7", "<5", "≤5", ">=5", "1,23",
                      "23.8 or 238", "23..8", "23.8 (1.2)", "mean was 23.8", "1e", "1e+", "NaN", "∞",
                      "12kg", "12cm", "12mg", "12mm"):
             with self.subTest(text=text):

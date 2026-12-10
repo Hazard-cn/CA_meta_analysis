@@ -76,7 +76,8 @@ def scaled_equal(value, factor, expected):
 def contract_required(review, task_metadata=()):
     records = (review, *task_metadata)
     return any(str(r.get("review_contract_version", "")) == REVIEW_CONTRACT_VERSION
-               or str(r.get("release_version", "")).startswith(("2.3", "2.4", "2.5")) for r in records)
+               or (lambda match: bool(match and tuple(map(int, match.groups())) >= (2, 3)))(
+                   re.match(r"^(\d+)\.(\d+)(?:\.|$)", str(r.get("release_version", "")))) for r in records)
 
 
 def validate_result_contract(folder, data, sidecars, review, required, errors, blockers, warnings, check_file, secondary_uncertainty_sources=()):

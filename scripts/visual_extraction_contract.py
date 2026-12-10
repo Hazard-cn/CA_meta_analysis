@@ -140,6 +140,7 @@ def validate_visual_contract(folder, data, sidecars, review, required, errors,
             if pid not in panel_map or panel_map[pid].get("source_pdf_page") != page_no:
                 errors.append(f"{label}: panel {pid} is missing or belongs to a different page")
     legends = {}
+    excluded_panels = set()
     for pid, panel in panel_map.items():
         label = f"visual panel {pid}"
         if claimed_panels[pid] != 1:
@@ -164,8 +165,34 @@ def validate_visual_contract(folder, data, sidecars, review, required, errors,
         if panel.get("coverage_status") == "partial":
             blockers.append(f"{label}: panel coverage remains partial")
         if panel.get("coverage_status") == "out_of_scope":
-            if not panel.get("notes", "").strip() or not source or source.get("in_scope") != "no":
+            consistent_exclusion = bool(panel.get("notes", "").strip() and source
+                                        and source.get("in_scope") == "no"
+                                        and source.get("notes", "").strip())
+            if not consistent_exclusion:
                 blockers.append(f"{label}: exclusion needs matching inventory scope and source-grounded reason")
+            # An exclusion records a discovered source; it cannot hide any
+            # already extracted result or an unresolved competing result.
+            source_results = [r for r in ledger.values() if r.get("source_id") == panel.get("source_id")]
+            if source and (source.get("arm_observation_ids", "").strip() or source_results):
+                errors.append(f"{label}: excluded source cannot bind core observations or source-result ledger rows")
+                consistent_exclusion = False
+            own_positions = [p for p in positions if p.get("panel_id") == pid]
+            for p in own_positions:
+                try:
+                    no_candidates = json.loads(p.get("candidate_result_ids", "[]")) == []
+                except (ValueError, TypeError):
+                    no_candidates = False
+                if (p.get("route") != "out_of_scope" or not p.get("notes", "").strip()
+                        or p.get("arm_observation_id") or p.get("mean_result_id")
+                        or not no_candidates
+                        or p.get("mean_capture") in {"printed", "digitized"}
+                        or p.get("uncertainty_capture") in {"printed", "digitized"}
+                        or any(p.get(f, "").strip() for f in ("uncertainty_value_reported",
+                            "uncertainty_unit_reported", "uncertainty_source_id", "bundle_dir", "point_id"))):
+                    errors.append(f"{label}: excluded panel positions must agree on scope and cannot bind results or captured numbers")
+                    consistent_exclusion = False
+            if consistent_exclusion:
+                excluded_panels.add(pid)
         legends[pid] = mapping(panel.get("legend_mapping", ""), label + ".legend_mapping")
         if panel.get("axis_direction") not in {"x", "y", "not_applicable", "unknown"}:
             errors.append(f"{label}: invalid axis_direction")
@@ -177,11 +204,11 @@ def validate_visual_contract(folder, data, sidecars, review, required, errors,
             if vid not in position_map or position_map[vid].get("panel_id") != pid:
                 errors.append(f"{label}: position {vid} missing or belongs to another panel")
         count = decimal_value(panel.get("expected_position_count"))
-        if count is None:
+        if count is None and pid not in excluded_panels:
             blockers.append(f"{label}: unknown expected_position_count cannot establish coverage")
-        elif count < 0 or count != count.to_integral_value():
+        elif count is not None and (count < 0 or count != count.to_integral_value()):
             errors.append(f"{label}: expected_position_count must be a nonnegative integer")
-        elif count != len(ids):
+        elif count is not None and count != len(ids) and pid not in excluded_panels:
             blockers.append(f"{label}: expected {count} value positions but lists {len(ids)}")
         if panel.get("panel_kind") == "qualitative":
             if ids or count != 0 or not panel.get("notes", "").strip():
@@ -246,6 +273,12 @@ def validate_visual_contract(folder, data, sidecars, review, required, errors,
             errors.append(f"{label}: invalid mean/uncertainty route")
         if pos.get("uncertainty_type") not in UNCERTAINTY_TYPES:
             errors.append(f"{label}: invalid uncertainty_type")
+        if pid in excluded_panels:
+            # Page, image, inventory identity, source review and parent/child
+            # links above still apply. Numerical identity and SD extraction
+            # are outside this explicitly excluded source's remit.
+            source_positions[panel.get("source_id")].append(pos)
+            continue
         if pos.get("series_id") not in legends.get(pid, {}) or not pos.get("context_id", "").strip():
             blockers.append(f"{label}: explicit mapped series and context required")
         identity = mapping(pos.get("measurement_identity", ""), label + ".measurement_identity")
@@ -399,7 +432,10 @@ def validate_visual_contract(folder, data, sidecars, review, required, errors,
                     continue
                 applicable_flags.append(flag)
             for flag in applicable_flags:
-                for field_value, target in ((pos.get("notes", ""), "position notes"), (core.get("extraction_notes", ""), "core extraction_notes")):
+                flag_targets = [(pos.get("notes", ""), "position notes")]
+                if core:
+                    flag_targets.append((core.get("extraction_notes", ""), "core extraction_notes"))
+                for field_value, target in flag_targets:
                     if f"[{flag}]" not in field_value:
                         blockers.append(f"{label}: {target} must retain concrete precision flag [{flag}]")
             if applicable_flags:
@@ -409,7 +445,21 @@ def validate_visual_contract(folder, data, sidecars, review, required, errors,
                     if reference not in pos.get("notes", ""):
                         blockers.append(f"{label}: position notes must preserve generic precision evidence reference {reference}")
             graph_factor = decimal_value(pos.get("graph_to_reported_factor"))
-            if graph_factor is None or graph_factor <= 0:
+            pending_axis_only = (route == "pending" and not oid and not core
+                and not pos.get("mean_result_id") and capture == "unavailable"
+                and uncertainty in {"unavailable", "not_reported", "not_applicable"}
+                and not uvalue and not pos.get("uncertainty_unit_reported", "").strip()
+                and not pos.get("uncertainty_source_id", "").strip()
+                and point.get("unit_status") == "unresolved"
+                and not point.get("mean_value", "").strip()
+                and not point.get("uncertainty_value", "").strip()
+                and all(not ledger.get(rid, {}).get("value_reported", "").strip()
+                        and not ledger.get(rid, {}).get("arm_observation_id", "").strip()
+                        and ledger.get(rid, {}).get("disposition") == "pending" for rid in candidates))
+            empty_pending_factor = pending_axis_only and not pos.get("graph_to_reported_factor", "").strip()
+            if empty_pending_factor:
+                blockers.append(f"{label}: graph units unresolved; axis-only candidate retained without a conversion factor or core import")
+            elif graph_factor is None or graph_factor <= 0:
                 errors.append(f"{label}: graph_to_reported_factor must be finite and positive")
             if core and point.get("output_unit") != core.get("unit_reported") and graph_factor == 1:
                 errors.append(f"{label}: different output/reported units need explicit conversion and identity evidence")

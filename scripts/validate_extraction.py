@@ -1029,6 +1029,10 @@ def validate_paper(folder: Path, schema_dir: Path | None = None) -> dict:
             if paper.get("source_pdf_sha256") and paper.get("source_pdf_sha256").lower() != str(manifest.get("pdf_sha256", "")).lower():
                 errors.append("paper source PDF hash differs from render manifest")
 
+    from scope_contract import validate_scope_contract
+    scope_validation = validate_scope_contract(folder)
+    errors.extend(scope_validation["errors"])
+    blockers.extend(scope_validation["blockers"])
     errors = list(dict.fromkeys(errors))
     blockers = list(dict.fromkeys(blockers))
     warnings = list(dict.fromkeys(warnings))
