@@ -120,6 +120,14 @@ def bind_provenance(row,bundle,arms=None):
         e.update(physical_page=src['physical_page'] if src else None,source_pdf_sha256=bundle['pdf_sha256'],quote_match=ok,quote_match_method=kind,source_artifact=src.get('artifact_path') if src else None);bound.append(e)
     row.update(provenance=bound,source_pdf_sha256=bundle['pdf_sha256'],source_accuracy_verified=False,source_evidence_located=bool(bound) and all(e['quote_match'] for e in bound))
     row['core_evidence_located']=row['source_evidence_located']
+    if 'tillage_category' in row and 'arm_id' in row and 'mean_value' not in row:
+        label=str(row.get('arm_label_reported','')).strip()
+        definition=r'tillage|no.?till|plou?gh|plow|chisel|mould.?board|mold.?board|treatment|management|(?:burn|incorporat|remov|retain)(?:ed|ing)'
+        anchors=[e for e in bound if e['quote_match'] and label and re.search(r'(?<!\w)'+re.escape(label)+r'(?!\w)',e['quote'],re.I) and re.search(definition,e['quote'],re.I)]
+        if anchors:
+            row['core_evidence_located']=True
+            row['arm_definition_anchor_source_ids']=sorted({e['source_id'] for e in anchors})
+            if not row['source_evidence_located']:row['ancillary_citation_mismatch_preserved']=True
     if 'design_type' in row and bound:
         core=r'replicat|randomi[sz]|split.?plot|experimental design|block design|independent (?:field|farm|plot)|survey (?:design|sample|of)'
         anchors=[e for e in bound if e['quote_match'] and re.search(core,e['quote'],re.I)]

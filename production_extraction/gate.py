@@ -37,6 +37,12 @@ def numeric_located(r):
 
 def mean_issues(r):
     issues=[]
+    if r.get('outcome_domain') in ('SOC','MBC') and r.get('is_change_score') is False and finite(r.get('mean_value')):
+        from semantics import normalize_unit
+        u=normalize_unit(r.get('unit_reported','')).replace(' aggregate','')
+        limit={'g/g':1,'g/kg':1000,'mg/kg':1000000,'%':100}.get(u)
+        if limit is not None and r['mean_value']>limit:
+            issues.append('source_carbon_concentration_exceeds_mass_fraction_limit')
     if r.get('target_crop_eligible') is False:issues.append('non_target_crop_observation')
     if r.get('target_outcome_eligible') is False:issues.append('non_target_outcome_observation')
     if not finite(r.get('mean_value')) or r.get('mean_status')!='read':issues.append('mean_missing_or_unclear')

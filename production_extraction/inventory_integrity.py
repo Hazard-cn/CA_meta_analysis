@@ -81,7 +81,9 @@ def management_table_join(inv,bundle):
     if not defs or not inputs:return
     single_exp=len(inv.get('experiments',[]))==1
     for arm in inv.get('treatment_arms',[]):
-        if arm.get('arm_estimand_type')=='marginal_mean':continue
+        # A marginal label is eligible ONLY when the exact original definition
+        # identifies a unique system/level and one input cell. Ambiguous averages
+        # still fail the unique join below; no arithmetic mean is invented.
         definitions=[]
         for source,t,sc,lc,mc in defs:
             if not single_exp and arm['experiment_id'] not in meta.get(source['region_id'],{}).get('experiment_ids',[]):continue

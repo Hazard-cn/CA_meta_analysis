@@ -76,6 +76,9 @@ class Integrity(unittest.TestCase):
         inv={'experiments':[{'experiment_id':'e'}],'assets':[],'treatment_arms':[dict(arm_id='a',arm_label_reported='GROUP_Z',experiment_id='e',arm_estimand_type='factorial_cell',management={'n_fertilizer_kg_ha':40,'n_fertilizer_period':'unknown'})]}
         with patch('inventory_integrity.prepare_table',side_effect=lambda b,a,m:{'definition':definition,'inputs':inputs}[a['region_id']]):management_table_join(inv,b)
         a=inv['treatment_arms'][0];self.assertEqual(a['management']['n_fertilizer_kg_ha'],80);self.assertEqual(a['n_fertilizer_model_reported'],40);self.assertEqual(a['management_parameter_evidence'][0]['definition_level'],'Level B')
+        a['arm_estimand_type']='marginal_mean';a['management']['n_fertilizer_kg_ha']=None
+        with patch('inventory_integrity.prepare_table',side_effect=lambda b,a,m:{'definition':definition,'inputs':inputs}[a['region_id']]):management_table_join(inv,b)
+        self.assertEqual(a['management']['n_fertilizer_kg_ha'],80)
     def test_companion_figure_same_systems_routes_without_numbers_or_n(self):
         arms=[dict(arm_id=str(i),experiment_id='e',arm_label_reported=label,arm_estimand_type='factorial_cell',marginal_over_factors=[]) for i,label in enumerate(('SYSTEM_ALPHA','SYSTEM_BETA'))]
         asset=dict(kind='figure',region_id='r',physical_page=2,action='unresolved',table_figure_id='figure_12',caption='Carbon content; adapted from companion paper',reason='No numeric labels or n; identity unconfirmed',target_outcomes=['SOC'],experiment_ids=['e'],reported_arm_groups=[],figure_mean_evidence=dict(own_experiment_treatment_means=None,blocking_identity_or_scope_reasons=['companion source unclear']))
@@ -146,5 +149,36 @@ class Integrity(unittest.TestCase):
         self.assertEqual(deepseek_paper_cap(p,datetime(2026,11,25,18,tzinfo=timezone.utc)),2.4)
         p['deepseek_per_paper_peak_cost_carryover_cap_cny']=10
         self.assertEqual(deepseek_paper_cap(p,datetime(2026,11,25,18,tzinfo=timezone.utc)),2.4)
+
+    def test_arm_definition_anchor_survives_unlocated_header_value(self):
+        from provenance import bind_provenance
+        b={'pdf_sha256':'synthetic','sources':[{'source_id':'p','kind':'native_pdf_text','physical_page':1,'text':'Q_A reduced tillage; Q_B conventional tillage.'}]}
+        row={'arm_id':'a','arm_label_reported':'Q_A','tillage_category':'reduced_noninversion','provenance':[{'source_id':'p','quote':'Q_A 7.3','location':'header cell'},{'source_id':'p','quote':'Q_A reduced tillage; Q_B conventional tillage.','location':'definition'}]}
+        bind_provenance(row,b);self.assertTrue(row['core_evidence_located']);self.assertFalse(row['source_evidence_located'])
+        row['arm_label_reported']='Q_C';bind_provenance(row,b);self.assertFalse(row['core_evidence_located'])
+
+    def test_impossible_carbon_mass_fraction_is_preserved_and_blocked(self):
+        from gate import mean_issues
+        r={'outcome_domain':'SOC','mean_value':17.9,'unit_reported':'g/g','is_change_score':False}
+        self.assertIn('source_carbon_concentration_exceeds_mass_fraction_limit',mean_issues(r))
+        self.assertEqual(r['mean_value'],17.9)
+        r['unit_reported']='g/kg';self.assertNotIn('source_carbon_concentration_exceeds_mass_fraction_limit',mean_issues(r))
+        r['mean_value']=100000;r['unit_reported']='Mg/ha';self.assertNotIn('source_carbon_concentration_exceeds_mass_fraction_limit',mean_issues(r))
+
+    def test_cache_uses_source_alias_and_preserves_estimand_scope(self):
+        from vision_cache import map_arms
+        old=[{'arm_id':'old','arm_label_reported':'Reference land','tillage_category':'unknown','arm_estimand_type':'natural_reference','marginal_over_factors':[],'management':{}}]
+        new=[{'arm_id':'new','arm_label_reported':'Reference','tillage_category':'unknown','arm_estimand_type':'natural_reference','marginal_over_factors':[],'management':{}}]
+        assets=[{'reported_arm_groups':[{'arm_id':'old','reported_label':'Reference'}]}]
+        self.assertEqual(map_arms(old,new,assets,[]),{'old':'new'})
+        new[0]['arm_estimand_type']='marginal_mean'
+        with self.assertRaises(ValueError):map_arms(old,new,assets,[])
+
+    def test_cache_metric_signature_ignores_redundant_carbon_tokens(self):
+        from vision_cache import metric_signature
+        a={'outcome_domain':'SOC','outcome_metric':'SOC stock','measurement_basis':'equivalent soil mass','unit_reported':'Mg SOC ha-1'}
+        b={'outcome_domain':'SOC','outcome_metric':'soil organic carbon stock','measurement_basis':'equivalent_soil_mass','unit_reported':'Mg C/ha'}
+        self.assertEqual(metric_signature(a),metric_signature(b))
+        b['measurement_basis']='fixed_depth';self.assertNotEqual(metric_signature(a),metric_signature(b))
 
 if __name__=='__main__':unittest.main()
