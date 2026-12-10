@@ -69,9 +69,21 @@ class FinalRepairs(unittest.TestCase):
             q='The randomized experiment had three replications for each management treatment in separate plots.'
             self.assertIsNotNone(adjacent_page_match(q,b,1));self.assertIsNone(adjacent_page_match(q.replace('three','five'),b,1))
     def test_F03_period_not_decimal_continuation(self):
+        self.assertTrue(single_match('32.1 mg C g−1 soil','32.1 mg C g\x021 soil')[0])
         self.assertTrue(single_match('47.4 Mg SOC ha−1','47.4 Mg SOC ha\x021. Next sentence')[0])
         self.assertTrue(single_match('mean 4.00','mean 4.00.')[0])
         for wrong,source in [('mean 4.00','mean 4.001'),('mean 4','mean 4.1'),('mean 4.00','mean -4.00'),('mean 4.00','mean 14.00')]:self.assertFalse(single_match(wrong,source)[0])
+    def test_F02_all_located_design_not_reset_by_keyword_list(self):
+        b={'pdf_sha256':'hash','sources':[dict(source_id='s',physical_page=1,kind='native_pdf_text',text='Fourteen management systems were studied. The surface area of each plot is 40 m by 50 m.')]}
+        r=dict(design_type='factorial',provenance=[dict(source_id='s',quote='Fourteen management systems were studied.'),dict(source_id='s',quote='The surface area of each plot is 40 m by 50 m.')])
+        bind_provenance(r,b);self.assertTrue(r['core_evidence_located']);self.assertTrue(r['source_evidence_located'])
+    def test_F02_short_arm_cell_unique_local_table(self):
+        b=dict(pdf_sha256='hash',sources=[dict(source_id='p',physical_page=3,kind='native_pdf_text',text='A body label followed by values'),dict(source_id='t',physical_page=3,kind='archived_v190_table',text='<table><tr><td>Q Z</td><td>7.2</td></tr></table>')])
+        r=dict(arm_id='a',provenance=[dict(source_id='p',quote='Q Z')]);bind_provenance(r,b);self.assertTrue(r['core_evidence_located']);self.assertEqual(r['provenance'][0]['source_id'],'t')
+        r=dict(arm_id='a',provenance=[dict(source_id='p',quote='Q Y')]);bind_provenance(r,b);self.assertFalse(r['core_evidence_located'])
+        r=dict(mean_value=7.2,provenance=[dict(source_id='p',quote='7.2')]);bind_provenance(r,b);self.assertFalse(r['core_evidence_located'])
+        b['sources'].append({**b['sources'][1],'source_id':'second'})
+        r=dict(arm_id='a',provenance=[dict(source_id='p',quote='Q Z')]);bind_provenance(r,b);self.assertFalse(r['core_evidence_located'])
     def test_F05_wrapped_caption_and_font_mapping(self):
         import fitz
         with tempfile.TemporaryDirectory() as tmp:

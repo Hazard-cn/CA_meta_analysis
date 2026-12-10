@@ -17,7 +17,7 @@ def canonical(text):
     text=re.sub(r'(?<=\w)-\s*\n\s*(?=\w)','',text)
     text=re.sub(r'\s+[x*]\s+(?=\d)','×',text)
     text=''.join(CONTROL if ord(c)<32 and c not in '\t\n\r' else c for c in text)
-    unit=r'(?<![A-Za-z])((?:ha|kg|mg|cm|mm|mol|day|yr|m|h|s))'
+    unit=r'(?<![A-Za-z])((?:ha|kg|mg|cm|mm|mol|day|yr|g|m|h|s))'
     text=re.sub(unit+r'\s*\^?\s*(-)\s*(?=\d)',r'\1^\2',text,flags=re.I)
     text=re.sub(unit+r'\^?('+CONTROL+r')(?=\d)',r'\1^\2',text,flags=re.I)
     text=re.sub(r'\s+','',text).casefold()
@@ -93,6 +93,17 @@ def bind_provenance(row,bundle):
     sources={s['source_id']:s for s in bundle['sources']};bound=[]
     for original in row.get('provenance',[]):
         e=copy.deepcopy(original);src=sources.get(e['source_id']);ok,kind=quote_match(e['quote'],src['text'],'table' in src['kind']) if src else (False,None)
+        # A short arm token is not a searchable body sentence. Bind it only to
+        # an exact whole cell in one uniquely identified table on the cited page.
+        # This never relaxes numeric observation quotations or treatment meaning.
+        if not ok and src and any(k in row for k in ('arm_id','comparison_id')) and 'mean_value' not in row and len(canonical(e['quote']))<12 and re.search(r'[A-Za-z]',e['quote']):
+            hits=[]
+            for candidate in sources.values():
+                if candidate.get('kind')!='archived_v190_table' or candidate.get('physical_page')!=src.get('physical_page'):continue
+                cells=BeautifulSoup(candidate['text'],'html.parser').find_all(['td','th'])
+                if canonical(e['quote']) in [canonical(cell.get_text(' ',strip=True)) for cell in cells]:hits.append(candidate)
+            if len(hits)==1:
+                e.setdefault('model_source_id',e['source_id']);src=hits[0];e['source_id']=src['source_id'];ok=True;kind='exact_short_arm_cell_unique_same_page_table'
         if not ok and len(canonical(e['quote']))>=12:
             hits=[(s,*quote_match(e['quote'],s['text'],'table' in s['kind'])) for s in sources.values()];hits=[h for h in hits if h[1]]
             if len(hits)==1:src,ok,kind=hits[0];e.setdefault('model_source_id',e['source_id']);e['source_id']=src['source_id']
@@ -105,7 +116,7 @@ def bind_provenance(row,bundle):
     if 'design_type' in row and bound:
         core=r'replicat|randomi[sz]|split.?plot|experimental design|block design|independent (?:field|farm|plot)|survey (?:design|sample|of)'
         anchors=[e for e in bound if e['quote_match'] and re.search(core,e['quote'],re.I)]
-        row['core_evidence_located']=bool(anchors)
+        row['core_evidence_located']=row['source_evidence_located'] or bool(anchors)
         if anchors and not row['source_evidence_located']:row['ancillary_citation_mismatch_preserved']=True
     if 'mean_value' in row and row.get('data_location_type')!='figure':
         from gate import numeric_located
