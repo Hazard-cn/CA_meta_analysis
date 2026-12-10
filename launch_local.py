@@ -7,11 +7,11 @@ ROOT=Path(__file__).resolve().parents[3];CODE=Path(__file__).parent
 BASE=ROOT/'reports/ocr_v160_local_20261112'
 SOURCE=ROOT/'reports/ocr_v160_new10_20261112'
 PYTHON=Path('D:/PaddleOCRVL/.venv/Scripts/python.exe')
-RUNTIME=['geometry.py','audit.py','structure.py','tiling.py','validation.py','panels.py','region_processing.py','crop_evidence.py','run_vl_tables.py','l4_support.py','benchmark_support.py','scan_local.py','run_local.py','gpu_runtime.py']
+RUNTIME=['geometry.py','audit.py','structure.py','tiling.py','validation.py','panels.py','region_processing.py','crop_evidence.py','run_vl_tables.py','l4_support.py','benchmark_support.py','scan_local.py','run_local.py','gpu_runtime.py','output_checks.py']
 def digest(p):return hashlib.sha256(Path(p).read_bytes()).hexdigest()
 def save(p,x):Path(p).write_text(json.dumps(x,ensure_ascii=False,indent=2),encoding='utf-8')
 def main():
-    ap=argparse.ArgumentParser();ap.add_argument('--papers',default='N001');ap.add_argument('--max-seconds',type=int,default=7200);ap.add_argument('--round',default='round_01');a=ap.parse_args()
+    ap=argparse.ArgumentParser();ap.add_argument('--papers',default='N001');ap.add_argument('--max-seconds',type=int,default=7200);ap.add_argument('--round',default='round_02');a=ap.parse_args()
     assert a.round.replace('_','').isalnum()
     W=BASE/a.round;W.mkdir(exist_ok=True)
     manifest=json.loads((SOURCE/'selection_manifest.json').read_text(encoding='utf-8'))

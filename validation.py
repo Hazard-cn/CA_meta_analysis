@@ -6,6 +6,7 @@ from PIL import Image
 from bs4 import BeautifulSoup
 from geometry import infer,collect_glyphs,make_rows
 from audit import check,parse,canonical
+from output_checks import output_checks
 
 VERSION='1.6.0'
 
@@ -82,6 +83,9 @@ def validate(raw,page,bbox,clockwise=0,image=None,geometry=None):
     if image is not None:out['raster_structure']=raster_structure(image)
     # Geometry mismatch itself is NEVER asserted to be an OCR error.
     if d.get('differences'):out['suspected_content_conflicts'].append({'kind':'native_cell_conflicts','items':d['differences']})
+    out['output_shape_alerts']=output_checks(raw)
+    if out['output_shape_alerts']:
+        out['suspected_content_conflicts'].append({'kind':'output_shape_anomalies','items':out['output_shape_alerts']})
     out['review_required']=True
     return out
 
