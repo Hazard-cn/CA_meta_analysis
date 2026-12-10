@@ -181,4 +181,13 @@ class Integrity(unittest.TestCase):
         self.assertEqual(metric_signature(a),metric_signature(b))
         b['measurement_basis']='fixed_depth';self.assertNotEqual(metric_signature(a),metric_signature(b))
 
+    def test_cross_source_basis_and_marginal_descriptions_are_not_extra_strata(self):
+        from gate import cross_source_context
+        common=dict(experiment_id='e',arm_id='a',outcome_domain='SOC',outcome_metric='soil_organic_carbon_stock',measurement_year='2020',measurement_basis='equivalent_soil_mass_corrected_stock',unit_reported='Mg/ha',is_marginal_mean=True,soil_depth_top_cm=0,soil_depth_bottom_cm=30)
+        a={**common,'timepoint_within_year':'November 2020','season_label':'November 2020','crop_name':'continuous crop','source_stratum_label_reported':'continuous crop (label)','stratum_dimensions':{'reported_stratum':'continuous crop (label)','reported_subgroup':'continuous crop; management-system marginal over tillage and fertilization'}}
+        b={**common,'timepoint_within_year':'November','season_label':'','crop_name':'','source_stratum_label_reported':'continuous crop (label)','stratum_dimensions':{'reported_stratum':'continuous crop (label)','reported_subgroup':'equivalent soil mass'}}
+        self.assertTrue(cross_source_context(a,b))
+        b['stratum_dimensions']['aggregate_size_um']='20-200'
+        self.assertFalse(cross_source_context(a,b))
+
 if __name__=='__main__':unittest.main()

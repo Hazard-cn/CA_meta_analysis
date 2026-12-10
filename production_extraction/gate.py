@@ -152,12 +152,20 @@ def cross_source_context(text,table):
             for part in re.split(r';|\|',value):
                 part=part.strip(' ;,');part=re.sub(r'\s+',' ',part)
                 if part in ('','soil layer','soil depth','layer'):continue
+                # The exact metric basis and arm estimand are already strict
+                # keys above; their explanatory repetition is not a subgroup.
+                if part in ('equivalent soil mass','esm') and 'equivalent_soil_mass' in norm(r.get('measurement_basis','')):continue
+                if part in ('fixed depth','equivalent soil depth') and 'fixed_depth' in norm(r.get('measurement_basis','')):continue
+                if r.get('is_marginal_mean') and re.fullmatch(r'(?:management[ -]system\s+)?marginal(?: means?)?\s+over\s+[a-z _,/-]+',part):continue
                 if re.fullmatch(r'(?:aggregate class\s+)?whole soil(?:\s+layer)?',part):part='whole_soil'
                 parts.add(part)
             return parts
         words=free_context(label)
         for key in ('reported_stratum','reported_subgroup'):words|=free_context(dims.pop(key,''))
-        return dims,words
+        # Keep the more explicit parenthetical form and remove only its exact
+        # repeated base phrase, e.g. "system name" + "system name (label)".
+        redundant={part for part in words if any(other!=part and other.split('(')[0].strip()==part for other in words if '(' in other)}
+        return dims,words-redundant
     aa,al=subgroup(text);bb,bl=subgroup(table)
     # Body may omit an unambiguous depth, never an independent fraction/level.
     if al!=bl:return False
