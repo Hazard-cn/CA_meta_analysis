@@ -25,6 +25,10 @@ class Boundary(unittest.TestCase):
     def test_comparison_no_anchor_not_released_by_arms_alone(self):
         r=dict(comparison_id='c',treatment_arm_id='a',control_arm_id='b',provenance=[dict(source_id='s',quote='Something unrelated')])
         bind_provenance(r,self.bundle(),{'a':{'core_evidence_located':True},'b':{'core_evidence_located':True}});self.assertFalse(r['core_evidence_located'])
+    def test_comparative_mean_sentence_is_comparison_evidence(self):
+        b=self.bundle();b['sources'][0]['text']='Carbon stocks in system Alpha were higher than in system Beta.'
+        r=dict(comparison_id='c',provenance=[dict(source_id='s',quote=b['sources'][0]['text']),dict(source_id='s',quote='Extra table footnote not exactly transcribed')])
+        bind_provenance(r,b);self.assertTrue(r['core_evidence_located']);self.assertTrue(r['ancillary_citation_mismatch_preserved'])
     def test_samepage_table_cell_anchor_with_both_bound_arms(self):
         b=self.bundle();b['sources'].append(dict(source_id='table',text='<table><tr><td>Group A</td><td>Group B</td></tr></table>',kind='archived_v190_table',physical_page=1))
         r=dict(comparison_id='c',treatment_arm_id='a',control_arm_id='b',provenance=[dict(source_id='table',quote='Group A'),dict(source_id='s',quote='Unmatched ancillary sentence')])

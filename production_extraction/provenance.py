@@ -126,7 +126,7 @@ def bind_provenance(row,bundle,arms=None):
         row['core_evidence_located']=row['source_evidence_located'] or bool(anchors)
         if anchors and not row['source_evidence_located']:row['ancillary_citation_mismatch_preserved']=True
     if 'comparison_id' in row and bound:
-        contrast=r'compar|contrast|versus|\bvs\.?\b|tillage|management systems?|treatments?|experimental design|plou?gh|plow|no.?till'
+        contrast=r'compar|contrast|versus|\bvs\.?\b|tillage|management systems?|treatments?|experimental design|plou?gh|plow|no.?till|(?:higher|lower|greater|less|larger|smaller|more)\b.{0,60}\bthan\b|differen(?:t|ces?)\b.{0,60}\bbetween\b|\brelative to\b'
         both=bool(arms) and all(arms.get(row.get(k),{}).get('core_evidence_located') is True for k in ('treatment_arm_id','control_arm_id'))
         anchors=[e for e in bound if e['quote_match'] and (re.search(contrast,e['quote'],re.I) or both and 'table' in sources.get(e['source_id'],{}).get('kind',''))]
         if anchors:
