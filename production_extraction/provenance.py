@@ -63,9 +63,11 @@ def bind_provenance(row,bundle):
     # Climate/site-description quotations are not evidence for replication or treatment.
     # Keep their transcription mismatch visible instead of rewriting it or blocking a
     # separately located design/replication statement.
-    if 'design_type' in row and bound and not row['source_evidence_located']:
+    if any(k in row for k in ('design_type','tillage_category','comparison_id')) and bound and not row['source_evidence_located']:
         unmatched=[e for e in bound if not e['quote_match']]
-        ancillary=all(re.search(r'precipitation|air temperature|mean annual|climate|elevation|latitude|longitude',e['quote'],re.I) for e in unmatched)
-        anchor=any(e['quote_match'] and re.search(r'replicat|random|split.?plot|experimental design|block design|stratified survey',e['quote'],re.I) for e in bound)
+        core=r'replicat|random|split.?plot|experimental design|block design|survey|independent (?:field|farm|plot)|no.?till|tillage|plou?gh|plow|chisel|mould.?board|mold.?board|treatment'
+        background=r'precipitation|air temperature|mean annual|climate|elevation|latitude|longitude|soil samples?|surface soil|samples? (?:were )?(?:collected|obtained|taken)|soil texture|soil sampling'
+        ancillary=all(re.search(background,e['quote'],re.I) and not re.search(core,e['quote'],re.I) for e in unmatched)
+        anchor=any(e['quote_match'] and re.search(core,e['quote'],re.I) for e in bound)
         if ancillary and anchor:row['core_evidence_located']=True;row['ancillary_citation_mismatch_preserved']=True
     return row

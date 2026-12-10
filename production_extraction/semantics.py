@@ -55,6 +55,23 @@ def normalize_row(row,inv,legacy=False):
         if record:row.update(outcome_metric=record['outcome_metric'],measurement_basis=record['measurement_basis'])
     else:row['outcome_metric'],row['measurement_basis']=metric_key(row)
     row['unit_reported']=normalize_unit(row.get('unit_reported'))
+    # Per-row scientific dimensions override paper-wide summary wording.
+    context=' '.join(str(row.get(k,'')) for k in ('row_context','column_context','outcome_name_reported','measurement_basis'))
+    if row.get('outcome_domain')=='Yield':
+        if re.search(r'adjusted.*yield|yield.*adjusted',context,re.I):
+            row.update(outcome_metric='economic_adjusted_grain_yield',measurement_basis='economic_adjustment',yield_basis='economic_adjusted')
+        elif re.search(r'equivalent.*yield|yield.*equivalent|price.convert',context,re.I):
+            row.update(outcome_metric='equivalent_yield',measurement_basis='price_equivalence',yield_basis='equivalent')
+        elif not re.search(r'silage|straw|biomass|forage',context,re.I):
+            row.update(outcome_metric='grain_yield',measurement_basis='harvest_area',yield_basis='raw_grain')
+    if re.search(r'equivalent soil mass|\bESM\b',context,re.I):
+        matches=re.findall(r'(?:equivalent soil mass|\bESM\b|soil mass)\s*(?:=|:)?\s*([\d,]+(?:\.\d+)?)\s*(Mg|kg)\s*(?:/\s*ha|ha\s*[-−]?\s*1)',str(row.get('row_context','')),re.I)
+        masses={float(v.replace(',',''))*(.001 if unit.lower()=='kg' else 1) for v,unit in matches}
+        if isinstance(row.get('equivalent_soil_mass_Mg_ha'),(int,float)):masses.add(float(row['equivalent_soil_mass_Mg_ha']))
+        if len(masses)==1:
+            mass=masses.pop();label=f'equivalent soil mass {mass:g} Mg/ha'
+            row.update(equivalent_soil_mass_Mg_ha=mass,measurement_basis=label,stratum_label_reported=label)
+        else:row.setdefault('quality_flags',[]).append('ambiguous_equivalent_soil_mass_layer')
     for k in ('season_label','timepoint_within_year','measurement_year'):
         if str(row.get(k,'')).lower() in ('unknown','not_reported','not reported','unclear','none'):row[k]=''
     if row['outcome_domain']=='SWC' and any(x in str(before.get('measurement_basis','')).lower() for x in ('incubation','laboratory')):

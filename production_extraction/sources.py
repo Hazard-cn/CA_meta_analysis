@@ -54,7 +54,8 @@ def prepare_one(r):
         equivalence={'original_pdf':str(original),'original_sha256':targets['source_sha256'],'current_sha256':r['pdf_sha256'],'all_pages_exact_text_and_72dpi_raster_equal':True,'pages_checked':len(checks)}
     sources=[];assets=[];hashes={str(archive_pdf):r['pdf_sha256'],str(native_packet):sha256(native_packet),str(target_paths[0]):sha256(target_paths[0])}
     for src in native['sources']:
-        sources.append({'source_id':src['source_id'],'physical_page':src['physical_page'],'kind':src['kind'],'text':src['text'],'artifact_path':str(folder/'native_text/source_packet.json')})
+        sources.append({'source_id':src['source_id'],'physical_page':src['physical_page'],'kind':src.get('kind','native_pdf_text'),'text':src['text'],'artifact_path':str(folder/'native_text/source_packet.json'),'text_quality':src.get('text_quality'),'text_usable':src.get('text_usable',True)})
+    fallback_archived_body(sources,folder,r['pdf_sha256'],hashes)
     with fitz.open(r['pdf_path']) as doc:
         for t in targets.get('targets',[])+targets.get('figures',[]):
             kind=t.get('kind','table');tid=t['id'];page=t['pdf_page'];box=t.get('source_bbox_points');crop=resolve_asset(base,t.get('crop_file',''))
@@ -79,6 +80,19 @@ def prepare_one(r):
     bundle={'paper_id':pid,'pdf_path':r['pdf_path'],'pdf_sha256':r['pdf_sha256'],'sources':sources,'assets':assets,'source_gaps':native['limitations'],'artifact_hashes':hashes,'stage1_read_only_hints':{k:r['decision'].get(k) for k in ['study_design_class','study_crops','tillage_definitions','target_outcomes','rationale','evidence']},'stage2_ingress':r['stage2_ingress'],'preparation_seconds':time.monotonic()-start,'ocr_rerun':False,'source_accuracy_verified':False}
     bundle['archive_pdf_equivalence']=equivalence
     save(out/'source_bundle.json',bundle);return bundle
+
+def fallback_archived_body(sources,folder,pdf_sha,hashes):
+    for src in sources:
+        if src.get('kind')!='native_pdf_text':continue
+        text=src['text'];bad=sum(ord(c)<32 and not c.isspace() for c in text)/max(1,len(text))
+        if not ((src.get('text_quality') or {}).get('document_suspect') or bad>.08):continue
+        page=src['physical_page'];candidates=sorted((folder/'body_ocr').glob(f'*/page_{page:04d}/page.json'))
+        if len(candidates)!=1:raise ValueError('Corrupt native page without unique archived body OCR')
+        metadata=read(candidates[0]);txt=candidates[0].with_name('text.txt')
+        if metadata['source_sha256']!=pdf_sha or metadata['pdf_page']!=page:raise ValueError('Archived body OCR source identity mismatch')
+        if not txt.exists() or not txt.read_text(encoding='utf8').strip():raise ValueError('Empty archived body OCR')
+        hashes[str(candidates[0])]=sha256(candidates[0]);hashes[str(txt)]=sha256(txt)
+        src.update(kind='archived_body_ocr',text=txt.read_text(encoding='utf8'),artifact_path=str(txt),text_usable=True,source_replacement='existing_archived_body_ocr_for_corrupt_native_encoding',ocr_rerun=False)
 def figure_image(bundle,asset,dpi=240):
     """Reuse crop; recrop only when source resolution/axes context require it."""
     from PIL import Image

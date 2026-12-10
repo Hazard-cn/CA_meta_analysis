@@ -1,4 +1,4 @@
-"""Terra-only, real Batch planning and reading. No old numerical receipts."""
+"""Shared fixed-slot Terra schemas. No transport or paid dispatch."""
 import base64,copy,collections,re,time
 import fitz,jsonschema
 from common import *
@@ -47,28 +47,6 @@ def groups_for(pid,b,inv,diagnostic=False,only_region=None):
                 if re.search(r'standard (error|deviation)|\bS\.?[ED]\.?\b',p['quote']):evidence.append(p['quote'][:500])
         jobs.append({'job_id':jid,'paper_id':pid,'diagnostic':diagnostic,'table_figure_id':aa[0]['table_figure_id'],'region_ids':[a['region_id'] for a in aa],'target_region_ids':[a['region_id'] for a in target],**context,'caption':'\n'.join(captions),'error_definition_evidence':list(dict.fromkeys(evidence)),'arms':arms,'metric_registry':[{k:r[k] for k in ('metric_id','outcome_domain','outcome_metric','measurement_basis','unit_reported')} for r in inv['metric_registry']],'site_registry':[{k:r[k] for k in ('site_id','site_name','arm_ids')} for r in inv['site_registry']],'stratum_registry':[{k:r[k] for k in ('stratum_id','stratum_label')} for r in inv['stratum_registry']],'provenance':[p for a in aa for p in a.get('provenance',[])]})
     return jobs
-
-def prepare_jobs():
-    dest=OUT/'figure_jobs.json'
-    if dest.exists():return read(dest)
-    jobs=[];errors=[]
-    for p in read(OUT/'blind10_manifest.json')['papers']:
-        folder=OUT/'papers'/p['paper_id']
-        if not (folder/'inventory.json').exists():continue
-        inv=read(folder/'inventory.json')
-        if not inv['admission_confirmed']:continue
-        try:jobs+=groups_for(p['paper_id'],read(folder/'source_bundle.json'),inv)
-        except Exception as e:errors.append({'paper_id':p['paper_id'],'error':str(e)})
-    # The user-requested old panel diagnostic is isolated from blind metrics.
-    policy=read(OUT/'run_policy.json');pid=policy['diagnostic_papers']['panel_context'];inv=read(REPAIR/'papers'/pid/'inventory.json') if (REPAIR/'papers'/pid/'inventory.json').exists() else read(BASE/'papers'/pid/'inventory.json');b=read(BASE/'papers'/pid/'source_bundle.json')
-    metrics={}
-    # Metadata only from source inventory / text definitions, never old visual values.
-    for a in inv['assets']:
-        for outcome in a.get('target_outcomes',[]):
-            metrics[outcome]={'metric_id':outcome,'outcome_domain':outcome,'outcome_metric':{'SOC':'soil_organic_carbon_stock'}.get(outcome,outcome),'measurement_basis':{'SOC':'soil_area'}.get(outcome,''),'unit_reported':{'SOC':'Mg/ha'}.get(outcome,'')}
-    inv.update(metric_registry=list(metrics.values()),site_registry=[],stratum_registry=[])
-    jobs+=groups_for(pid,b,inv,True,policy['diagnostic_region'])
-    save(OUT/'figure_preparation_errors.json',errors);save(dest,jobs);return jobs
 
 def payload(job):
     return {k:job[k] for k in ('table_figure_id','caption','error_definition_evidence','arms','metric_registry','site_registry','stratum_registry')}

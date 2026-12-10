@@ -1,193 +1,90 @@
-"""Authorized rehearsal-only Standard Responses path, retaining all old costs."""
-import collections
-import ctypes
-import getpass
-import warnings
-from concurrent.futures import ThreadPoolExecutor, as_completed
-
-import httpx
+"""Production Terra Standard only, six global paper workers, immutable receipts."""
+import copy,time,json
 import jsonschema
-from openai import OpenAI, APIStatusError
-
+from openai import APIStatusError
 from common import *
-from batch_retry import cancel_and_settle
-from batch_transport import counted_spec, ledger, reconcile_confirmed_zero_batches
-from vision_batch import arguments, freeze_slots, prepare_jobs, response_text, validate_reads
+from vision_batch import arguments,freeze_slots,groups_for,response_text,validate_reads
+from figure_binding import mismatch_reported,rebound_job
 
-
-def status(phase, **details):
-    save(OUT/'vision_secure_status.json', {'phase':phase, 'utc':utc(),
-        'pid':os.getpid(), 'credential_persisted':False, **details})
-
-
-def standard_spec(client, job, phase, items=None, index=0):
-    args, schema = arguments(job, phase, items)
-    args['service_tier'] = 'default'
-    spec = counted_spec(client, 'std_'+phase+'_'+job['job_id']+'_'+str(index),
-                        job, phase, args, schema, items)
-    spec['maximum_usd'] *= 2
-    spec['transport'] = 'OpenAI_Standard_Responses'
-    return spec
-
-
-def request(client, spec):
-    folder = OUT/'standard_requests'/spec['custom_id']
-    resultfile = folder/'result.json'
-    if resultfile.exists():
-        result = read(resultfile)
-        if result['body_sha256'] != spec['body_sha256']:
-            raise ValueError('Cached request body changed')
-        return result
-    key = spec['custom_id']
-    existing = next((r for r in Budget().records() if r['key']==key), None)
-    if existing:
-        raise BudgetStop('Prior Standard request has no recoverable result; unknown cost retained, no duplicate request')
-    metadata = {k:v for k,v in spec.items() if k!='body'}
-    save(folder/'request.json', metadata)
-    Budget().reserve_many([dict(key=key, provider='openai', paper=spec['paper_id'],
-                               phase=spec['phase'], reserved=spec['maximum_usd'])])
+COUNT_KEYS={'input','instructions','model','reasoning','text','tools','truncation'}
+def request(client,job,phase,items=None,index=0):
+    args,schema=arguments(job,phase,items);args.update(service_tier='default',prompt_cache_key='ca_production_standard_v4_'+phase)
+    digest=hashtext(packed(args));cid=phase+'_'+job['job_id']+'_'+str(index)+'_'+digest[:12]
+    folder=OUT/'standard_requests'/job['paper_id']/cid;resultfile=folder/'result.json'
+    budget=Budget();key=read(OUT/'run_policy.json')['wave_id']+'/'+job['paper_id']+'/'+cid
+    if resultfile.exists():return read(resultfile)
+    existing=next((r for r in budget.records() if r['key']==key),None)
+    receiptfile=folder/'provider_receipt.json'
+    # A crash after receipt persistence is replayable without a second request.
+    if existing and not receiptfile.exists():raise BudgetStop('Prior request outcome unknown; reservation retained, no repeat payment')
+    metadata=dict(custom_id=cid,paper_id=job['paper_id'],job_id=job['job_id'],phase=phase,body_sha256=digest,transport='OpenAI_Standard_Responses',model=MODEL,items=items)
+    start=time.monotonic();started=utc();receipt={};trace={'events':{}}
+    result={**metadata,'status':'error','cost_usd':None,'started_utc':started}
+    if not existing:
+        count=client.responses.input_tokens.count(**{k:v for k,v in args.items() if k in COUNT_KEYS}).input_tokens
+        if count+args['max_output_tokens']>272000:raise BudgetStop('Higher-price long context forbidden')
+        maximum=((count+512)*1.25+args['max_output_tokens']*5)/1e6
+        metadata.update(input_tokens_count=count,maximum_usd=maximum)
+        save(folder/'request.json',{**metadata,'schema':schema,'max_output_tokens':args['max_output_tokens'],'crop_sha256':job['crop_sha256']})
+        budget.reserve_many([dict(key=key,provider='openai',paper=job['paper_id'],phase=phase,reserved=maximum)])
     try:
-        ledger().reserve(key, spec['maximum_usd'])
-    except Exception:
-        Budget().settle(key, 0, {'reason':'second_ledger_rejected_before_dispatch'})
-        raise
-    started = utc(); start = time.monotonic(); receipt = {}; trace = {'events':{}}
-    result = {**metadata, 'batch_id':None, 'status':'error', 'cost_usd':None,
-              'usage':None, 'response_id':None, 'started_utc':started}
-    try:
-        terminal = None
-        with client.responses.stream(**spec['body']) as stream:
-            for event in stream:
-                trace['events'][event.type] = trace['events'].get(event.type, 0)+1
-                if event.type=='response.created':
-                    trace['response_id'] = event.response.id
-                    save(folder/'stream_trace.json', trace)
-                if event.type in ('response.completed','response.incomplete','response.failed'):
-                    terminal = event.response
-                    receipt = terminal.model_dump(mode='json')
-                    save(folder/'provider_receipt.json', receipt)
-            if terminal is None:
-                terminal = stream.get_final_response()
-                receipt = terminal.model_dump(mode='json')
-                save(folder/'provider_receipt.json', receipt)
-        usage = receipt.get('usage')
-        cost = openai_cost(usage, batch=False) if usage else None
-        audit = {'usage':usage, 'response_id':receipt.get('id'), 'provider_status':receipt.get('status'),
-                 'transport':'OpenAI_Standard_Responses', 'pricing':'documented_Terra_Standard_no_Batch_discount',
-                 'service_tier':receipt.get('service_tier'), 'account_invoice_verified':False,
-                 'request_started_utc':started, 'request_completed_utc':utc()}
-        Budget().settle(key, cost, audit); ledger().settle(key, cost, audit)
-        result.update(cost_usd=cost, usage=usage, response_id=receipt.get('id'))
-        if receipt.get('status')!='completed':
-            raise ValueError('Response incomplete: '+str(receipt.get('incomplete_details') or receipt.get('error'))[:180])
-        data = json.loads(response_text(receipt))
-        jsonschema.validate(data, spec['schema'])
-        if spec['phase']=='read': validate_reads(data, spec['items'])
-        result.update(status='complete', data=data)
+        if receiptfile.exists():receipt=read(receiptfile)
+        else:
+            terminal=None
+            with client.responses.stream(**args) as stream:
+                for event in stream:
+                    trace['events'][event.type]=trace['events'].get(event.type,0)+1
+                    if event.type=='response.created':trace['response_id']=event.response.id;save(folder/'stream_trace.json',trace)
+                    if event.type in ('response.completed','response.incomplete','response.failed'):
+                        terminal=event.response;receipt=terminal.model_dump(mode='json');save(receiptfile,receipt)
+                if terminal is None:receipt=stream.get_final_response().model_dump(mode='json');save(receiptfile,receipt)
+        usage=receipt.get('usage');cost=openai_cost(usage,batch=False) if usage else None
+        budget.settle(key,cost,dict(usage=usage,response_id=receipt.get('id'),request_started_utc=started,request_completed_utc=utc(),transport='Standard',pricing='documented_standard_usage',account_invoice_verified=False))
+        result.update(cost_usd=cost,usage=usage,response_id=receipt.get('id'))
+        if receipt.get('status')!='completed':raise ValueError('Incomplete response: '+str(receipt.get('incomplete_details')))
+        data=json.loads(response_text(receipt));jsonschema.validate(data,schema)
+        if phase=='read':validate_reads(data,items)
+        result.update(status='complete',data=data)
     except Exception as exc:
-        record = next(r for r in Budget().records() if r['key']==key)
-        if record['state']=='reserved':
-            usage = receipt.get('usage')
-            cost = openai_cost(usage, batch=False) if usage else None
-            if not usage and isinstance(exc, APIStatusError) and exc.status_code in (400,401,403,404,422,429): cost=0
-            audit = {'usage':usage, 'response_id':trace.get('response_id'), 'error_type':type(exc).__name__,
-                     'http_status':getattr(exc,'status_code',None), 'transport':'OpenAI_Standard_Responses',
-                     'pricing':'documented_Terra_Standard_no_Batch_discount', 'account_invoice_verified':False,
-                     'request_started_utc':started, 'request_completed_utc':utc()}
-            Budget().settle(key,cost,audit); ledger().settle(key,cost,audit)
-            result.update(cost_usd=cost,usage=usage,response_id=trace.get('response_id'))
-        result.update(error_type=type(exc).__name__, error=str(exc).split('\n')[0][:250] if isinstance(exc, ValueError) else type(exc).__name__)
-    result.update(seconds=time.monotonic()-start, finished_utc=utc())
-    save(folder/'stream_trace.json',trace); save(resultfile,result)
-    return result
+        row=next(r for r in budget.records() if r['key']==key)
+        if row['state']=='reserved':
+            usage=receipt.get('usage');cost=openai_cost(usage,batch=False) if usage else None
+            if not usage and isinstance(exc,APIStatusError) and exc.status_code in (400,401,403,404,422,429):cost=0
+            budget.settle(key,cost,dict(error_type=type(exc).__name__,http_status=getattr(exc,'status_code',None),usage=usage,response_id=trace.get('response_id'),transport='Standard',request_started_utc=started,request_completed_utc=utc()))
+            result.update(cost_usd=cost,usage=usage)
+        result.update(error_type=type(exc).__name__,error=str(exc)[:350] if isinstance(exc,(ValueError,KeyError)) else type(exc).__name__)
+    result.update(seconds=time.monotonic()-start,finished_utc=utc());save(folder/'stream_trace.json',trace);save(resultfile,result);return result
 
-
-def execute_phase(client, phase, specs):
-    results=[]
-    def progress():
-        save(OUT/'standard_progress.json', {'phase':phase, 'total':len(specs), 'done':len(results),
-            'completed':sum(r['status']=='complete' for r in results),
-            'failed':sum(r['status']!='complete' for r in results), 'utc':utc(), **Budget().totals()})
-    progress()
-    with ThreadPoolExecutor(max_workers=2) as pool:
-        futures={pool.submit(request,client,s):s for s in specs}
-        for future in as_completed(futures):
-            spec=futures[future]
-            try: result=future.result()
-            except BudgetStop as exc:
-                result={**{k:v for k,v in spec.items() if k!='body'}, 'batch_id':None,
-                        'status':'not_dispatched_budget_guard', 'error':str(exc), 'cost_usd':0, 'usage':None}
-            results.append(result);progress()
-    return results
-
-
-def run(key):
-    auth=read(OUT/'standard_switch_authorization.json')
-    assert auth['authorized'] and auth['action']=='cancel_batch_then_finish_with_terra_standard'
-    assert read(OUT/'run_policy.json')['full_batch_authorized'] is False
-    start=time.monotonic(); began=utc()
-    client=OpenAI(api_key=key,base_url='https://api.openai.com/v1',
-                  http_client=httpx.Client(trust_env=False,timeout=900),max_retries=0)
+def one(client,paper):
+    pid=paper['paper_id'];folder=OUT/'papers'/pid;dest=folder/'vision_done.json';start=time.monotonic()
+    if dest.exists():return read(dest)
+    jobs=[];plans=[];frozen=[];results=[];errors=[]
+    def persist():
+        for name,rows in [('figure_jobs',jobs),('planning_results',plans),('frozen_figure_slots',frozen),('reading_results',results),('vision_errors',errors)]:save(folder/(name+'.json'),rows)
     try:
-        reused={}
-        for name in auth['cancel_batches']:
-            old,_=cancel_and_settle(client,name,reason='explicit_user_authorized_switch_to_Terra_Standard')
-            for r in old:
-                if r['status']=='complete': reused[r['job_id']]=r
-        reconcile_confirmed_zero_batches()
-        save(OUT/'standard_reused_batch_results.json',list(reused.values()))
-        policy=read(OUT/'run_policy.json')
-        if not (OUT/'run_policy_before_standard.json').exists():save(OUT/'run_policy_before_standard.json',policy)
-        policy.update(vision_transport='Standard',full_vision_transport='Batch',standard_switch_authorized=True)
-        save(OUT/'run_policy.json',policy)
-        stop=OUT/'STOP_NEW_REQUESTS'
-        if stop.exists():os.replace(stop,OUT/'STANDARD_SWITCH_PREPARATION_STOP.txt')
-        jobs=prepare_jobs()
-        specs=[standard_spec(client,j,'plan') for j in jobs if j['job_id'] not in reused]
-        save(OUT/'standard_planning_budget.json',[{k:v for k,v in s.items() if k not in ('body','schema')} for s in specs])
-        status('standard_planning',requests=len(specs),reused_plans=len(reused))
-        plans=list(reused.values())+execute_phase(client,'plan',specs)
-        save(OUT/'planning_results.json',plans)
-        frozen=[];errors=[];reads=[]
-        for job in jobs:
-            result=next((r for r in plans if r['job_id']==job['job_id']),None)
-            if not result or result['status']!='complete':
-                errors.append({'job_id':job['job_id'],'paper_id':job['paper_id'],'error':result.get('error') if result else 'No planning result'});continue
+        b=read(folder/'source_bundle.json');inv=read(folder/'inventory.json')
+        jobs=groups_for(pid,b,inv) if inv['admission_confirmed'] else [];persist()
+        for number,job in enumerate(jobs):
             try:
-                items=freeze_slots(job,result['data'])
-                frozen.append({**job,'items':items,'planning_unresolved':result['data']['unresolved'],
-                    'excluded_series':result['data']['excluded_series'],
-                    'slot_origin':'automatic_Terra_from_source_image_no_previous_numerical_receipts',
-                    'planning_transport':result.get('transport','OpenAI_Batch')})
-                for i in range(0,len(items),16):
-                    reads.append(standard_spec(client,job,'read',items[i:i+16],i//16))
-            except (ValueError,KeyError) as exc:
-                errors.append({'job_id':job['job_id'],'paper_id':job['paper_id'],'error':str(exc)[:250]})
-        save(OUT/'frozen_figure_slots.json',frozen);save(OUT/'planning_errors.json',errors)
-        save(OUT/'standard_reading_budget.json',[{k:v for k,v in s.items() if k not in ('body','schema','items')} for s in reads])
-        status('standard_reading',requests=len(reads),slots=sum(len(j['items']) for j in frozen))
-        results=execute_phase(client,'read',reads);save(OUT/'reading_results.json',results)
-        save(OUT/'vision_summary.json',{'started_utc':began,'finished_utc':utc(),'wall_seconds':time.monotonic()-start,
-            'model':MODEL,'transport':'OpenAI_Standard_Responses_after_cancelled_Batch',
-            'real_batch_reading_completed':False,'figures':len(jobs),'blind_figures':sum(not j['diagnostic'] for j in jobs),
-            'slots':sum(len(j['items']) for j in frozen),'reused_batch_plans':len(reused),
-            'planning_errors':errors,'reading_statuses':dict(collections.Counter(r['status'] for r in results)),**Budget().totals()})
-    finally:client.close()
-
-
-def main():
-    if not sys.stdin.isatty():raise RuntimeError('Local interactive secure input required')
-    ctypes.windll.kernel32.SetConsoleTitleW('CA Terra标准接口彩排 | 总上限 $0.80')
-    warnings.simplefilter('error',getpass.GetPassWarning)
-    status('waiting_for_local_standard_input')
-    print('先取消并结算现有 Batch，再用 Terra 标准接口续跑。旧费用及未知费用计入原 $0.80 上限。密钥只在本进程内存。',flush=True)
-    key=getpass.getpass('请输入已有密钥并按回车，输入不回显；空回车取消：').strip()
-    if not key:status('cancelled');return
-    try:run(key);status('finished',budget=Budget().totals())
-    except Exception as exc:
-        status('stopped',error_type=type(exc).__name__,http_status=getattr(exc,'status_code',None),
-               detail=str(exc)[:300] if isinstance(exc,(ValueError,RuntimeError)) else '',budget=Budget().totals())
-    finally:key=None
-
-
-if __name__=='__main__':main()
+                plan=request(client,job,'plan');plans.append(plan);persist()
+                if plan['status']!='complete':errors.append(dict(job_id=job['job_id'],stage='planning',error=plan.get('error','incomplete')));continue
+                if mismatch_reported(plan['data']):
+                    rebound,audit=rebound_job(job,b);save(folder/'figure_context'/(job['job_id']+'_rebind_audit.json'),audit)
+                    if rebound:
+                        job=rebound;jobs[number]=job;persist()
+                        plan=request(client,job,'plan',index=1);plans.append(plan);persist()
+                    if not rebound or plan['status']!='complete' or mismatch_reported(plan.get('data',{})):
+                        errors.append(dict(job_id=job['job_id'],stage='rebind',error='caption_image_mismatch_unresolved_after_at_most_one_rebind'));continue
+                items=freeze_slots(job,plan['data'])
+                frozen.append({**job,'items':items,'planning_unresolved':plan['data']['unresolved'],'excluded_series':plan['data']['excluded_series'],'slot_origin':'automatic_Terra_original_image','planning_transport':'Standard'})
+                persist()
+                if plan['data']['unresolved']:errors.append(dict(job_id=job['job_id'],stage='planning_coverage',error=plan['data']['unresolved']))
+                for offset in range(0,len(items),16):
+                    result=request(client,job,'read',items[offset:offset+16],offset//16);results.append(result);persist()
+                    if result['status']!='complete':errors.append(dict(job_id=job['job_id'],stage='reading',error=result.get('error','incomplete')))
+                    elif result['data']['unresolved']:errors.append(dict(job_id=job['job_id'],stage='reading_coverage',error=result['data']['unresolved']))
+            except Exception as exc:
+                errors.append(dict(job_id=job['job_id'],stage='dispatch',error=type(exc).__name__+': '+str(exc)[:250]));persist()
+                if isinstance(exc,BudgetStop):break
+    except Exception as exc:errors.append(dict(stage='preparation',error=type(exc).__name__+': '+str(exc)[:300]))
+    persist();done=dict(paper_id=pid,status='partial' if errors else 'complete',figures=len(jobs),slots=sum(len(x['items']) for x in frozen),read_points=sum(x['status']=='read' for r in results if r['status']=='complete' for x in r['data']['items']),errors=errors,seconds=time.monotonic()-start,utc=utc());save(dest,done);return done

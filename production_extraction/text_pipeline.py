@@ -8,11 +8,13 @@ from contracts import INVENTORY,OBSERVATIONS,obj,arr,enum,S,SS,PROV,OUTCOMES,BAS
 from semantics import validate_locations,normalize_row,normalize_unit,compact,arm_aliases,location_has_armcode
 from provenance import bind_provenance,quote_match
 from gate import numeric_located
+from contracts import N
 
 SITE=obj({'site_id':S,'site_name':S,'arm_ids':SS,'provenance':PROV})
 STRATUM=obj({'stratum_id':S,'stratum_label':S,'provenance':PROV})
 METRIC=obj({'metric_id':S,'outcome_domain':OUTCOMES,'outcome_metric':S,'measurement_basis':S,'unit_reported':S,'provenance':PROV})
 INV=copy.deepcopy(INVENTORY);INV['properties'].update(site_registry=arr(SITE),stratum_registry=arr(STRATUM),metric_registry=arr(METRIC));INV['required']=list(INV['properties'])
+TEXT_PROMPT+='\nEquivalent soil mass (ESM) layers require the exact individual row mass in equivalent_soil_mass_Mg_ha and row_context. Never repeat an aggregate list of all masses as every row key. Distinguish raw grain yield from economic adjusted or equivalent yield in column_context and outcome_name_reported. Keep quoted printed precision and do not round reported numbers.'
 def shape(s):
     if 'enum' in s:return '<one of '+ '|'.join(str(x) for x in s['enum'])+'>'
     if s['type']=='object':return {k:shape(v) for k,v in s['properties'].items()}
@@ -59,6 +61,7 @@ def observation_schema(inv):
     schema=copy.deepcopy(OBSERVATIONS);props=schema['properties']['observations']['items']['properties']
     for k in ('outcome_metric','measurement_basis'):props.pop(k)
     props.update(metric_id=enum(*[r['metric_id'] for r in inv['metric_registry']]),site_id=enum('',*[r['site_id'] for r in inv['site_registry']]),stratum_id=enum('',*[r['stratum_id'] for r in inv['stratum_registry']]))
+    props['equivalent_soil_mass_Mg_ha']=N
     props['arm_id']=enum(*[r['arm_id'] for r in inv['treatment_arms']]);props['experiment_id']=enum(*[r['experiment_id'] for r in inv['experiments']]);schema['properties']['observations']['items']['required']=list(props)
     return schema
 def validate_obs(d,inv,sources):
@@ -74,7 +77,7 @@ def hydrate(row,inv,b,region,kind,index):
     row=copy.deepcopy(row);site=next((s for s in inv['site_registry'] if s['site_id']==row.get('site_id')),None);st=next((s for s in inv['stratum_registry'] if s['stratum_id']==row.get('stratum_id')),None)
     row.update(site_name_reported=site['site_name'] if site else '',stratum_label_reported=st['stratum_label'] if st else '')
     row=normalize_row(row,inv);validate_locations([row],inv);bind_provenance(row,b)
-    row.update(arm_observation_id=f"{b['paper_id']}:{region}:{index}",paper_id=b['paper_id'],data_location_type=kind,source_region_id=region,extractor='deepseek-flash-high-v3',extraction_method='archived_text_extraction');return row
+    row.update(arm_observation_id=f"{b['paper_id']}:{region}:{index}",paper_id=b['paper_id'],data_location_type=kind,source_region_id=region,extractor='deepseek-flash-high-v4',extraction_method='archived_text_extraction');return row
 def values(client,pid,inv,b):
     schema=observation_schema(inv);folder=OUT/'papers'/pid
     context={'arms':[{k:a.get(k) for k in ('arm_id','experiment_id','arm_label_reported','tillage_category','independent_n','n_unit','arm_estimand_type','marginal_over_factors')} for a in inv['treatment_arms']],'experiments':inv['experiments'],'site_registry':inv['site_registry'],'stratum_registry':inv['stratum_registry'],'metric_registry':inv['metric_registry']}
@@ -123,11 +126,3 @@ def one(client,paper):
         result={'paper_id':pid,'status':'complete' if not errors else 'partial','observations':len(rows),'errors':errors,'actual_failure_splits':len(splits),'admission_confirmed':inv['admission_confirmed'],'admission_reason':inv['admission_reason'],'seconds':time.monotonic()-start,'original_figure_regions':sum(a['kind']=='figure' for a in b['assets']),'target_regions':sum(a['action']=='read_figure' for a in inv['assets'])}
     except Exception as e:result={'paper_id':pid,'status':'error','error':type(e).__name__+': '+str(e)[:600],'seconds':time.monotonic()-start}
     save(folder/'text_done.json',result);return result
-def main():
-    rows=read(OUT/'blind10_manifest.json')['papers'];assert len(rows)==10;client=ds_client();start=time.monotonic();done=[]
-    try:
-        with ThreadPoolExecutor(max_workers=12) as pool:
-            for f in as_completed([pool.submit(one,client,r) for r in rows]):done.append(f.result());save(OUT/'text_progress.json',{'done':len(done),'total':10,'papers':done,**Budget().totals()})
-    finally:client.close()
-    save(OUT/'text_summary.json',{'papers':done,'wall_seconds':time.monotonic()-start,**Budget().totals()});print(packed({'statuses':dict(collections.Counter(r['status'] for r in done)),**Budget().totals()}))
-if __name__=='__main__':main()

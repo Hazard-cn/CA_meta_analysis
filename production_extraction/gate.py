@@ -51,7 +51,7 @@ def mean_issues(r):
 
 def independent_n(r,arm,exp):
     value=r.get('independent_n');unit=r.get('n_unit')
-    if value is None and arm.get('source_evidence_located'):value,unit=arm.get('independent_n'),arm.get('n_unit')
+    if value is None and arm.get('core_evidence_located',arm.get('source_evidence_located')):value,unit=arm.get('independent_n'),arm.get('n_unit')
     if not isinstance(value,int) or value<2:return None,'independent_n_missing_or_lt2'
     if unit not in ('plots','farmers','fields','paired_fields'):return None,'n_unit_not_independent'
     if exp.get('experimental_unit')=='subplot' and unit=='plots' and exp.get('n_scope')!='independent_units_per_arm':return None,'split_plot_n_scope_unresolved'
@@ -90,13 +90,32 @@ def deduplicate(rows):
     for group in groups.values():
         if len(group)==1:kept.extend(group);continue
         # Distinct numeric or dispersion values remain conflicts. Missing error can be filled only by a retained exact source row.
-        values={(r.get('mean_value')*unit_info(r['unit_reported'])[1] if finite(r.get('mean_value')) else None,r.get('uncertainty_value'),r.get('uncertainty_type')) for r in group}
-        if len(values)>1:
+        def precision(r):
+            vals=re.findall(r'(?<![\w.])[-+−]?\d+(?:,\d{3})*(?:\.\d+)?', ' '.join(p.get('quote','') for p in r.get('provenance',[]) if p.get('quote_match')))
+            resolution=[]
+            for v in vals:
+                try:
+                    raw=v.replace(',','').replace('−','-')
+                    if finite(r.get('mean_value')) and float(raw)==r['mean_value']:
+                        digits=len(raw.split('.')[1]) if '.' in raw else 0
+                        resolution.append(10**(-digits)*unit_info(r['unit_reported'])[1])
+                except ValueError:pass
+            return min(resolution) if resolution else 0
+        def compatible(a,b):
+            if not finite(a.get('mean_value')) or not finite(b.get('mean_value')):return a.get('mean_value')==b.get('mean_value')
+            af,bf=unit_info(a['unit_reported'])[1],unit_info(b['unit_reported'])[1]
+            if 'figure' in (a.get('data_location_type'),b.get('data_location_type')) and not math.isclose(a['mean_value']*af,b['mean_value']*bf,rel_tol=1e-10,abs_tol=1e-10):return False
+            if abs(a['mean_value']*af-b['mean_value']*bf)>(precision(a)+precision(b))/2+1e-10:return False
+            ae,be=a.get('uncertainty_value'),b.get('uncertainty_value')
+            if finite(ae) and finite(be):return a.get('uncertainty_type')==b.get('uncertainty_type') and math.isclose(ae*af,be*bf,rel_tol=1e-8,abs_tol=1e-10)
+            return True
+        if not all(compatible(a,b) for i,a in enumerate(group) for b in group[i+1:]):
             for r in group:r['value_conflict']=True
             kept.extend(group)
         else:
-            order={'table':0,'text':1,'figure':2};group.sort(key=lambda r:(not r.get('source_evidence_located',False),order.get(r.get('data_location_type'),9)))
+            order={'table':0,'text':1,'figure':2};group.sort(key=lambda r:(not r.get('source_evidence_located',False),order.get(r.get('data_location_type'),9),precision(r) or float('inf')))
             winner=group[0];winner['duplicate_observation_ids']=[r['arm_observation_id'] for r in group[1:]];kept.append(winner);duplicates.extend(group[1:])
+            winner['duplicate_resolution_rule']='compatible_printed_rounding_after_unit_conversion; prefer_table_high_precision; preserve_all_original_receipts'
     return kept,duplicates
 
 def build_pairs(pid,inv,rows):
@@ -106,13 +125,23 @@ def build_pairs(pid,inv,rows):
     for comp in inv['comparisons']:
         a=arms.get(comp['treatment_arm_id']);b=arms.get(comp['control_arm_id']);exp=exps.get(comp['experiment_id'],{})
         if not a or not b:continue
+        def comparison_key(r):
+            if inv['paper']['study_design_class']!='observational_survey' or not comp.get('core_evidence_located',comp.get('source_evidence_located')):return identity(r,False)
+            # Only a single source-declared field/site per arm may be abstracted
+            # into the named cross-field comparison. Multi-region surveys retain sites.
+            armids=(a['arm_id'],b['arm_id']);sites={x:{(q.get('site_id',''),q.get('site_name_reported','')) for q in byarm[x]} for x in armids}
+            registry={s['site_id']:s for s in inv.get('site_registry',[])}
+            private=all(len(sites[x])==1 and all(set(registry.get(sid,{}).get('arm_ids',[]))=={x} for sid,name in sites[x]) for x in armids)
+            if not private:return identity(r,False)
+            view={**r,'site_id':'','site_name_reported':'','pairing_unit_id':comp['comparison_id']}
+            return identity(view,False)
         right=defaultdict(list)
-        for r in byarm[b['arm_id']]:right[identity(r,False)].append(r)
+        for r in byarm[b['arm_id']]:right[comparison_key(r)].append(r)
         for t in byarm[a['arm_id']]:
-            candidates=right.get(identity(t,False),[])
+            candidates=right.get(comparison_key(t),[])
             for c in candidates:
                 errors=mean_issues(t)+mean_issues(c)
-                if len(candidates)!=1 or sum(identity(x,False)==identity(t,False) for x in byarm[a['arm_id']])!=1:errors.append('ambiguous_duplicate_observation_pair')
+                if len(candidates)!=1 or sum(comparison_key(x)==comparison_key(t) for x in byarm[a['arm_id']])!=1:errors.append('ambiguous_duplicate_observation_pair')
                 if t['experiment_id']!=comp['experiment_id'] or c['experiment_id']!=comp['experiment_id']:errors.append('experiment_reference_mismatch')
                 if a.get('tillage_category') not in ('no_till','reduced_noninversion') or b.get('tillage_category')!='conventional_inversion':errors.append('tillage_contrast_not_confirmed')
                 if not all(x.get('core_evidence_located',x.get('source_evidence_located')) for x in (a,b,comp,exp)):errors.append('design_or_treatment_source_not_located')
@@ -123,5 +152,6 @@ def build_pairs(pid,inv,rows):
                 factor=unit_info(t['unit_reported'])[1];cfactor=unit_info(c['unit_reported'])[1]
                 pair={'pair_id':f'{pid}:pair:{len(pairs)+1}','paper_id':pid,'experiment_id':comp['experiment_id'],'comparison_id':comp['comparison_id'],'treatment_arm_id':a['arm_id'],'control_arm_id':b['arm_id'],'study_design_class':inv['paper']['study_design_class'],'treatment_observation_id':t['arm_observation_id'],'control_observation_id':c['arm_observation_id'],'outcome_domain':t['outcome_domain'],'outcome_metric':t['outcome_metric'],'crop':t['crop_name'],'year':t['measurement_year'],'season':t['season_label'],'timepoint':t['timepoint_within_year'],'soil_depth_top_cm':t['soil_depth_top_cm'],'soil_depth_bottom_cm':t['soil_depth_bottom_cm'],'measurement_basis':t['measurement_basis'],'is_marginal_mean':t['is_marginal_mean'],'unit_standard':unit_info(t['unit_reported'])[0],'treatment_mean_raw':t['mean_value'],'control_mean_raw':c['mean_value'],'treatment_unit_raw':t['unit_reported'],'control_unit_raw':c['unit_reported'],'treatment_mean_standard':t['mean_value']*factor if finite(t['mean_value']) else None,'control_mean_standard':c['mean_value']*cfactor if finite(c['mean_value']) else None,'treatment_n':tn,'control_n':cn,'treatment_sd_standard':tsd,'control_sd_standard':csd,'treatment_variance_standard':tsd**2 if tsd is not None else None,'control_variance_standard':csd**2 if csd is not None else None,'mean_tier_pass':not errors,'weighted_tier_pass':not errors and not weight,'mean_blockers':sorted(set(errors)),'weighted_blockers':sorted(set(errors+weight)),'contrast_class':mc,'management_differences':diff,'management_unknown_fields':unknown,'data_location_type':'figure' if 'figure' in (t.get('data_location_type'),c.get('data_location_type')) else 'table_or_text','treatment_source_type':t.get('data_location_type'),'control_source_type':c.get('data_location_type'),'treatment_provenance':t['provenance'],'control_provenance':c['provenance'],'source_pdf_sha256':t['source_pdf_sha256'],'is_change_score':t['is_change_score'] or c['is_change_score'],'is_baseline_zero':t['is_baseline_zero'] or c['is_baseline_zero'],'shared_control_id':comp['shared_control_id'],'experiment_family_id':exp.get('experiment_family_id'),'repeated_measurement':exp.get('repeated_measurement'),'dependency_handling_required':True,'source_accuracy_verified':False,'analysis_ready':False}
                 pair.update(site_id=t.get('site_id',''),site_name_reported=t.get('site_name_reported',''),stratum_id=t.get('stratum_id',''),stratum_label_reported=t.get('stratum_label_reported',''),n_scope=exp.get('n_scope'),experimental_unit=exp.get('experimental_unit'),replicates_per_treatment=exp.get('replicates_per_treatment'),n_scope_rule='explicit_independent_units_per_arm' if exp.get('n_scope')=='independent_units_per_arm' else exp.get('n_scope'))
+                pair.update(control_site_id=c.get('site_id',''),control_site_name_reported=c.get('site_name_reported',''),pairing_unit_id=comp['comparison_id'] if comparison_key(t)!=identity(t,False) else t.get('pairing_unit_id',''),equivalent_soil_mass_Mg_ha=t.get('equivalent_soil_mass_Mg_ha'),yield_basis=t.get('yield_basis'))
                 pairs.append(pair)
     return pairs
