@@ -132,7 +132,7 @@ class PatchTests(unittest.TestCase):
 
     def test_eligibility_group_uses_scoped_decision_and_orphan_cannot_be_silenced(self):
         record = dict(paper_id='p', record_id='e', scope='experiment', source_id='e', fingerprint='site|2000|rcbd', flag_codes=['R13'])
-        rows=review_queue([record]);groups=grouped_review_queue(rows);groups[0]['decision']='exclude_all'
+        rows=review_queue([record]);groups=grouped_review_queue(rows);groups[0]['decision']='exclude'
         with tempfile.TemporaryDirectory() as d:
             delivery=Path(d)/'delivery';delivery.mkdir();folder=Path(d)/'decisions'
             write_decision_rows(delivery/'review_queue.csv',groups,QUEUE_COLUMNS)
@@ -140,7 +140,7 @@ class PatchTests(unittest.TestCase):
             expand_queue_decisions(delivery,folder)
             result=read_csv(folder/'eligibility_decisions.csv')
             self.assertEqual(result[0]['scope'],'experiment');self.assertEqual(result[0]['target_id'],'e');self.assertEqual(result[0]['decision'],'exclude')
-            record['flag_codes']=['R18'];rows=review_queue([record]);groups=grouped_review_queue(rows);groups[0]['decision']='accept_all'
+            record['flag_codes']=['R18'];rows=review_queue([record]);groups=grouped_review_queue(rows);groups[0]['decision']='confirm_all'
             write_decision_rows(delivery/'review_queue.csv',groups,QUEUE_COLUMNS)
             write_decision_rows(delivery/'review_queue_records.csv',rows,RECORD_QUEUE_COLUMNS)
             with self.assertRaises(ValueError):expand_queue_decisions(delivery,folder)
@@ -172,17 +172,6 @@ class PatchTests(unittest.TestCase):
             apply_decisions({'p': inv}, rows, pairs, d, eligibility=[dict(scope='experiment', target_id='e', decision='include')], reviews=[], requests_out=requests)
             self.assertFalse(requests)
             self.assertEqual(pairs[0]['eligibility_decision'], 'include')
-
-    def test_schema_pending_only_for_absent_schema_inputs(self):
-        a = dict(tillage_category='no_till', residue_management='retained_surface', cover_crop_present=False)
-        b = dict(tillage_category='conventional_inversion', residue_management='retained_surface', cover_crop_present=False)
-        route, trace = contrast_route(a, b, {'contrast_type': 'multi_component'})
-        self.assertEqual(route, 'unclear'); self.assertTrue(trace['schema_pending'])
-        self.assertFalse(review_queue([dict(flag_codes=['R17'], flag_reasons={'R17': ['schema_pending']})]))
-        for bad in ({'residue_management': 'not_reported'}, {'cover_crop_present': None}, {'rotation_temporal': 'unclear'}):
-            _, trace = contrast_route({**a, **bad}, b, {'contrast_type': 'multi_component'})
-            self.assertFalse(trace['schema_pending'])
-        self.assertTrue(review_queue([dict(flag_codes=['R17'], flag_reasons={'R17': ['schema_pending', 'aggregation unresolved']})]))
 
     def pair(self, level, year='2000', season='', **updates):
         return dict(paper_id='p', experiment_id='e', outcome_metric='SOC', crop='maize',
@@ -218,13 +207,13 @@ class PatchTests(unittest.TestCase):
         self.assertEqual(row['aggregation_level'], 'pooled')
 
     def test_residue_tillage_only_assumption_is_explicit_and_narrow(self):
-        a = dict(tillage_category='no_till', residue_management='not_reported')
-        b = dict(tillage_category='conventional_inversion', residue_management='not_reported')
+        a = dict(metadata=dict(tillage_category='NT', residue_management='not_reported',rotation_temporal='no',cover_crop_present='no',intercrop_present='no'))
+        b = dict(metadata=dict(tillage_category='CT', residue_management='not_reported',rotation_temporal='no',cover_crop_present='no',intercrop_present='no'))
         route, trace = contrast_route(a, b, {'contrast_type': 'tillage_only'})
         self.assertEqual(route, 'tillage_reduction')
         self.assertEqual(trace['residue_basis'], 'not_reported_both_arms')
         for comparison, residue in [('multi_component', 'not_reported'), ('tillage_only', None), ('tillage_only', 'other')]:
-            route, trace = contrast_route(a, {**b, 'residue_management': residue}, {'contrast_type': comparison})
+            route, trace = contrast_route(a, {'metadata':{**b['metadata'], 'residue_management': residue}}, {'contrast_type': comparison})
             self.assertEqual(route, 'unclear'); self.assertEqual(trace['residue_basis'], '')
 
     def test_two_experiment_decision_scope_and_unknown_id(self):
@@ -249,6 +238,8 @@ class PatchTests(unittest.TestCase):
         inv, rows = self.fixture(); pairs = build_pairs('p', inv, rows)
         reviews = [dict(paper_id='p', record_id='a', flag_codes='R04', decision='excluded'),
                    dict(paper_id='p', record_id='a', flag_codes='R05', decision='confirmed')]
+        from review_decisions import fingerprint
+        for decision in reviews:decision['fingerprint']=fingerprint(rows[0],'observation')
         with tempfile.TemporaryDirectory() as d:
             apply_decisions({'p': inv}, rows, pairs, d, eligibility=[], reviews=reviews)
         self.assertFalse(default_filter(pairs[0], pairs))

@@ -61,26 +61,17 @@ def ds_call(client,pid,phase,system,payload,max_tokens=32768,scope='production',
         time.sleep(30);now=datetime.now(timezone.utc)
     sig=hashtext(system+packed(payload)+packed(options));folder=OUT/'requests'/pid/(phase+'_'+sig[:12]);file=folder/'response.json'
     if file.exists():return read(file)
-    # Preserve cached calls above. For a NEW request, shrink its maximum output
-    # reservation to the remaining per-paper cap; never raise the spending cap.
-    budget=Budget();input_upper=(len(system.encode())+len(packed(payload).encode())+8192)*2/1e6
-    used=sum(r['cost'] if r['state']=='settled' else r['reserved'] for r in budget.records() if r['provider']=='deepseek' and r['paper']==pid)
-    cap=deepseek_paper_cap(policy,now)
-    if math.isfinite(cap):
-        affordable=int((cap-used-input_upper)*1e6/8)
-        if affordable<4096:raise BudgetStop('Remaining per-paper budget cannot reserve a useful output')
-        if affordable<max_tokens:
-            options['max_tokens']=max_tokens=affordable
-            sig=hashtext(system+packed(payload)+packed(options));folder=OUT/'requests'/pid/(phase+'_'+sig[:12]);file=folder/'response.json'
-            if file.exists():return read(file)
+    budget=Budget()
     key=f"{policy['wave_id']}/{pid}/{phase}/{sig[:16]}"
     if any(r['key']==key for r in budget.records()):raise BudgetStop('Unknown prior request retained; no duplicate paid dispatch')
     maximum=((len(system.encode())+len(packed(payload).encode())+8192)*2+max_tokens*8)/1e6
-    budget.reserve_many([dict(key=key,paper=pid,phase=phase,provider='deepseek',reserved=maximum)])
+    dispatch_at=lambda:datetime.now(timezone.utc)
+    budget.reserve_many([dict(key=key,paper=pid,phase=phase,provider='deepseek',reserved=maximum)],dispatch_at=dispatch_at)
     save(folder/'request.json',dict(system=system,payload=payload,request_options=options,max_output_tokens=max_tokens,input_hash=sig,utc=utc(),reserved_cny=maximum,scope=scope))
+    budget.authorize_dispatch(key,dispatch_at=dispatch_at)
     start=time.monotonic();audit={}
     try:
-        value,audit=client.complete(system,packed(payload),request_options=options,receipt_callback=lambda raw:save(folder/'provider_receipt.json',raw));cost=ds_cost(audit);budget.settle(key,cost,audit);result=dict(status='complete',content=value,audit=audit,cost_cny=cost,seconds=time.monotonic()-start)
+        value,audit=client.complete(system,packed(payload),request_options=options,receipt_callback=lambda raw:save(folder/'provider_receipt.json',raw));cost=ds_cost(audit);budget.settle(key,cost,audit);result=dict(status='complete',content=value,audit=audit,finish_reason=audit.get('finish_reason'),cost_cny=cost,seconds=time.monotonic()-start)
     except Exception as exc:  # except-class: technical
-        audit=getattr(exc,'audit',audit);cost=ds_cost(audit);budget.settle(key,cost,audit);result=dict(status='error',content=getattr(exc,'content',None),error_type=type(exc).__name__,audit=audit,cost_cny=cost,seconds=time.monotonic()-start)
+        audit=getattr(exc,'audit',audit);cost=ds_cost(audit);budget.settle(key,cost,audit);result=dict(status='error',content=getattr(exc,'content',None),error_type=type(exc).__name__,audit=audit,finish_reason=audit.get('finish_reason'),cost_cny=cost,seconds=time.monotonic()-start)
     save(file,result);return result

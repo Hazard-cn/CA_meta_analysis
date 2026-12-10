@@ -1,5 +1,6 @@
 import ast
 import copy
+import csv
 import itertools
 import json
 from pathlib import Path
@@ -61,36 +62,35 @@ class RegistryRefactor(unittest.TestCase):
     def test_route_all_component_combinations(self):
         for states in itertools.product(('same', 'differs', 'unknown'), repeat=3):
             named = dict(zip(('tillage', 'residue', 'diversification'), states))
-            for t, c in itertools.product(('no_till', 'reduced_noninversion', 'conventional_inversion', 'unknown'), repeat=2):
+            for t, c in itertools.product(('NT', 'RT', 'CT', 'other', 'unclear', None), repeat=2):
                 if states.count('differs') >= 2: expected = 'multi_component'
                 elif 'unknown' in states: expected = 'unclear'
                 elif states == ('differs', 'same', 'same'):
-                    expected = 'tillage_reduction' if t in ('no_till', 'reduced_noninversion') and c == 'conventional_inversion' else 'tillage_other'
+                    expected = 'tillage_reduction' if t in ('NT', 'RT') and c == 'CT' else 'tillage_other'
                 elif states == ('same', 'differs', 'same'): expected = 'residue'
                 elif states == ('same', 'same', 'differs'): expected = 'diversification'
                 else: expected = 'no_ca_difference'
                 self.assertEqual(route_from_states(named, t, c), expected)
 
     def test_component_lookups_exhaustive(self):
-        blank = dict(tillage_category='no_till', management=dict(residue_action='retained_surface', cover_crop_present=False), rotation_temporal=False, intercrop_present=False)
+        blank = dict(metadata=dict(tillage_category='NT',residue_management='retained_surface',cover_crop_present='no',rotation_temporal='no',intercrop_present='no'))
         for key, values, mapping in (('tillage_category', list(TILLAGE) + ['unknown', 'unclear', None], TILLAGE),
                                       ('residue_management', list(RESIDUE) + ['not_reported', 'other', None], RESIDUE)):
             for left, right in itertools.product(values, repeat=2):
                 a, b = copy.deepcopy(blank), copy.deepcopy(blank)
-                a[key], b[key] = left, right
+                a['metadata'][key], b['metadata'][key] = left, right
                 _, trace = contrast_route(a, b, {'contrast_type': 'multi_component'})
                 expected = 'unknown' if left not in mapping or right not in mapping else 'same' if mapping[left] == mapping[right] else 'differs'
                 self.assertEqual(trace['component_states']['tillage' if key == 'tillage_category' else 'residue'], expected)
         fields = ('rotation_temporal', 'cover_crop_present', 'intercrop_present')
-        for values in itertools.product((True, False, None), repeat=6):
+        for values in itertools.product(('yes', 'no', None), repeat=6):
             a, b = copy.deepcopy(blank), copy.deepcopy(blank)
-            a.update(dict(zip(fields, values[:3]))); b.update(dict(zip(fields, values[3:])))
+            a['metadata'].update(dict(zip(fields, values[:3]))); b['metadata'].update(dict(zip(fields, values[3:])))
             for contrast in ('tillage_only', 'multi_component', None):
                 _, trace = contrast_route(a, b, {'contrast_type': contrast})
                 known_difference = any(x is not None and y is not None and x != y for x, y in zip(values[:3], values[3:]))
                 all_known = all(x is not None for x in values)
-                fallback = contrast == 'tillage_only' and all(values[i] is None for i in (0, 2, 3, 5))
-                expected = 'differs' if known_difference else 'same' if all_known or fallback else 'unknown'
+                expected = 'differs' if known_difference else 'same' if all_known else 'unknown'
                 self.assertEqual(trace['component_states']['diversification'], expected)
 
     def test_water_scope_normalized_units_and_exact_metric(self):
@@ -115,6 +115,7 @@ class RegistryRefactor(unittest.TestCase):
                      management=dict(residue_action='retained_surface', cover_crop_present=False))
                 for label, category in (('a', 'no_till'), ('b', 'conventional_inversion'))]
         comp = dict(comparison_id='c', experiment_id='e', treatment_arm_id='a', control_arm_id='b', contrast_type='tillage_only')
+        for arm in arms:arm['metadata']=dict(tillage_category={'no_till':'NT','conventional_inversion':'CT'}[arm['tillage_category']],residue_management='retained_surface',rotation_temporal='no',cover_crop_present='no',intercrop_present='no')
         inv = dict(paper={'study_design_class': 'field_experiment'}, treatment_arms=arms,
                    experiments=[dict(experiment_id='e', n_scope='independent_units_per_arm')], comparisons=[comp])
         rows = [dict(arm_observation_id=label, paper_id='p', arm_id=label, experiment_id='e',
@@ -155,7 +156,7 @@ class RegistryRefactor(unittest.TestCase):
         inv, rows = self.fixture()
         pairs = build_pairs('p', inv, rows)
         with tempfile.TemporaryDirectory() as folder:
-            decision = dict(paper_id='p', record_id='a', fingerprint='', flag_codes='', decision='excluded', reason='reviewed')
+            decision = dict(paper_id='p', record_id='a', fingerprint=fingerprint(rows[0],'observation'), flag_codes='W04', decision='excluded', reason='reviewed')
             orphaned = apply_decisions({'p': inv}, rows, pairs, folder, eligibility=[], reviews=[decision])
         self.assertFalse(orphaned)
         self.assertEqual(len(pairs), 1)
@@ -191,16 +192,21 @@ class RegistryRefactor(unittest.TestCase):
 
     def test_regex_and_raise_budgets_no_except_pass(self):
         base = Path(__file__).resolve().parent
-        baseline = json.loads((base.parent / 'reports/v5_10_refactor_20261127/baseline_inventory.json').read_text())['counts']
+        with (base.parent/'reports/v5_10_1_patch_20261127/remaining_raise_sites.csv').open(encoding='utf-8-sig',newline='') as stream: baseline=list(csv.DictReader(stream))
+        allowed={(r['file'].replace('production_extraction/',''),ast.unparse(ast.parse(r['statement'])).strip()) for r in baseline}
         regex = raises = swallowing = 0
         for path in base.glob('*.py'):
             if path.name.startswith('test_'): continue
-            for node in ast.walk(ast.parse(path.read_text('utf-8-sig'))):
+            source=path.read_text('utf-8-sig')
+            for node in ast.walk(ast.parse(source)):
                 regex += isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and isinstance(node.func.value, ast.Name) and node.func.value.id == 're'
                 raises += isinstance(node, ast.Raise)
+                if isinstance(node,ast.Raise) and (path.name,ast.unparse(node)) not in allowed:
+                    self.assertIn('# raise-class:',source.splitlines()[node.lineno-1],path.name+':'+str(node.lineno))
+                    label=source.splitlines()[node.lineno-1].split('# raise-class:')[1].strip()
+                    self.assertIn(label,('budget','credentials','input_integrity','config','programming'))
                 swallowing += isinstance(node, ast.ExceptHandler) and len(node.body) == 1 and isinstance(node.body[0], ast.Pass)
         self.assertLessEqual(regex, 252)
-        self.assertLessEqual(raises, 101)
         self.assertEqual(swallowing, 0)
 
 

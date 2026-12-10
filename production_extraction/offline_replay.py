@@ -42,6 +42,7 @@ def main():
     parser.add_argument('--out', required=True)
     parser.add_argument('--inputs', default=str(BASE / 'config/offline_replay_inputs.json'))
     parser.add_argument('--baseline', default=str(BASE.parent / 'reports/v5_10_refactor_20261127/replay'))
+    parser.add_argument('--decisions', help='Explicit scratch decisions folder; default is inside --out')
     args = parser.parse_args()
     out = Path(args.out).resolve()
     os.environ['CA_PRODUCTION_RUN'] = str(out)
@@ -104,7 +105,7 @@ def main():
         inventories[pid] = load(prior / 'inventory.json')
         stats = assemble_one(paper)
         print(paper['production_id'], stats['candidate_pairs'], stats['mean_pairs'], stats['n_weighted_pairs'], flush=True)
-    aggregate()
+    aggregate(args.decisions)
     pairs = load(out / 'delivery/pairs.json')
     all_rows = [r for entry in entries for r in load(out / 'papers' / entry['paper']['paper_id'] / 'merged_observations.json')]
     def pair_key(pair):
@@ -121,7 +122,8 @@ def main():
             causes = []
             if old_flags != (new or {}).get('flag_codes', []): causes.append('registry_flags_changed')
             if (old or {}).get('aggregation_level') != (new or {}).get('aggregation_level'): causes.append('unlisted_aggregation_tokens_no_longer_force_unclear')
-            if old_tiers['default_analysis_filter'] != new_tiers['default_analysis_filter']: causes.append('manual_v1_3_aggregation_priority_default_filter')
+            if old_tiers['default_analysis_filter'] != new_tiers['default_analysis_filter']:
+                causes.append('metadata_missing_R01' if (new or {}).get('contrast_route_inputs',{}).get('metadata_missing') else 'active_flags_or_eligibility_or_aggregation')
             changed.append(dict(paper_id=key[0], comparison_id=key[1], treatment_observation_id=key[2], control_observation_id=key[3],
                                 old_pair_id=(old or {}).get('pair_id'), new_pair_id=(new or {}).get('pair_id'),
                                 change_kind='scope_recode_removed' if new is None else 'candidate_added' if old is None else 'tier_changed',
@@ -149,7 +151,8 @@ def main():
         for row in rows:
             old = prior.get(row['arm_observation_id'])
             if old:
-                fields = ('mean_value', 'uncertainty_value', 'uncertainty_type', 'unit_reported', 'reading_interval_low', 'reading_interval_high')
+                fields = ('mean_value', 'uncertainty_value', 'uncertainty_type', 'unit_reported', 'reading_interval_low', 'reading_interval_high',
+                          'independent_n','n_unit','measurement_year','season_label','soil_depth_top_cm','soil_depth_bottom_cm','metric_id')
                 delta = {key: {'old': old.get(key), 'new': row.get(key)} for key in fields if old.get(key) != row.get(key)}
                 if delta: values.append(dict(production_id=production_id, observation_id=row['arm_observation_id'], changed=delta))
     save(out / 'printed_reference_comparison.json', printed)
@@ -182,7 +185,11 @@ def main():
          source_files_sha256={p.name: digest(p) for p in BASE.glob('*.py')}, inputs=entries, baseline=str(baseline),
          replay_boundary='archived decoded text/inventory and fixed-slot reading receipts; raw responses hashed, no extraction requests',
          raw_receipt_files_by_paper=dict(receipt_counts), protected_files=len(protected), protected_hash_mismatches=mismatches,
-         api_calls=0, cny=0, usd=0, changed_pairs=len(changed), value_differences=len(values)))
+         api_calls=0, cny=0, usd=0, source_accuracy_verified=False,analysis_ready=False,
+         changed_pairs=len(changed), value_differences=len(values),
+         tier_changes=sum(any((r['old_tiers'][k]!=r['new_tiers'][k]) for k in ('mean_tier_pass','n_weighted_tier_pass','var_weighted_tier_pass')) for r in changed),
+         candidate_key_changes=len(before.keys()^after.keys()),
+         observation_identity_changes={pid:sorted({r['arm_observation_id'] for r in old_rows[pid]}^{r['arm_observation_id'] for r in all_rows if r['paper_id']==pid}) for pid in old_rows}))
     print(json.dumps(summaries, ensure_ascii=False), flush=True)
 
 

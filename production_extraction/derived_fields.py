@@ -1,16 +1,13 @@
 """Coding Manual sections 3 and 8: enumerated structured inputs only."""
 from flag_rules import emit
 
-TILLAGE = {'no_till': 'NT', 'reduced_noninversion': 'RT',
-           'conventional_inversion': 'CT', 'NT': 'NT', 'RT': 'RT', 'CT': 'CT',
-           'other': 'other'}
+TILLAGE = {v:v for v in ('NT','RT','CT','other')}
 RESIDUE = {'retained_surface': 'retained', 'incorporated': 'retained', 'mixed': 'retained',
            'stubble_only': 'partial', 'grazed': 'partial',
            'removed': 'removed', 'burned': 'removed', 'none': 'removed'}
 BOOL = {True: True, False: False, 'yes': True, 'no': False}
 FACTORS = frozenset(('tillage', 'residue', 'crop_rotation', 'establishment_method',
                      'n_rate', 'irrigation', 'season', 'year', 'site', 'experiment'))
-SCHEMA_PENDING_FIELDS = frozenset(('rotation_temporal', 'intercrop_present'))
 
 
 def aggregation_level(inputs):
@@ -39,10 +36,10 @@ def annotate_aggregation(row, arm):
 
 
 def arm_inputs(arm):
-    management = arm.get('management') or {}
-    return {'tillage_category': arm.get('tillage_category'),
-            'residue_management': arm.get('residue_management', management.get('residue_management', management.get('residue_action'))),
-            **{key: arm.get(key, management.get(key))
+    metadata = arm.get('metadata') or {}
+    return {'tillage_category': metadata.get('tillage_category'),
+            'residue_management': metadata.get('residue_management'),
+            **{key: metadata.get(key)
                for key in ('rotation_temporal', 'cover_crop_present', 'intercrop_present')}}
 
 
@@ -64,11 +61,6 @@ def contrast_route(treatment, control, comparison):
         states['diversification'] = 'differs'
     elif all(value == 'same' for value in div):
         states['diversification'] = 'same'
-    elif comparison.get('contrast_type') == 'tillage_only' and all(
-            a[key] is None and b[key] is None for key in ('rotation_temporal', 'intercrop_present')):
-        # v5.9: cover-crop differences still take precedence; the two new
-        # diversification fields are absent from both arms.
-        states['diversification'] = 'same'
     else:
         states['diversification'] = 'unknown'
     route = route_from_states(states, a['tillage_category'], b['tillage_category'])
@@ -78,12 +70,34 @@ def contrast_route(treatment, control, comparison):
     if states['diversification'] == 'unknown':
         unknown_inputs.extend(key for key in ('rotation_temporal', 'cover_crop_present', 'intercrop_present')
                               if BOOL.get(a[key]) is None or BOOL.get(b[key]) is None)
-    schema_pending = bool(unknown_inputs) and set(unknown_inputs) <= SCHEMA_PENDING_FIELDS
-    # An extracted but ambiguous value requires review, even for a future-schema field.
-    schema_pending = schema_pending and all(a[key] is None and b[key] is None for key in unknown_inputs)
     return route, {'treatment': a, 'control': b, 'contrast_type': comparison.get('contrast_type'),
                    'component_states': states, 'residue_basis': residue_basis,
-                   'unknown_inputs': unknown_inputs, 'schema_pending': schema_pending}
+                   'unknown_inputs': unknown_inputs,
+                   'metadata_missing': treatment.get('metadata_status')=='metadata_missing' or control.get('metadata_status')=='metadata_missing'}
+
+
+def annual_n(metadata):
+    rows=metadata.get('n_by_crop'); years=metadata.get('cycle_length_years')
+    if not rows or not isinstance(years,(int,float)) or isinstance(years,bool) or years<=0: return None
+    values=[r.get('kg_n_ha') for r in rows]
+    if any(not isinstance(v,(int,float)) or isinstance(v,bool) for v in values): return None
+    return sum(values)/years
+
+
+def components_changed(a,b,comparison):
+    _, trace=contrast_route(a,b,comparison)
+    states=dict(trace['component_states']); am=a.get('metadata') or {}; bm=b.get('metadata') or {}
+    def known(v): return None if v is None or v in ('','unclear','not_reported') else v
+    for token,key in (('weed_control','weed_control_method'),('establishment','crop_establishment_method')):
+        states[token]=component_state(known(am.get(key)),known(bm.get(key)))
+    fert=[component_state(annual_n(am),annual_n(bm))]
+    fert += [component_state(known(am.get(k)),known(bm.get(k))) for k in ('mineral_pk_applied','organic_amendment_type','organic_amendment_mg_ha')]
+    states['fertilizer']='differs' if 'differs' in fert else 'unknown' if 'unknown' in fert else 'same'
+    states['irrigation']=component_state(known(a.get('management',{}).get('irrigation_regime')),known(b.get('management',{}).get('irrigation_regime')))
+    changed={k for k,v in states.items() if v=='differs'}
+    changed.update((comparison.get('metadata') or {}).get('other_differences') or [])
+    unknown=[k for k,v in states.items() if v=='unknown']
+    return sorted(changed),sorted(unknown)
 
 
 def route_from_states(states, treatment, control):

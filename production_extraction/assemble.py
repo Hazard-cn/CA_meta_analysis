@@ -9,6 +9,7 @@ from semantics import normalize_row,normalize_unit,validate_locations
 from provenance import bind_provenance
 from evidence_rules import completeness_warnings,error_definitions,planning_identity_warnings
 from inventory_policy import safe_normalize,attach_warnings
+from metadata_bd import integrate_metadata,annotate_soc,core_entity
 
 DEST=OUT/'delivery'
 def csv_write(path,rows,fields=None):
@@ -96,14 +97,20 @@ def assemble_one(paper,final=True):
         inv['paper']['source_pdf_sha256']=b['pdf_sha256']
         for group in ('experiments','treatment_arms','comparisons','assets','site_registry','stratum_registry','metric_registry','measurement_basis_rules'):
             for record in inv.get(group,[]):bind_provenance(record,b,{a['arm_id']:a for a in inv['treatment_arms']})
+        integrate_metadata(inv,b,pid,folder)
         save(folder/'inventory.json',inv)
         leaves=sorted((folder/'text_parts').glob('*.json'))
         rows=[r for p in leaves for r in retained_part_rows(read(p))]
         rows+=figure_rows(pid,inv,b)
+        if (folder/'bd_raw.json').exists():rows+=read(folder/'bd_raw.json').get('data',{}).get('observations',[])
         warnings=completeness_warnings(inv,rows,b);save(folder/'completeness_warnings.json',warnings)
         if warnings:text={**text,'status':'partial','errors':text.get('errors',[])+warnings}
         for i,r in enumerate(rows):
-            r=safe_normalize(r,inv);r=scope_guard(r)
+            if r.get('supporting_variable')=='bulk_density':
+                r.update(target_outcome_eligible=False)
+                rows[i]=r
+                continue
+            r=safe_normalize(r,inv);r=scope_guard(r);annotate_soc(r,inv)
             bind_provenance(r,b)
             arm=next((a for a in inv['treatment_arms'] if a['arm_id']==r.get('arm_id')),{})
             crops=' '.join(arm.get('management',{}).get('crop_sequence',[])).lower()
@@ -116,7 +123,10 @@ def assemble_one(paper,final=True):
         pairs=build_pairs(pid,inv,rows)
         arms={a['arm_id']:a for a in inv['treatment_arms']}
         core['papers']=[{'paper_id':pid,**inv['paper'],'current_data_admission':inv['admission_confirmed'],'current_admission_reason':inv['admission_reason']}]
-        for name in ('experiments','treatment_arms','comparisons'):core[name]=[dict(paper_id=pid,**r) for r in inv[name]]
+        for name in ('experiments','treatment_arms','comparisons'):core[name]=[{**core_entity(r),'paper_id':pid} for r in inv[name]]
+        for exp in core['experiments']:
+            armids={a['arm_id'] for a in inv['treatment_arms'] if a.get('experiment_id')==exp['experiment_id']}
+            exp['sites']=[core_entity(s) for s in inv.get('site_registry',[]) if not s.get('arm_ids') or armids.intersection(s['arm_ids'])]
         core['observations']=rows
         manager=[{**p,'treatment_management':arms.get(p['treatment_arm_id'],{}).get('management',{}),'control_management':arms.get(p['control_arm_id'],{}).get('management',{})} for p in pairs]
     else:core['papers']=[dict(paper_id=pid,title=paper['title'],current_data_admission=None)]
@@ -143,7 +153,7 @@ def assemble_one(paper,final=True):
     if final:save(folder/'production_done.json',dict(paper_id=pid,utc=utc(),status=status,core_tables_sha256=sha256(folder/'core_tables.json'),pairs_sha256=sha256(folder/'pairs.json'),full_wave_continuation_authorized=False))
     return stat
 
-def aggregate():
+def aggregate(decisions_folder=None):
     core={k:[] for k in CORE};stats=[];pairs=[];manager=[]
     manifest=read(OUT/'wave_manifest.json')['papers']
     failures=collect_run_failures(OUT,manifest)
@@ -156,9 +166,18 @@ def aggregate():
         stats.append(read(folder/'paper_summary.json'));pairs+=read(folder/'pairs.json');manager+=read(folder/'management_joined.json')
         for name,rows in read(folder/'core_tables.json').items():core[name]+=rows
     inventories={p['paper_id']:read(OUT/'papers'/p['paper_id']/'inventory.json') for p in read(OUT/'wave_manifest.json')['papers'] if (OUT/'papers'/p['paper_id']/'inventory.json').exists()}
-    expand_queue_decisions(DEST)
+    from review_decisions import decision_folder
+    decisions_folder=decision_folder(decisions_folder or OUT/'decisions')
+    real_decisions=Path(__file__).resolve().parent/'decisions'
+    original_decisions={p:sha256(p) for p in real_decisions.glob('*.csv')}
+    expand_queue_decisions(DEST,decisions_folder)
     requests=[]
-    orphaned=apply_decisions(inventories,core['observations'],pairs,requests_out=requests)
+    orphaned=apply_decisions(inventories,core['observations'],pairs,decisions_folder,requests_out=requests)
+    entities=[r for inv in inventories.values() for name in ('treatment_arms','site_registry','experiments','comparisons') for r in inv.get(name,[])]
+    for name,key in (('treatment_arms','arm_id'),('experiments','experiment_id'),('comparisons','comparison_id')):
+        mapped={(r['paper_id'],r[key]):r for inv in inventories.values() for r in inv.get(name,[])}
+        for r in core[name]:r.update(core_entity(mapped.get((r['paper_id'],r[key]),{})))
+    for pid,inv in inventories.items():save(OUT/'papers'/pid/'inventory.json',inv)
     observations={r['arm_observation_id']:r for r in core['observations']}
     for pair in pairs:
         for key in ('treatment_observation_id','control_observation_id'):
@@ -191,7 +210,11 @@ def aggregate():
         done['status']=stat['status']
         done.update(core_tables_sha256=sha256(folder/'core_tables.json'),pairs_sha256=sha256(folder/'pairs.json'))
         save(folder/'production_done.json',done)
-    queue=review_queue(core['observations']+pairs+requests+orphaned)
+    queue=review_queue(core['observations']+pairs+entities+requests+orphaned)
+    from flag_rules import config_error
+    changed=[str(p) for p,h in original_decisions.items() if sha256(p)!=h]
+    if changed:config_error('Read-only decisions changed: '+str(changed))
+    save(OUT/'decision_hash_verification.json',dict(files={str(p):h for p,h in original_decisions.items()},mismatches=changed))
     csv_write(DEST/'review_queue.csv',grouped_review_queue(queue),list(QUEUE_COLUMNS))
     csv_write(DEST/'review_queue_records.csv',queue,list(RECORD_QUEUE_COLUMNS))
     csv_write(DEST/'unmapped_quality_notes.csv',unmapped_notes(core['observations']),['quality_flag','papers','rows','example_record_id'])

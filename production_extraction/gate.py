@@ -3,7 +3,7 @@ import copy,math,re,unicodedata
 from collections import defaultdict
 from common import packed
 from flag_rules import REGISTRY, FLAGS, emit, validate_codes, apply_quality_lookup, exception_flag, config_error, row_validation_flag
-from derived_fields import annotate_aggregation, contrast_route, is_tillage_reduction
+from derived_fields import annotate_aggregation, contrast_route, is_tillage_reduction, arm_inputs, components_changed
 
 def norm(v):
     value=unicodedata.normalize('NFKC',str('' if v is None else v))
@@ -12,6 +12,8 @@ def norm(v):
 
 def unit_info(unit):
     u=norm(unit).replace('−','-').replace('–','-').replace('^','').replace(' ','').replace('·','').replace('⁻','-')
+    if u in ('g/cm3','gcm-3') or str(unit).strip().startswith('Mg') and u in ('mg/m3','mgm-3'):return 'Mg/m3',1
+    if u in ('kg/m3','kgm-3'):return 'Mg/m3',.001
     if str(unit).strip().startswith('Mg') and u in ('mg/ha','mgha-1'):return 'Mg/ha',1
     if u in ('kg/m2','kgm-2'):return 'Mg/ha',10
     if u in ('g/g','gg-1'):return 'g/kg',1000
@@ -76,6 +78,14 @@ def mean_issues(r):
         limit={'g/g':1,'g/kg':1000,'mg/kg':1000000,'%':100}.get(unit)
         if limit is not None and r['mean_value']>limit:codes.add('H04')
     if r.get('outcome_domain')=='SWC' and unit=='m3/m3' and finite(r.get('mean_value')) and r['mean_value']>1:codes.add('H04')
+    if r.get('supporting_variable')=='bulk_density':
+        standard,factor=unit_info(r.get('unit_reported'))
+        r.update(unit_standard=standard,unit_conversion_factor=factor if standard=='Mg/m3' else None)
+        r['mean_standard']=r['mean_value']*factor if standard=='Mg/m3' and finite(r.get('mean_value')) else None
+        if standard!='Mg/m3':codes.add('R04')
+        elif finite(r.get('mean_value')):
+            if not .6<=r['mean_standard']<=2:codes.add('R04')
+            if r['mean_standard']>2.65:codes.add('H04')
     if not norm(r.get('unit_reported')) or norm(r.get('unit_reported')) in ('unknown','unclear','not reported'):codes.add('R04')
     if 'H01' not in codes and not r.get('core_evidence_located',r.get('source_evidence_located')):codes.add('R02')
     if r.get('data_location_type')=='figure':codes.add('R12')
@@ -273,19 +283,22 @@ def build_pairs(pid,inv,rows):
         for t in byarm[comp.get('treatment_arm_id')]:
             candidates=right.get(comparison_key(t),[])
             for c in candidates:
-                codes=set(t.get('flag_codes',[]))|set(c.get('flag_codes',[]))|set(comp.get('flag_codes',[]))
+                inherited=set(t.get('flag_codes',[]))|set(c.get('flag_codes',[]))|set(comp.get('flag_codes',[]))
+                codes=set()
                 if len(candidates)!=1 or sum(comparison_key(x)==comparison_key(t) for x in byarm[comp.get('treatment_arm_id')])!=1:codes.add('H10')
                 if any(x.get('experiment_id')!=comp.get('experiment_id') for x in (t,c,a,b)) or t.get('arm_id')==c.get('arm_id') or not a or not b:codes.add('H06')
-                if not is_tillage_reduction(a.get('tillage_category'),b.get('tillage_category')):codes.add('R01')
+                if not is_tillage_reduction(arm_inputs(a)['tillage_category'],arm_inputs(b)['tillage_category']):codes.add('R01')
                 if 'H01' not in codes and not all(x.get('core_evidence_located',x.get('source_evidence_located')) for x in (a,b,comp,exp)):codes.add('R02')
                 tn,te=independent_n(t,a,exp);cn,ce=independent_n(c,b,exp);tsd,ts=sd_value(t,tn);csd,cs=sd_value(c,cn)
-                codes.update(x for x in (te,ce,ts,cs) if x)
-                mc,diff,unknown=management_class(a.get('management',{}),b.get('management',{}),comp)
+                inherited.update(x for x in (te,ce,ts,cs) if x)
+                diff,unknown=components_changed(a,b,comp)
+                balance=(comp.get('metadata') or {}).get('cointerventions_balanced')
+                mc='joint_intervention' if diff or balance in ('no','partly') else 'tillage_only' if balance=='yes' else 'unclear'
                 route,route_inputs=contrast_route(a,b,comp)
                 agg=t['aggregation_level'] if t['aggregation_level']==c['aggregation_level'] else 'unclear'
                 if route=='unclear' or agg=='unclear':codes.add('R17')
-                if agg in ('marginal','multi_year_mean','pooled'):codes.add('R03')
-                if comp.get('cointerventions_balanced') not in (True,'yes'):codes.add('R08')
+                if agg in ('marginal','multi_year_mean','pooled'):inherited.add('R03')
+                if balance!='yes':codes.add('R08')
                 factor=unit_info(t.get('unit_reported',''))[1];cfactor=unit_info(c.get('unit_reported',''))[1]
                 pair={'pair_id':f'{pid}:pair:{len(pairs)+1}','paper_id':pid,'experiment_id':comp.get('experiment_id'),'comparison_id':comp['comparison_id'],
                       'treatment_arm_label':a.get('arm_label_reported'),'control_arm_label':b.get('arm_label_reported'),
@@ -298,9 +311,9 @@ def build_pairs(pid,inv,rows):
                       'treatment_mean_standard':t['mean_value']*factor if finite(t.get('mean_value')) else None,'control_mean_standard':c['mean_value']*cfactor if finite(c.get('mean_value')) else None,
                       'treatment_n':tn,'control_n':cn,'treatment_sd_standard':tsd,'control_sd_standard':csd,
                       'treatment_variance_standard':tsd**2 if tsd is not None else None,'control_variance_standard':csd**2 if csd is not None else None,
-                      'flag_codes':validate_codes(codes),'contrast_route':route,'contrast_route_inputs':route_inputs,'aggregation_level':agg,
+                      'flag_codes':validate_codes(codes|inherited),'own_flag_codes':validate_codes(codes),'contrast_route':route,'contrast_route_inputs':route_inputs,'aggregation_level':agg,
                       'aggregation_inputs':{'treatment':t['aggregation_inputs'],'control':c['aggregation_inputs']},
-                      'contrast_class':mc,'management_differences':diff,'management_unknown_fields':unknown,
+                      'contrast_class':mc,'management_differences':diff,'management_unknown_fields':unknown,'components_changed':diff,'components_unknown':unknown,
                       'data_location_type':'figure' if 'figure' in (t.get('data_location_type'),c.get('data_location_type')) else 'table_or_text',
                       'treatment_source_type':t.get('data_location_type'),'control_source_type':c.get('data_location_type'),
                       'treatment_provenance':t.get('provenance',[]),'control_provenance':c.get('provenance',[]),'source_pdf_sha256':t.get('source_pdf_sha256'),
@@ -309,14 +322,19 @@ def build_pairs(pid,inv,rows):
                       'dependency_handling_required':True,'source_accuracy_verified':False,'analysis_ready':False,
                       'n_scope':exp.get('n_scope'),'experimental_unit':exp.get('experimental_unit'),'replicates_per_treatment':exp.get('replicates_per_treatment')}
                 pair['flag_reasons'] = {}
+                for side,row in (('treatment',t),('control',c)):
+                    pair[side+'_source_cell']={k:row.get(k) for k in ('table_figure_id','source_row_index','source_column_index','source_region_id',
+                                                                   'source_panel_id','source_panel_pairing_key','timepoint_within_year',
+                                                                   'stratum_id','stratum_label_reported','stratum_dimensions','x_label',
+                                                                   'row_context','column_context','visual_locator')}
                 for row in (t,c,comp):
                     for code,reasons in row.get('flag_reasons',{}).items():
                         for reason in reasons:emit(pair,code,reason)
-                if route=='unclear':emit(pair,'R17','schema_pending' if route_inputs['schema_pending'] else 'contrast_route: unknown '+','.join(route_inputs['unknown_inputs']))
+                if route=='unclear':emit(pair,'R17','metadata_missing' if route_inputs['metadata_missing'] else 'contrast_route: unknown '+','.join(route_inputs['unknown_inputs']))
                 if agg=='unclear':emit(pair,'R17','aggregation_level: missing, invalid or discordant structured inputs')
                 for key in ('site_id','site_name_reported','stratum_id','stratum_label_reported','pairing_unit_id','equivalent_soil_mass_Mg_ha','yield_basis','stratum_dimensions','table_figure_id','source_panel_id','source_panel_pairing_key'):
                     pair[key]=t.get(key)
-                pair.update(compute_tiers(codes))
-                pair['mean_blockers']=[code for code in sorted(codes) if FLAGS[code]['blocks']=='effect']
+                pair.update(compute_tiers(pair['flag_codes']))
+                pair['mean_blockers']=[code for code in pair['flag_codes'] if FLAGS[code]['blocks']=='effect']
                 pairs.append(pair)
     return pairs

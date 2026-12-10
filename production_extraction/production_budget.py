@@ -13,7 +13,7 @@ def deepseek_paper_cap(policy,at=None):
     cap=policy.get('deepseek_per_paper_peak_cap_cny' if peak else 'deepseek_per_paper_offpeak_cap_cny',policy.get('deepseek_per_paper_cap_cny',float('inf')))
     # A continuation carries already-paid peak charges. Preserve its originally
     # allocated peak allowance, never increase above the configured peak cap.
-    carry=policy.get('deepseek_per_paper_peak_cost_carryover_cap_cny',cap)
+    carry=cap if policy.get('request_start_tariff_ceiling') else policy.get('deepseek_per_paper_peak_cost_carryover_cap_cny',cap)
     return min(max(cap,carry),policy.get('deepseek_per_paper_peak_cap_cny',max(cap,carry)))
 class Budget:
     def __init__(self,run_dir=None,ledger_dir=None,policy=None):
@@ -28,24 +28,46 @@ class Budget:
         finally:db.close()
     def records(self,all_waves=False):
         with self.connect() as db:return [dict(r) for r in db.execute('SELECT * FROM calls ORDER BY started')]
-    def reserve_many(self,items):
+    def check_totals(self,rows,items,at):
+        p=self.policy
+        upper=lambda r:r['cost'] if r.get('state')=='settled' else r['reserved']
+        usd=sum(upper(r) for r in rows+items if r['provider']=='openai');cny=sum(upper(r) for r in rows+items if r['provider']=='deepseek')
+        if usd>p['wave_openai_cap_usd']+1e-10:raise BudgetStop('OpenAI repair hard cap')
+        ceiling=p['combined_cap_cny']
+        if p.get('request_start_tariff_ceiling'):
+            from common import peak
+            ceiling=p['combined_peak_cap_cny'] if peak(at) else p['combined_offpeak_cap_cny']
+        if cny+usd*p['usd_cny_budget_rate']>ceiling+1e-10:raise BudgetStop('Combined request-start CNY hard cap')  # raise-class: budget
+        for pid in {i['paper'] for i in items}:
+            rr=[r for r in rows+items if r['paper']==pid and r['provider']=='deepseek']
+            if len(rr)>p['deepseek_per_paper_max_calls']:raise BudgetStop('Per-paper request cap')
+            if sum(upper(r) for r in rr)>deepseek_paper_cap(p,at)+1e-10:raise BudgetStop('Per-paper cost cap')
+
+    def reserve_many(self,items,dispatch_at=None):
         p=self.policy
         if (self.run/'STOP_NEW_REQUESTS').exists():raise BudgetStop('Repair stopped')
         allowed=set(p['allowed_paper_ids'])
         if any(i['paper'] not in allowed for i in items):raise BudgetStop('Paper outside exactly-three repair scope')
         if any(i['provider'] not in ('deepseek','openai') or not math.isfinite(i['reserved']) or i['reserved']<0 for i in items):raise ValueError('Invalid reservation')
+        if p.get('allowed_providers') and any(i['provider'] not in p['allowed_providers'] for i in items):raise BudgetStop('Provider outside policy')  # raise-class: budget
         with self.connect() as db:
             db.execute('BEGIN IMMEDIATE');rows=[dict(r) for r in db.execute('SELECT * FROM calls')]
             if set(i['key'] for i in items)&{r['key'] for r in rows}:raise BudgetStop('Reserved request cannot be dispatched twice')
-            upper=lambda r:r['cost'] if r.get('state')=='settled' else r['reserved']
-            usd=sum(upper(r) for r in rows+items if r['provider']=='openai');cny=sum(upper(r) for r in rows+items if r['provider']=='deepseek')
-            if usd>p['wave_openai_cap_usd']+1e-10:raise BudgetStop('OpenAI repair hard cap')
-            if cny+usd*p['usd_cny_budget_rate']>p['combined_cap_cny']+1e-10:raise BudgetStop('Combined repair CNY hard cap')
-            for pid in {i['paper'] for i in items}:
-                rr=[r for r in rows+items if r['paper']==pid and r['provider']=='deepseek']
-                if len(rr)>p['deepseek_per_paper_max_calls']:raise BudgetStop('Per-paper request cap')
-                if sum(upper(r) for r in rr)>deepseek_paper_cap(p)+1e-10:raise BudgetStop('Per-paper cost cap')
-            db.executemany('INSERT INTO calls VALUES (?,?,?,?,?,?,?,?,?,?,?)',[(i['key'],i['provider'],i['paper'],i['phase'],self.wave,'reserved',i['reserved'],None,utc(),None,None) for i in items])
+            at=dispatch_at() if callable(dispatch_at) else dispatch_at or datetime.now(timezone.utc)
+            self.check_totals(rows,items,at)
+            db.executemany('INSERT INTO calls VALUES (?,?,?,?,?,?,?,?,?,?,?)',[(i['key'],i['provider'],i['paper'],i['phase'],self.wave,'reserved',i['reserved'],None,at.isoformat(),None,None) for i in items])
+        return at
+
+    def authorize_dispatch(self,key,dispatch_at=None):
+        """Recheck after local persistence; delayed calls cannot use a prior tariff."""
+        with self.connect() as db:
+            db.execute('BEGIN IMMEDIATE');rows=[dict(r) for r in db.execute('SELECT * FROM calls')]
+            target=next((r for r in rows if r['key']==key),None)
+            if target is None or target['state']!='reserved':raise BudgetStop('Request is not reserved for dispatch')  # raise-class: budget
+            at=dispatch_at() if callable(dispatch_at) else dispatch_at or datetime.now(timezone.utc)
+            self.check_totals([r for r in rows if r['key']!=key],[target],at)
+            db.execute('UPDATE calls SET started=? WHERE key=?',(at.isoformat(),key))
+        return at
     def settle(self,key,cost,audit):
         with self.connect() as db:
             db.execute('BEGIN IMMEDIATE');r=db.execute('SELECT * FROM calls WHERE key=?',(key,)).fetchone()

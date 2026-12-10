@@ -17,16 +17,23 @@ def collect_run_failures(root, papers):
         message = value.get('error') or value.get('message')
         if not message: return
         result.append(dict(paper_id=pid, stage=value.get('stage', stage),
-            source_id=value.get('source', value.get('job_id', source)),
+            source_id=value.get('source_id', value.get('source', value.get('job_id', source))),
             exception_type=value.get('exception_type', value.get('error_type', 'not_recorded')),
             message=str(message)))
     for paper in papers:
         pid = paper['paper_id']; folder = root / 'papers' / pid
+        for filename in ('metadata_failures.json','bd_failures.json'):
+            path=folder/filename
+            if path.exists():result.extend(json.loads(path.read_text('utf-8-sig')))
+        for kind in ('metadata','bd'):
+            path=folder/(kind+'_raw.json')
+            if path.exists():result.extend(json.loads(path.read_text('utf-8-sig')).get('errors',[]))
         for filename, stage in (('runner_error.json', 'runner'), ('text_done.json', 'text'), ('vision_done.json', 'vision')):
             path = folder / filename
             if not path.exists(): continue
             record = json.loads(path.read_text(encoding='utf-8-sig'))
-            if record.get('error'): add(pid, stage, record, filename)
+            if record.get('error') or ((record.get('exception_type') or record.get('error_type')) and record.get('message')):
+                add(pid, stage, record, filename)
             for error in record.get('errors', []): add(pid, stage, error, filename)
         path = folder / 'inventory.json'
         if path.exists():

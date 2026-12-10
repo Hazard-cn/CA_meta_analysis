@@ -148,7 +148,8 @@ class FinalRepairs(unittest.TestCase):
                 raise ProviderError('truncated',audit,'  {"partial":\n')
         class Ledger:
             def records(self):return []
-            def reserve_many(self,items):pass
+            def reserve_many(self,items,dispatch_at=None):pass
+            def authorize_dispatch(self,*args,**kwargs):pass
             def settle(self,*args):pass
         with tempfile.TemporaryDirectory() as tmp:
             root=Path(tmp);(root/'run_policy.json').write_text(json.dumps(dict(prefer_offpeak=False,wave_id='test')))
