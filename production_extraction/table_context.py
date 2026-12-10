@@ -109,4 +109,25 @@ def prepare_table(bundle,asset,inventory_asset=None):
     table['context_notes']=[x['quote'] for x in context]+[ia.get('footnotes','')]
     table['experiment_ids']=ia.get('experiment_ids',[])
     table['original_artifact_path']=source.get('artifact_path')
+    binding=printed_table_binding(bundle,asset)
+    table['printed_table_binding']=binding
+    table['table_figure_id']=binding['table_figure_id'] if binding else ''
     return table
+
+def printed_table_binding(bundle,asset):
+    """Nearest native caption above a table in the same page column."""
+    import fitz
+    box=fitz.Rect(asset['source_bbox_points']);hits=[]
+    with fitz.open(bundle['pdf_path']) as doc:
+        for block in doc[asset['physical_page']-1].get_text('dict')['blocks']:
+            for line in block.get('lines',[]):
+                text=''.join(s['text'] for s in line['spans']).strip()
+                m=re.match(r'^Table\s+(\d+|[IVX]+)\b',text,re.I)
+                if not m:continue
+                rect=fitz.Rect(line['bbox']);distance=box.y0-rect.y1
+                horizontal=box.x0-12<=rect.x0<=box.x1
+                if horizontal and -12<=distance<=160:
+                    hits.append(dict(table_figure_id='Table '+m[1],physical_page=asset['physical_page'],quote=text,bbox=list(rect),distance=max(0,distance),source_pdf_sha256=bundle['pdf_sha256']))
+    hits.sort(key=lambda h:h['distance'])
+    if not hits or len(hits)>1 and abs(hits[0]['distance']-hits[1]['distance'])<2:return None
+    return {**hits[0],'method':'native_pdf_nearest_caption_above_same_column'}

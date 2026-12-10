@@ -22,12 +22,19 @@ def figure_rows(pid,inv,b):
     arms={a['arm_id']:a for a in inv['treatment_arms']}
     for j in frozen:
         if j['paper_id']!=pid or j['diagnostic']:continue
+        panel_arms=collections.defaultdict(set)
+        for item in j['items']:panel_arms[item['panel_id']].add(item['arm_id'])
         for item in j['items']:
             v,receipt=values.get((j['job_id'],item['item_id']),({},{}));arm=arms[item['arm_id']]
             site=next((x for x in inv['site_registry'] if x['site_id']==item['site_id']),{})
             stratum=next((x for x in inv['stratum_registry'] if x['stratum_id']==item['stratum_id']),{})
             row={**item,'paper_id':pid,'arm_observation_id':pid+':'+j['job_id']+':'+item['item_id'],'outcome_name_reported':item['outcome_metric'],'site_name_reported':site.get('site_name',''),'stratum_label_reported':stratum.get('stratum_label',''),'mean_value':v.get('mean'),'uncertainty_value':v.get('error'),'uncertainty_type':v.get('error_type','unknown'),'mean_status':'read' if v.get('status')=='read' else 'unreadable','error_status':'read' if v.get('error_status')=='read' else ('not_reported' if v.get('error_status')=='not_reported' else 'ambiguous'),'independent_n':arm.get('independent_n'),'n_unit':arm.get('n_unit','unknown'),'table_figure_id':j['table_figure_id'],'row_context':item['panel_locator'],'column_context':item['x_label'],'visual_locator':v.get('locator',''),'reading_interval_low':v.get('lo'),'reading_interval_high':v.get('hi'),'value_raw':'Terra Standard digitization; not a printed numerical table cell','quality_flags':[] if v.get('status')=='read' else ['unreadable_'+v.get('status','missing_batch_result')],'provenance':copy.deepcopy(j['provenance']),'data_location_type':'figure','source_region_id':j['job_id'],'crop_path':j['crop_path'],'crop_sha256':j['crop_sha256'],'source_pdf_sha256':b['pdf_sha256'],'batch_id':receipt.get('batch_id'),'response_id':receipt.get('response_id'),'extractor':MODEL,'extraction_method':'direct_Terra_Standard_fixed_slots','source_accuracy_verified':False,'analysis_ready':False}
             transport=receipt.get('transport','OpenAI_Batch' if receipt.get('batch_id') else 'unavailable')
+            # Separate source panels with multiple treatment series cannot be
+            # collapsed solely because their crop/year labels coincide. Single-
+            # arm panels retain semantic matching instead of forced panel equality.
+            row['source_panel_id']=item['panel_id']
+            row['source_panel_pairing_key']=j['job_id']+':'+item['panel_id'] if len(panel_arms[item['panel_id']])>1 else ''
             row.update(vision_transport=transport,extraction_method='direct_Terra_fixed_slots_'+transport,
                        value_raw='Terra figure digitization via '+transport+'; not a printed numerical table cell')
             if not v:row['quality_flags']=['unreadable_missing_vision_result']
@@ -56,6 +63,9 @@ def assemble_one(paper,final=True):
     core={k:[] for k in CORE};pairs=[];manager=[];duplicates=[];rows=[]
     inv=read(folder/'inventory.json') if (folder/'inventory.json').exists() else None
     if inv:
+        for group in ('experiments','treatment_arms','comparisons','assets','site_registry','stratum_registry','metric_registry','measurement_basis_rules'):
+            for record in inv.get(group,[]):bind_provenance(record,b)
+        save(folder/'inventory.json',inv)
         leaves=sorted((folder/'text_parts').glob('*.json'))
         rows=[r for p in leaves for r in read(p)['observations']]
         rows+=figure_rows(pid,inv,b)
@@ -63,6 +73,7 @@ def assemble_one(paper,final=True):
         if warnings:text={**text,'status':'partial','errors':text.get('errors',[])+warnings}
         for i,r in enumerate(rows):
             r=normalize_row(r,inv);r=scope_guard(r);validate_locations([r],inv)
+            bind_provenance(r,b)
             arm=next(a for a in inv['treatment_arms'] if a['arm_id']==r['arm_id'])
             crops=' '.join(arm['management'].get('crop_sequence',[])).lower()
             target=bool(re.search(r'wheat|maize|corn|rice|barley|rye|sorghum|oat|millet|triticale|bean|pea|lentil|pulse|cereal',crops))

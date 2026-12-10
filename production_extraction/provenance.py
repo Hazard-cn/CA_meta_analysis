@@ -1,5 +1,6 @@
 """Layout-only quote matching; preserve digits, numeric signs and unmatched wording."""
 import copy,html,re,unicodedata
+from functools import lru_cache
 from bs4 import BeautifulSoup
 
 CONTROL='\ufff0'
@@ -7,12 +8,18 @@ def plain(text):
     return BeautifulSoup(text,'html.parser').get_text(' ') if re.search(r'<(?:table|td|th|tr)\b',text,re.I) else html.unescape(text)
 
 def canonical(text):
+    # Some PDF readers serialize font control bytes as literal escape sequences.
+    text=re.sub(r'\\x(0[0-8be-f]|1[0-9a-f])',lambda m:chr(int(m[1],16)),str(text),flags=re.I)
     text=unicodedata.normalize('NFKC',plain(text)).replace('\u00ad','')
     text=text.translate(str.maketrans({'‐':'-','‑':'-','‒':'-','–':'-','—':'-','−':'-','﹘':'-','﹣':'-','“':'"','”':'"','‘':"'",'’':"'",'✕':'×','✖':'×'}))
-    text=text.replace('\\times','×')
+    text=text.replace('\\times','×').replace('\\pm','±')
+    text=re.sub(r'(?<=m)\s*�\s*(?=\d+(?:\.\d+)?\s*m\b)',CONTROL,text)
     text=re.sub(r'(?<=\w)-\s*\n\s*(?=\w)','',text)
     text=re.sub(r'\s+[x*]\s+(?=\d)','×',text)
-    text=''.join(CONTROL if ord(c)<32 and not c.isspace() else c for c in text)
+    text=''.join(CONTROL if ord(c)<32 and c not in '\t\n\r' else c for c in text)
+    unit=r'(?<![A-Za-z])((?:ha|kg|mg|cm|mm|mol|day|yr|m|h|s))'
+    text=re.sub(unit+r'\s*\^?\s*(-)\s*(?=\d)',r'\1^\2',text,flags=re.I)
+    text=re.sub(unit+r'\^?('+CONTROL+r')(?=\d)',r'\1^\2',text,flags=re.I)
     text=re.sub(r'\s+','',text).casefold()
     text=re.sub(r'-{2,}','-',text)
     text=re.sub(r'(?<=[^\W\d_])-(?=[^\W\d_])','',text)
@@ -26,15 +33,19 @@ def single_match(quote,source,table=False):
             cells=[x.get_text(' ',strip=True) for x in BeautifulSoup(source,'html.parser').find_all(['td','th'])] if '<' in source else source.split('|')
             if q in [canonical(c) for c in cells]:return True,'exact_table_token'
         return False,None
-    if q in s:return True,'layout_normalized_exact'
+    def safe_boundary(start,end):
+        if q[0].isdigit() and start and s[start-1] in '0123456789.+-±'+CONTROL:return False
+        if q[-1].isdigit() and end<len(s) and s[end] in '0123456789.':return False
+        return True
+    if any(safe_boundary(m.start(),m.end()) for m in re.finditer(re.escape(q),s)):return True,'layout_normalized_exact'
     # Unknown control glyphs from a PDF font may stand in for a printed operator.
     # They may never replace digits, words, decimal separators, or numeric value signs.
     pattern=''
     for i,ch in enumerate(q):
-        if ch=='×':pattern+='[×'+CONTROL+']'
-        elif ch=='-' and re.search(r'(?:ha|kg|mg|cm|mm|mol|day|yr)$',q[:i]) and i+1<len(q) and q[i+1].isdigit():pattern+='[-'+CONTROL+']'
+        if ch in ('×','±'):pattern+='['+ch+CONTROL+']'
+        elif ch=='-' and q[:i].endswith('^') and i+1<len(q) and q[i+1].isdigit():pattern+='[-'+CONTROL+']'
         else:pattern+=re.escape(ch)
-    if CONTROL in s and re.search(pattern,s):return True,'pdf_control_operator_layout'
+    if CONTROL in s and any(safe_boundary(m.start(),m.end()) for m in re.finditer(pattern,s)):return True,'pdf_control_operator_layout'
     return False,None
 
 def quote_match(quote,source,table=False):
@@ -50,6 +61,32 @@ def quote_match(quote,source,table=False):
         return True,'ordered_quoted_fragments'
     return False,None
 
+@lru_cache(maxsize=256)
+def native_body(pdf_path,pdf_sha256,page):
+    import fitz
+    with fitz.open(pdf_path) as doc:
+        if not 1<=page<=len(doc):return ''
+        pg=doc[page-1];lines=[]
+        for block in pg.get_text('dict')['blocks']:
+            for line in block.get('lines',[]):
+                box=line['bbox']
+                if box[3]<=pg.rect.height*.075 or box[1]>=pg.rect.height*.96:continue
+                lines.append(''.join(s['text'] for s in line['spans']))
+        return '\n'.join(lines)
+
+def adjacent_page_match(quote,bundle,page):
+    if not bundle.get('pdf_path') or len(canonical(quote))<40 or not page:return None
+    q=canonical(quote);hits=[]
+    for first in (page-1,page):
+        left=native_body(bundle['pdf_path'],bundle['pdf_sha256'],first);right=native_body(bundle['pdf_path'],bundle['pdf_sha256'],first+1)
+        if not left or not right:continue
+        a=canonical(left);b=canonical(right);joined=a+b;pos=joined.find(q)
+        # Exact consecutive body fragments, at least 12 normalized characters
+        # on each page. Only native geometric margins were excluded.
+        if pos>=0 and pos+12<=len(a) and pos+len(q)>=len(a)+12:
+            hits.append(dict(physical_pages=[first,first+1],native_pdf_margin_exclusion_fraction=[.075,.96],quote_match_method='exact_native_adjacent_page_body_fragments'))
+    return hits[0] if len(hits)==1 else None
+
 def bind_provenance(row,bundle):
     sources={s['source_id']:s for s in bundle['sources']};bound=[]
     for original in row.get('provenance',[]):
@@ -57,16 +94,31 @@ def bind_provenance(row,bundle):
         if not ok and len(canonical(e['quote']))>=12:
             hits=[(s,*quote_match(e['quote'],s['text'],'table' in s['kind'])) for s in sources.values()];hits=[h for h in hits if h[1]]
             if len(hits)==1:src,ok,kind=hits[0];e.setdefault('model_source_id',e['source_id']);e['source_id']=src['source_id']
+        if not ok:
+            adjacent=adjacent_page_match(e['quote'],bundle,src.get('physical_page') if src else None)
+            if adjacent:e.update(adjacent);ok=True;kind=adjacent['quote_match_method']
         e.update(physical_page=src['physical_page'] if src else None,source_pdf_sha256=bundle['pdf_sha256'],quote_match=ok,quote_match_method=kind,source_artifact=src.get('artifact_path') if src else None);bound.append(e)
     row.update(provenance=bound,source_pdf_sha256=bundle['pdf_sha256'],source_accuracy_verified=False,source_evidence_located=bool(bound) and all(e['quote_match'] for e in bound))
     row['core_evidence_located']=row['source_evidence_located']
+    if 'mean_value' in row and row.get('data_location_type')!='figure':
+        from gate import numeric_located
+        primary=[]
+        for e in bound:
+            src=sources.get(e['source_id'],{})
+            is_cell='table' in src.get('kind','') and not re.search(r'caption|footnote|note',e.get('location',''),re.I)
+            is_mean_sentence=src.get('kind') in ('native_pdf_text','archived_body_ocr') and not re.search(r'^\s*(?:Table|Fig(?:ure)?\.?|Note)\s*\d',e['quote'],re.I)
+            hit=e['quote_match'] and (is_cell or is_mean_sentence) and numeric_located({**row,'data_location_type':'text','provenance':[e]})
+            e['evidence_role']='primary_numeric' if hit else 'supporting'
+            if hit:primary.append(e)
+        row['core_evidence_located']=bool(primary)
+        if primary and not row['source_evidence_located']:row['ancillary_citation_mismatch_preserved']=True
     # Climate/site-description quotations are not evidence for replication or treatment.
     # Keep their transcription mismatch visible instead of rewriting it or blocking a
     # separately located design/replication statement.
     if any(k in row for k in ('design_type','tillage_category','comparison_id')) and bound and not row['source_evidence_located']:
         unmatched=[e for e in bound if not e['quote_match']]
-        core=r'replicat|random|split.?plot|experimental design|block design|survey|independent (?:field|farm|plot)|no.?till|tillage|plou?gh|plow|chisel|mould.?board|mold.?board|treatment'
-        background=r'precipitation|air temperature|mean annual|climate|elevation|latitude|longitude|soil samples?|surface soil|samples? (?:were )?(?:collected|obtained|taken)|soil texture|soil sampling'
+        core=r'replicat|random|split.?plot|experimental design|block design|(?:farmer|household) survey|survey (?:design|sample|of)|independent (?:field|farm|plot)|no.?till|plou?gh|plow|chisel|mould.?board|mold.?board|treatment\s+(?:consist|compris|receiv|was|were)|(?:burn|incorporat|remov|retain)(?:ed|ing)'
+        background=r'precipitation|air temperature|mean annual|climate|elevation|latitude|longitude|soil samples?|surface soil|samples? (?:were )?(?:collected|obtained|taken)|soil texture|soil sampling|(?:research|experimental|experiment|field) station|Entisol|Vertisol|Alfisol|Mollisol|Cambisol|soil class|field (?:trial|experiment)|long.term (?:trial|experiment)|Instituto|located|conducted at'
         ancillary=all(re.search(background,e['quote'],re.I) and not re.search(core,e['quote'],re.I) for e in unmatched)
         anchor=any(e['quote_match'] and re.search(core,e['quote'],re.I) for e in bound)
         if ancillary and anchor:row['core_evidence_located']=True;row['ancillary_citation_mismatch_preserved']=True

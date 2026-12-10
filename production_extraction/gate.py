@@ -17,7 +17,7 @@ def unit_info(unit):
 def identity(r,with_arm=True):
     keys=['experiment_id','pairing_unit_id','site_id','stratum_id','site_name_reported','stratum_label_reported','outcome_domain','outcome_metric','crop_name','measurement_year','season_label','timepoint_within_year','soil_depth_top_cm','soil_depth_bottom_cm','measurement_basis','is_marginal_mean']
     unresolved=(r.get('arm_observation_id'),) if r.get('pair_stratum_status')=='unresolved_multisite' else ()
-    return tuple(norm(r.get(k)) for k in keys)+(unit_info(r.get('unit_reported',''))[0],)+unresolved+( (r.get('arm_id'),) if with_arm else () )
+    return tuple(norm(r.get(k)) for k in keys)+(norm(r.get('source_panel_pairing_key')),unit_info(r.get('unit_reported',''))[0])+unresolved+( (r.get('arm_id'),) if with_arm else () )
 
 def finite(x):return isinstance(x,(int,float)) and not isinstance(x,bool) and math.isfinite(x)
 
@@ -40,7 +40,7 @@ def mean_issues(r):
     elif r['mean_value']<=0:issues.append('nonpositive_mean_no_logRR')
     if r.get('is_change_score') is not False:issues.append('change_score_or_unknown_no_logRR')
     if r.get('is_baseline_zero') is True:issues.append('explicit_baseline_zero_no_logRR')
-    if not r.get('source_evidence_located'):issues.append('source_quote_not_located')
+    if not r.get('core_evidence_located',r.get('source_evidence_located')):issues.append('source_quote_not_located')
     if not numeric_located(r):issues.append('value_not_bound_to_quote_or_plot')
     if not norm(r.get('unit_reported')) or norm(r.get('unit_reported')) in ('unknown','unclear','not reported'):issues.append('unit_unknown')
     if r.get('value_conflict'):issues.append('duplicate_source_value_conflict')
@@ -65,6 +65,7 @@ def sd_value(r,n):
     if not finite(value) or value<0 or r.get('error_status')!='read':return None,'dispersion_missing_or_unclear'
     if typ=='SD':return value*unit_info(r['unit_reported'])[1],None
     if typ=='SE':
+        if r.get('uncertainty_n_scope')!='independent_units_per_arm':return None,'SE_sampling_scope_unresolved'
         if not n:return None,'SE_requires_independent_n'
         return value*math.sqrt(n)*unit_info(r['unit_reported'])[1],None
     return None,'error_type_not_SD_or_SE'
@@ -85,40 +86,63 @@ def management_class(a,b,comparison):
     if comparison.get('cointerventions_balanced') is True and comparison.get('common_management_explicitly_reported') is True:return 'tillage_only',diffs,unknown
     return 'unclear',diffs,unknown
 
+def printed_resolution(r,field):
+    raw=' '.join(p.get('quote','') for p in r.get('provenance',[]) if p.get('quote_match'))+' '+str(r.get('value_raw',''))
+    resolutions=[]
+    for token in re.findall(r'(?<![\w.])[-+−]?\d+(?:,\d{3})*(?:\.\d+)?',raw):
+        try:
+            v=token.replace(',','').replace('−','-')
+            if finite(r.get(field)) and float(v)==r[field]:resolutions.append(10**(-len(v.split('.')[1]) if '.' in v else 0)*unit_info(r['unit_reported'])[1])
+        except ValueError:pass
+    return min(resolutions) if resolutions else 0
+
+def compatible_values(a,b):
+    af,bf=unit_info(a['unit_reported'])[1],unit_info(b['unit_reported'])[1]
+    for field in ('mean_value','uncertainty_value'):
+        av,bv=a.get(field),b.get(field)
+        if not finite(av) or not finite(bv):
+            if field=='mean_value' and av!=bv:return False
+            continue
+        delta=abs(av*af-bv*bf)
+        if 'figure' in (a.get('data_location_type'),b.get('data_location_type')):
+            if delta>1e-10:return False
+        elif delta>(printed_resolution(a,field)+printed_resolution(b,field))/2+1e-10:return False
+        if field=='uncertainty_value' and a.get('uncertainty_type')!=b.get('uncertainty_type'):return False
+    return True
+
+def generic_time(value):return norm(value) in ('','average','mean','overall')
+
 def deduplicate(rows):
-    groups=defaultdict(list)
-    for r in rows:groups[identity(r)].append(copy.deepcopy(r))
-    kept=[];duplicates=[]
+    groups=defaultdict(list);duplicates=[];kept=[]
+    for original in rows:
+        r=copy.deepcopy(original);groups[identity(r)].append(r)
+    def merge(group,rule):
+        order={'table':0,'text':1,'figure':2}
+        group.sort(key=lambda r:(not r.get('core_evidence_located',r.get('source_evidence_located',False)),order.get(r.get('data_location_type'),9),printed_resolution(r,'mean_value') or float('inf')))
+        winner=group[0];ids=list(winner.get('duplicate_observation_ids',[]))
+        for r in group[1:]:ids.extend([r['arm_observation_id'],*r.get('duplicate_observation_ids',[])]);duplicates.append(r)
+        winner['duplicate_observation_ids']=list(dict.fromkeys(ids));winner['duplicate_resolution_rule']=rule
+        return winner
     for group in groups.values():
-        if len(group)==1:kept.extend(group);continue
-        # Distinct numeric or dispersion values remain conflicts. Missing error can be filled only by a retained exact source row.
-        def precision(r):
-            vals=re.findall(r'(?<![\w.])[-+−]?\d+(?:,\d{3})*(?:\.\d+)?', ' '.join(p.get('quote','') for p in r.get('provenance',[]) if p.get('quote_match')))
-            resolution=[]
-            for v in vals:
-                try:
-                    raw=v.replace(',','').replace('−','-')
-                    if finite(r.get('mean_value')) and float(raw)==r['mean_value']:
-                        digits=len(raw.split('.')[1]) if '.' in raw else 0
-                        resolution.append(10**(-digits)*unit_info(r['unit_reported'])[1])
-                except ValueError:pass
-            return min(resolution) if resolution else 0
-        def compatible(a,b):
-            if not finite(a.get('mean_value')) or not finite(b.get('mean_value')):return a.get('mean_value')==b.get('mean_value')
-            af,bf=unit_info(a['unit_reported'])[1],unit_info(b['unit_reported'])[1]
-            if 'figure' in (a.get('data_location_type'),b.get('data_location_type')) and not math.isclose(a['mean_value']*af,b['mean_value']*bf,rel_tol=1e-10,abs_tol=1e-10):return False
-            if abs(a['mean_value']*af-b['mean_value']*bf)>(precision(a)+precision(b))/2+1e-10:return False
-            ae,be=a.get('uncertainty_value'),b.get('uncertainty_value')
-            if finite(ae) and finite(be):return a.get('uncertainty_type')==b.get('uncertainty_type') and math.isclose(ae*af,be*bf,rel_tol=1e-8,abs_tol=1e-10)
-            return True
-        if not all(compatible(a,b) for i,a in enumerate(group) for b in group[i+1:]):
-            for r in group:r['value_conflict']=True
-            kept.extend(group)
+        if len(group)==1:kept+=group
+        elif all(compatible_values(a,b) for i,a in enumerate(group) for b in group[i+1:]):kept.append(merge(group,'compatible_printed_rounding; prefer_table; raw_receipts_preserved'))
         else:
-            order={'table':0,'text':1,'figure':2};group.sort(key=lambda r:(not r.get('source_evidence_located',False),order.get(r.get('data_location_type'),9),precision(r) or float('inf')))
-            winner=group[0];winner['duplicate_observation_ids']=[r['arm_observation_id'] for r in group[1:]];kept.append(winner);duplicates.extend(group[1:])
-            winner['duplicate_resolution_rule']='compatible_printed_rounding_after_unit_conversion; prefer_table_high_precision; preserve_all_original_receipts'
-    return kept,duplicates
+            for r in group:r['value_conflict']=True
+            kept+=group
+    # Cross-source only, one unambiguous compatible counterpart. Never equate
+    # distinct actual dates or two table rows, even when their values coincide.
+    remove=set()
+    for table in kept:
+        if table.get('data_location_type')!='table' or table.get('value_conflict'):continue
+        def key(r):return identity({**r,'timepoint_within_year':''})
+        matches=[r for r in kept if r.get('data_location_type')=='text' and not r.get('value_conflict') and r['arm_observation_id'] not in remove and key(r)==key(table) and (generic_time(r.get('timepoint_within_year')) or generic_time(table.get('timepoint_within_year'))) and compatible_values(table,r)]
+        for r in matches:
+            possible=[t for t in kept if t.get('data_location_type')=='table' and not t.get('value_conflict') and key(t)==key(r) and (generic_time(t.get('timepoint_within_year')) or generic_time(r.get('timepoint_within_year'))) and compatible_values(t,r)]
+            if len(possible)!=1:continue
+            table.setdefault('duplicate_observation_ids',[]).extend([r['arm_observation_id'],*r.get('duplicate_observation_ids',[])])
+            table['duplicate_resolution_rule']='unique_cross_source_compatible_rounding_generic_timepoint_prefer_table'
+            remove.add(r['arm_observation_id']);duplicates.append(r)
+    return [r for r in kept if r['arm_observation_id'] not in remove],duplicates
 
 def build_pairs(pid,inv,rows):
     arms={a['arm_id']:a for a in inv['treatment_arms']};exps={e['experiment_id']:e for e in inv['experiments']};byarm=defaultdict(list)
@@ -156,5 +180,6 @@ def build_pairs(pid,inv,rows):
                 pair.update(site_id=t.get('site_id',''),site_name_reported=t.get('site_name_reported',''),stratum_id=t.get('stratum_id',''),stratum_label_reported=t.get('stratum_label_reported',''),n_scope=exp.get('n_scope'),experimental_unit=exp.get('experimental_unit'),replicates_per_treatment=exp.get('replicates_per_treatment'),n_scope_rule='explicit_independent_units_per_arm' if exp.get('n_scope')=='independent_units_per_arm' else exp.get('n_scope'))
                 pair.update(control_site_id=c.get('site_id',''),control_site_name_reported=c.get('site_name_reported',''),pairing_unit_id=comp['comparison_id'] if comparison_key(t)!=identity(t,False) else t.get('pairing_unit_id',''),equivalent_soil_mass_Mg_ha=t.get('equivalent_soil_mass_Mg_ha'),yield_basis=t.get('yield_basis'))
                 pair.update(stratum_dimensions=t.get('stratum_dimensions',{}),table_figure_id=t.get('table_figure_id',''))
+                pair.update(source_panel_id=t.get('source_panel_id',''),source_panel_pairing_key=t.get('source_panel_pairing_key',''))
                 pairs.append(pair)
     return pairs

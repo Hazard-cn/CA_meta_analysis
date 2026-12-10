@@ -3,7 +3,7 @@ import copy,time,json
 import jsonschema
 from openai import APIStatusError
 from common import *
-from vision_batch import arguments,freeze_slots,groups_for,response_text,validate_reads
+from vision_batch import arguments,freeze_slots,groups_for,response_text,validate_reads,expand_plan
 from figure_binding import mismatch_reported,rebound_job
 from evidence_rules import error_definitions
 
@@ -41,7 +41,7 @@ def request(client,job,phase,items=None,index=0):
                 if terminal is None:receipt=stream.get_final_response().model_dump(mode='json');save(receiptfile,receipt)
         usage=receipt.get('usage');cost=openai_cost(usage,batch=False) if usage else None
         budget.settle(key,cost,dict(usage=usage,response_id=receipt.get('id'),request_started_utc=started,request_completed_utc=utc(),transport='Standard',pricing='documented_standard_usage',account_invoice_verified=False))
-        result.update(cost_usd=cost,usage=usage,response_id=receipt.get('id'))
+        result.update(cost_usd=cost,usage=usage,response_id=receipt.get('id'),incomplete_details=receipt.get('incomplete_details'))
         if receipt.get('status')!='completed':raise ValueError('Incomplete response: '+str(receipt.get('incomplete_details')))
         data=json.loads(response_text(receipt));jsonschema.validate(data,schema)
         if phase=='read':
@@ -58,9 +58,35 @@ def request(client,job,phase,items=None,index=0):
         result.update(error_type=type(exc).__name__,error=str(exc)[:350] if isinstance(exc,(ValueError,KeyError)) else type(exc).__name__)
     result.update(seconds=time.monotonic()-start,finished_utc=utc());save(folder/'stream_trace.json',trace);save(resultfile,result);return result
 
+def plan_with_fallback(client,job,receipts,persist=lambda:None,start_index=0,request_fn=None):
+    req=request_fn or request
+    def send(j,phase,index):
+        r=req(client,j,phase,index=index);receipts.append(r);persist();return r
+    first=send(job,'plan',start_index)
+    if first['status']=='complete':return first
+    if (first.get('incomplete_details') or {}).get('reason')!='max_output_tokens':return first
+    mapping=send(job,'plan_map',100+start_index)
+    if mapping['status']!='complete':return mapping
+    merged={'panels':[],'points':[],'unresolved':mapping['data']['unresolved'][:],'excluded_series':[]}
+    scopes=mapping['data']['scopes']
+    if not scopes or len(scopes)>32:return {**first,'error':'panel_fallback_map_empty_or_excessive'}
+    for n,scope in enumerate(scopes):
+        sub={**job,'planning_scope':scope['locator']}
+        r=send(sub,'plan',200+start_index*100+n)
+        parts=[r]
+        if r['status']!='complete' and (r.get('incomplete_details') or {}).get('reason')=='max_output_tokens':
+            parts=[send({**sub,'arms':[arm],'planning_scope':scope['locator']+'; ONLY arm '+arm['arm_id']},'plan',500+n*100+i) for i,arm in enumerate(job['arms'])]
+        for i,part in enumerate(parts):
+            if part['status']!='complete':merged['unresolved'].append('Panel/series planning failed: '+scope['locator']);continue
+            data=expand_plan(part['data']);prefix='scope'+str(n)+'series'+str(i)+'_'
+            for panel in data['panels']:panel['panel_id']=prefix+panel['panel_id']
+            for point in data['points']:point['panel_id']=prefix+point['panel_id']
+            for k in merged:merged[k].extend(data[k])
+    return dict(status='complete',data=merged,fallback='panel_then_series_after_real_output_truncation',paid_receipts_separate=True)
+
 def one(client,paper):
     pid=paper['paper_id'];folder=OUT/'papers'/pid;dest=folder/'vision_done.json';start=time.monotonic()
-    if dest.exists():return read(dest)
+    if dest.exists() and not read(OUT/'run_policy.json').get('resume_vision_only'):return read(dest)
     jobs=[];plans=[];frozen=[];results=[];errors=[]
     def persist():
         for name,rows in [('figure_jobs',jobs),('planning_results',plans),('frozen_figure_slots',frozen),('reading_results',results),('vision_errors',errors)]:save(folder/(name+'.json'),rows)
@@ -69,13 +95,18 @@ def one(client,paper):
         jobs=groups_for(pid,b,inv) if inv['admission_confirmed'] else [];persist()
         for number,job in enumerate(jobs):
             try:
-                plan=request(client,job,'plan');plans.append(plan);persist()
+                from vision_cache import reuse
+                cached=reuse(job,inv)
+                if cached and 'rejected' not in cached:
+                    frozen.append(cached['frozen']);results.extend(cached['receipts']);persist();continue
+                if cached:save(folder/'cache_audit'/(job['job_id']+'.json'),cached)
+                plan=plan_with_fallback(client,job,plans,persist)
                 if plan['status']!='complete':errors.append(dict(job_id=job['job_id'],stage='planning',error=plan.get('error','incomplete')));continue
                 if mismatch_reported(plan['data']):
                     rebound,audit=rebound_job(job,b);save(folder/'figure_context'/(job['job_id']+'_rebind_audit.json'),audit)
                     if rebound:
                         job=rebound;jobs[number]=job;persist()
-                        plan=request(client,job,'plan',index=1);plans.append(plan);persist()
+                        plan=plan_with_fallback(client,job,plans,persist,start_index=1)
                     if not rebound or plan['status']!='complete' or mismatch_reported(plan.get('data',{})):
                         errors.append(dict(job_id=job['job_id'],stage='rebind',error='caption_image_mismatch_unresolved_after_at_most_one_rebind'));continue
                 items=freeze_slots(job,plan['data'])

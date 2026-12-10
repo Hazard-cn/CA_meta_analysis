@@ -31,13 +31,38 @@ def metric_key(row):
     if domain=='SOC' and unit in ('Mg/ha','kg/ha','mg/ha'):return 'soil_organic_carbon_stock','soil_area'
     if domain=='SOC' and unit in ('g/kg','mg/kg','%'):return 'soil_organic_carbon_concentration','soil_mass'
     if domain=='MBC':return 'microbial_biomass_carbon_concentration','soil_mass'
+    if domain=='WUE':
+        if re.search(r'transpiration_efficiency|transpiration efficiency|\bTEg\b',text,re.I):return 'transpiration_efficiency_grain','grain / transpiration'
+        if re.search(r'precipitation_use_efficiency|precipitation.use.efficiency|\bPUE\b|harvest.to.harvest',text,re.I):return 'precipitation_use_efficiency_grain',('grain / harvest-to-harvest water use' if re.search(r'harvest.to.harvest',text,re.I) else 'grain / precipitation')
+        if re.search(r'biomass|\bWUEb\b|wue_et_biomass',text,re.I):return 'wue_et_biomass','biomass / evapotranspiration'
+        if re.search(r'grain|\bWUEg\b|wue_et_grain',text,re.I):return 'wue_et_grain','grain / evapotranspiration'
     if domain=='SWC':
+        if re.search(r'plant[ _-]+available|\bpasw\b|water_above_permanent_wilting',text):return 'plant_available_soil_water_storage','water_above_permanent_wilting_point'
         if 'wfps' in text or 'filled pore' in text:return 'water_filled_pore_space','pore_volume'
         if unit in ('mm','cm'):return ('soil_water_storage_change' if row.get('is_change_score') else 'soil_water_storage'),'soil_profile_water'
         if unit=='m3/m3' or 'volumetric' in text:return 'volumetric_soil_water_content','soil_volume'
         if unit in ('%','g/g') and any(x in text for x in ('gravimetric','dwt','dry weight','moisture')):return 'gravimetric_soil_water_content','soil_mass'
     if domain=='Yield' and not any(x in text for x in ('equivalent','straw','biomass','price')):return 'grain_yield','harvest_area'
     return row.get('outcome_metric',''),row.get('measurement_basis','')
+
+def normalize_background_stratum(row,inv):
+    # Only one documented site/experiment and one common rotation/soil class.
+    # True depth, compartment, particle class and multi-site strata stay intact.
+    if len(inv.get('experiments',[]))!=1 or len(inv.get('site_registry',[]))!=1:return row
+    def kind(label):
+        if re.search(r'\d\s*(?:cm|mm)|rhizosphere|bulk soil|aggregate|slope|siev',label,re.I):return None
+        if re.search(r'\b(?:Entisol|Vertisol|Alfisol|Mollisol|Cambisol|Xerofluvent)\b|soil texture',label,re.I):return 'site_soil_class'
+        if re.search(r'rotation|crop sequence',label,re.I):return 'common_rotation'
+        return None
+    label=row.get('stratum_label_reported','');typ=kind(label)
+    if not typ or sum(kind(s['stratum_label'])==typ for s in inv.get('stratum_registry',[]))!=1:return row
+    if typ=='common_rotation':
+        sequences={tuple(compact(x) for x in a['management'].get('crop_sequence',[])) for a in inv['treatment_arms']}
+        if len(sequences)!=1 or not next(iter(sequences)):return row
+    record=next((s for s in inv.get('stratum_registry',[]) if s['stratum_id']==row.get('stratum_id')),None)
+    if not record or not record.get('source_evidence_located'):return row
+    row.update(background_stratum_reported=label,background_stratum_id=row.get('stratum_id'),background_stratum_rule='single_documented_site_experiment_common_context',stratum_id='',stratum_label_reported='')
+    return row
 def normalize_row(row,inv,legacy=False):
     row=copy.deepcopy(row);fields=('site_id','site_name_reported','stratum_id','stratum_label_reported','outcome_metric','measurement_basis','unit_reported','season_label','timepoint_within_year');before={k:row.get(k) for k in fields}
     aliases=arm_aliases(inv);misused=[k for k in ('site_name_reported','stratum_label_reported') if row.get(k) and compact(row[k]) in aliases]
@@ -56,10 +81,19 @@ def normalize_row(row,inv,legacy=False):
         if record:
             row['outcome_metric']=record['outcome_metric']
             row.setdefault('measurement_basis',record.get('measurement_basis',''))
-    else:row['outcome_metric'],row['measurement_basis']=metric_key(row)
+    else:
+        metric,basis=metric_key(row);row['outcome_metric']=metric
+        row['measurement_basis']=row.get('measurement_basis') or basis
     row['unit_reported']=normalize_unit(row.get('unit_reported'))
     row['outcome_metric']=metric_key(row)[0]
     row=inherit_metadata(row,inv)
+    row=normalize_background_stratum(row,inv)
+    if str(row.get('crop_name','')).lower() in ('not_reported','unknown','not reported'):row['crop_name']=''
+    if row.get('outcome_domain')=='CE/SCE/CO2' and re.search(r'flux',str(row.get('outcome_metric','')),re.I) and re.search(r'(?:h|d|day)\s*[-−]\s*1|/(?:h|d|day)\b',str(row.get('unit_reported','')),re.I):
+        row['measurement_basis_reported']=row.get('measurement_basis','')
+        row['measurement_basis']='field_CO2_flux_per_ground_area_per_time'
+    if row.get('outcome_domain')=='WUE':
+        row['outcome_metric'],row['measurement_basis']=metric_key(row)
     context=' '.join(str(row.get(k,'') or '') for k in ('row_context','column_context','outcome_name_reported','measurement_basis'))
     descriptor=' '.join(str(row.get(k,'') or '') for k in ('column_context','outcome_name_reported'))
     basis_rule=row.get('basis_rule',{})
@@ -83,7 +117,8 @@ def normalize_row(row,inv,legacy=False):
         elif not re.search(r'silage|straw|biomass|forage',context,re.I):
             row.update(outcome_metric='grain_yield',measurement_basis=row.get('measurement_basis') or 'harvest_area',yield_basis='raw_grain')
     # A true per-row mass layer is distinct from a method's total profile reference.
-    if re.search(r'equivalent soil mass|\bESM\b',context,re.I) and basis_rule.get('basis_type')!='fixed_depth':
+    esm_text=re.sub(r'\b(?:not\s+(?:(?:an?|the)\s+)?|non[ -]?|without\s+(?:(?:an?|the)\s+)?)(?:ESM|equivalent soil mass)\b','',context,flags=re.I)
+    if row.get('unit_reported') in ('Mg/ha','kg/ha') and re.search(r'equivalent soil mass|\bESM\b',esm_text,re.I) and basis_rule.get('basis_type')!='fixed_depth':
         matches=re.findall(r'(?:equivalent soil mass|\bESM\b|soil mass)\s*(?:=|:)?\s*([\d,]+(?:\.\d+)?)\s*(Mg|kg|t)\s*(?:/\s*ha|ha\s*[-−]?\s*1)',str(row.get('row_context','')),re.I)
         masses={float(v.replace(',',''))*(.001 if unit.lower()=='kg' else 1) for v,unit in matches}
         if isinstance(row.get('equivalent_soil_mass_Mg_ha'),(int,float)):masses.add(float(row['equivalent_soil_mass_Mg_ha']))

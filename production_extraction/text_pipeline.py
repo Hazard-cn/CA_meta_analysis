@@ -40,6 +40,7 @@ def call(client,pid,phase,prompt,payload,schema,check=None):
     except (ValueError,jsonschema.ValidationError) as e:raise InvalidOutput(str(e).split('\n')[0][:600])
 def compact_sources(b):return [{k:s[k] for k in ('source_id','physical_page','kind','text')} for s in b['sources'] if s['kind'] not in ('archived_v190_table','archived_v190_table_row')]
 def inv_check(d,b):
+    validate_management_periods(d)
     arms={a['arm_id']:a for a in d['treatment_arms']};exps={e['experiment_id'] for e in d['experiments']};regions=[a['region_id'] for a in d['assets']]
     if len(arms)!=len(d['treatment_arms']) or any(a['experiment_id'] not in exps for a in arms.values()):raise ValueError('Arm/experiment registry mismatch')
     if set(regions)!={a['region_id'] for a in b['assets']} or len(regions)!=len(set(regions)):raise ValueError('Every input region needs one classification')
@@ -82,6 +83,14 @@ def inventory(client,pid,b):
             t=prepare_table(b,a);x['expanded_table']=render_packet(t)
         assets.append(x)
     payload={'read_only_screening_hints':b['stage1_read_only_hints'],'sources':compact_sources(b),'assets':assets,'sampling_date_localization_hints':sampling_year_candidates(b['sources'])}
+    cache=read(OUT/'run_policy.json').get('cache_source_run')
+    if cache:
+        prior=Path(cache)/'papers'/pid
+        if (prior/'inventory.json').exists() and read(prior/'source_bundle.json')['pdf_sha256']==b['pdf_sha256']:
+            old=read(prior/'inventory.json')
+            payload['prior_identity_names_only']={k:old[k] for k in ('site_registry','stratum_registry','metric_registry')}
+            payload['prior_identity_names_only']['arms']=[{k:a[k] for k in ('arm_id','experiment_id','arm_label_reported','tillage_category')} for a in old['treatment_arms']]
+            payload['identity_reuse_instruction']='Prefer these existing IDs and original labels for the SAME verified entity. Reassess all science/management from source. Add missing WUE metrics; this list is not a scope filter and contains no observation values.'
     prompt=INVENTORY_PROMPT+'''\nCreate source-grounded, paper-wide registries before extracting values. site_registry is geographic location or a documented matched site pair, shared by treatment and control. Never put a treatment code into site_name or stratum_label. Keep separate site IDs for real districts. stratum_registry is for soil/rotation/real subgroup strata, not treatment labels. Empty/unknown location may use empty site_id in observations; do not invent a place. metric_registry fixes exactly one canonical outcome_metric, measurement_basis and source unit per scientifically distinct outcome/basis. Do not split the same SOC concentration into soil concentration versus surface soil wording; keep stock, concentration, change, volumetric water, gravimetric water, WFPS, laboratory conditioning and equivalent yield scientifically distinct. Include source-reported marginal-mean treatment arms separately from full factorial cells. For paired fields give explicit common site membership for both arms. Classify panels from one printed figure with the same table_figure_id and full caption. Modelled lines do not replace observed experimental points.'''
     prompt+='''\nExtract a sampling_events timeline PER experiment/site, with exact dated methods evidence; distinguish sampling/harvest dates from experiment start/end. Each asset must carry its full caption, footnotes (including SE/SEM/SD/n), and only applicable experiment_ids. A table explicitly short-term cannot be assigned to long-term experiments. Read all multilevel headers and separate marginal arms for each factor (N marginal means are not tillage means). measurement_basis_rules are scoped to experiment_id/site_id AND metric_ids: record moisture correction, economic price equivalence, ESM stocks and explicit site exceptions to ESM. ESM applies to stocks, never automatically to aggregate concentrations. Reference profile mass is not the mass of each sublayer; keep its original depth separately. Never repeat a paper-wide ESM mass as per-layer mass. Moisture-adjusted grain yield is normal grain yield; economic-equivalent requires explicit price/economic/monetary/equivalence evidence. Sampling date does not mean trial start year. Evidence is required for every scope and exception. Do not include non-comparable pasture arms in crop comparisons, though retain reported rows for audit.'''
     prompt+='\nResidue placement MUST follow the actual action verbs in the Methods, not treatment abbreviations. SR, stubble retained, or residue retained does not mean retained_surface. When Methods explicitly state incorporated, mixed into soil, buried, ploughed under, or incorporation during chiselling to a stated depth, use incorporated; when explicitly left on the soil surface without incorporation, use retained_surface; if both occur, preserve mixed. Do not infer placement from SR, CT/NT, or retention alone. Quote the actual residue-handling action and depth in the arm provenance, separately from the retention label. 处理缩写含留茬或SR时，必须按方法段实际耕作处置动词区分retained_surface与incorporated，不得凭缩写猜测。'
@@ -89,6 +98,14 @@ def inventory(client,pid,b):
     except InvalidOutput as e:
         save(OUT/'papers'/pid/'inventory_first_failure.json',{'error':str(e)})
         return call(client,pid,'inventory_validation_recovery',prompt,{**payload,'prior_error':str(e)},INV,lambda d:inv_check(d,b))
+
+def validate_management_periods(inv):
+    for arm in inv['treatment_arms']:
+        exp=next((e for e in inv['experiments'] if e['experiment_id']==arm['experiment_id']),{})
+        years=[s['year'] for s in exp.get('sampling_events',[]) if s.get('year') and s.get('event_type') in ('sampling','harvest')]
+        for legacy in arm.get('historical_management_legacy',[]):
+            if legacy.get('start_year') and legacy.get('end_year') and legacy['start_year']>legacy['end_year']:raise ValueError('Legacy management dates reversed')
+            if years and legacy.get('end_year') and legacy['end_year']<min(years) and re.search(r'burn',legacy['action'],re.I) and arm['management']['residue_action']=='burned':raise ValueError('Historical burning ceased before measurement, cannot be current residue_action; require actual current evidence')
 def observation_schema(inv):
     schema=copy.deepcopy(OBSERVATIONS);props=schema['properties']['observations']['items']['properties']
     props.pop('outcome_metric')
@@ -134,11 +151,18 @@ def validate_table_row(r,inv,t):
         if r.get('is_marginal_mean'):r['uncertainty_scope']='model_marginal_mean_SEM'
     r['row_context']=' | '.join(row['group_titles']+row['cells'][:ci-1])
     r['column_context']=header;r['declared_error_types']=declared
+    r['model_table_figure_id']=r.get('table_figure_id','')
+    r['table_figure_id']=t.get('table_figure_id','')
+    r['printed_table_binding']=t.get('printed_table_binding')
     r['source_cell_binding']={'row':ri,'column':ci,'origin':row['cell_origins'][ci-1],'printed_cell':cell,'dispersion_rows':[x['row_index'] for x in tails]}
 def hydrate(row,inv,b,region,kind,index):
     row=copy.deepcopy(row);site=next((s for s in inv['site_registry'] if s['site_id']==row.get('site_id')),None);st=next((s for s in inv['stratum_registry'] if s['stratum_id']==row.get('stratum_id')),None)
     row.update(site_name_reported=site['site_name'] if site else '',stratum_label_reported=st['stratum_label'] if st else '')
     row=normalize_row(row,inv);validate_locations([row],inv);bind_provenance(row,b)
+    if row.get('uncertainty_type')=='SE' and row.get('uncertainty_n_scope')=='independent_units_per_arm':
+        evidence={'provenance':row.get('uncertainty_n_evidence',[])};bind_provenance(evidence,b)
+        row['uncertainty_n_evidence']=evidence['provenance']
+        if not evidence['source_evidence_located'] or not any(re.search(r'(?:SE|standard error).{0,100}(?:plot|replicat)|(?:plot|replicat).{0,100}(?:SE|standard error)',p['quote'],re.I|re.S) for p in evidence['provenance']):row['uncertainty_n_scope']='unresolved'
     row.update(arm_observation_id=f"{b['paper_id']}:{region}:{index}",paper_id=b['paper_id'],data_location_type=kind,source_region_id=region,extractor='deepseek-flash-high-v5',extraction_method='archived_text_extraction');return row
 def values(client,pid,inv,b):
     schema=observation_schema(inv);folder=OUT/'papers'/pid

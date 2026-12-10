@@ -25,6 +25,11 @@ def run(key):
             progress[pid]=phase;save(OUT/'progress.json',dict(total=len(papers),counts=dict(collections.Counter(progress.values())),papers=progress,elapsed_this_session_seconds=time.monotonic()-start,utc=utc(),**Budget().totals()))
     def text_work(p):
         folder=OUT/'papers'/p['paper_id']
+        if policy.get('resume_vision_only'):
+            prior=read(folder/'vision_done.json') if (folder/'vision_done.json').exists() else {}
+            needs=any(e.get('stage') in ('dispatch','preparation','reading') for e in prior.get('errors',[]))
+            if needs:record(p['paper_id'],'vision_resume_queued');return True
+            record(p['paper_id'],'reused_complete');return False
         if (folder/'production_done.json').exists():record(p['paper_id'],'reused_complete');return False
         record(p['paper_id'],'text_running');text_pipeline.one(ds,p)
         assemble_one(p,final=False);record(p['paper_id'],'vision_queued');return True
@@ -56,9 +61,9 @@ def run(key):
 
 def main():
     if not sys.stdin.isatty():raise RuntimeError('Interactive secure local key input required')
-    ctypes.windll.kernel32.SetConsoleTitleW('CA 新三篇高风险盲测 | 总计 ¥6 / OpenAI $0.60')
+    ctypes.windll.kernel32.SetConsoleTitleW('CA 三篇工程修复续跑 | 原总计 ¥5 / OpenAI $0.60')
     warnings.simplefilter('error',getpass.GetPassWarning);status('waiting_for_local_key')
-    print('仅复跑已批准的三篇，完成后停止。其余波次冻结。新增总额不超过6元，OpenAI不超过0.60美元。',flush=True)
+    print('仅复跑已批准的三篇，完成后停止。其余波次冻结。新增总额不超过5元，OpenAI不超过0.60美元。',flush=True)
     print('仅使用已有密钥，输入不回显、不保存、不写日志。空回车取消。',flush=True)
     key=getpass.getpass('请输入已有 OpenAI API 密钥并按回车：').strip()
     if not key:status('cancelled');return
