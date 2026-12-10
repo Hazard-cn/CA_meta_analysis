@@ -15,8 +15,10 @@ def located(record):
 def iso_date(text):
     hits=re.findall(r'(?<!\d)(\d{4}-\d{2}-\d{2})(?!\d)',text)
     if len(set(hits))!=1:return None
-    try:return date.fromisoformat(hits[0])
-    except ValueError:return None
+    for hit in hits:
+        try:return date.fromisoformat(hit)
+        except ValueError:continue  # except-class: probe
+    return None
 
 def annotate_tillage_timing(row,arm):
     """Fallow-until-event statements are arm-local, never paper-wide keywords.
@@ -50,4 +52,5 @@ def annotate_tillage_timing(row,arm):
         row.update(pre_intervention_tillage_timing=True,intervention_applied_before_sampling=False,
                    tillage_timing_rule=rule,tillage_timing_evidence=evidence,
                    tillage_timing_arm_id=arm.get('arm_id'))
+    row['tillage_timing_search_status']='matched' if rule else 'unresolved'
     return row

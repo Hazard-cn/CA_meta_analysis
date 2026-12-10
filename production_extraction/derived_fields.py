@@ -10,6 +10,7 @@ RESIDUE = {'retained_surface': 'retained', 'incorporated': 'retained', 'mixed': 
 BOOL = {True: True, False: False, 'yes': True, 'no': False}
 FACTORS = frozenset(('tillage', 'residue', 'crop_rotation', 'establishment_method',
                      'n_rate', 'irrigation', 'season', 'year', 'site', 'experiment'))
+SCHEMA_PENDING_FIELDS = frozenset(('rotation_temporal', 'intercrop_present'))
 
 
 def aggregation_level(inputs):
@@ -17,9 +18,7 @@ def aggregation_level(inputs):
     over = inputs.get('marginal_over_factors')
     if kind not in ('factorial_cell', 'natural_reference', 'marginal_mean') or type(marginal) is not bool:
         return 'unclear'
-    if not isinstance(over, list) or any(token not in FACTORS for token in over):
-        return 'unclear'
-    if set(over) & {'site', 'experiment'}:
+    if set(over or []) & {'site', 'experiment'}:
         return 'pooled'
     if kind == 'marginal_mean':
         return 'marginal'
@@ -30,9 +29,10 @@ def annotate_aggregation(row, arm):
     inputs = {key: row[key] if key in row else arm.get(key)
               for key in ('arm_estimand_type', 'is_marginal_mean', 'marginal_over_factors')}
     row['aggregation_inputs'] = inputs
+    inputs['unlisted_tokens'] = sorted(set(inputs.get('marginal_over_factors') or []) - FACTORS)
     row['aggregation_level'] = aggregation_level(inputs)
     if row['aggregation_level'] == 'unclear':
-        emit(row, 'R17', 'aggregation_level: missing or unlisted structured input')
+        emit(row, 'R17', 'aggregation_level: missing or invalid structured input')
     elif row['aggregation_level'] != 'cell':
         emit(row, 'R03', 'aggregation_level=' + row['aggregation_level'])
     return row
@@ -54,6 +54,10 @@ def contrast_route(treatment, control, comparison):
     a, b = arm_inputs(treatment), arm_inputs(control)
     states = {'tillage': component_state(TILLAGE.get(a['tillage_category']), TILLAGE.get(b['tillage_category'])),
               'residue': component_state(RESIDUE.get(a['residue_management']), RESIDUE.get(b['residue_management']))}
+    residue_basis = ''
+    if a['residue_management'] == b['residue_management'] == 'not_reported' and comparison.get('contrast_type') == 'tillage_only':
+        states['residue'] = 'same'
+        residue_basis = 'not_reported_both_arms'
     div = [component_state(BOOL.get(a[key]), BOOL.get(b[key]))
            for key in ('rotation_temporal', 'cover_crop_present', 'intercrop_present')]
     if 'differs' in div:
@@ -68,7 +72,18 @@ def contrast_route(treatment, control, comparison):
     else:
         states['diversification'] = 'unknown'
     route = route_from_states(states, a['tillage_category'], b['tillage_category'])
-    return route, {'treatment': a, 'control': b, 'contrast_type': comparison.get('contrast_type'), 'component_states': states}
+    unknown_inputs = []
+    for component, field in (('tillage', 'tillage_category'), ('residue', 'residue_management')):
+        if states[component] == 'unknown': unknown_inputs.append(field)
+    if states['diversification'] == 'unknown':
+        unknown_inputs.extend(key for key in ('rotation_temporal', 'cover_crop_present', 'intercrop_present')
+                              if BOOL.get(a[key]) is None or BOOL.get(b[key]) is None)
+    schema_pending = bool(unknown_inputs) and set(unknown_inputs) <= SCHEMA_PENDING_FIELDS
+    # An extracted but ambiguous value requires review, even for a future-schema field.
+    schema_pending = schema_pending and all(a[key] is None and b[key] is None for key in unknown_inputs)
+    return route, {'treatment': a, 'control': b, 'contrast_type': comparison.get('contrast_type'),
+                   'component_states': states, 'residue_basis': residue_basis,
+                   'unknown_inputs': unknown_inputs, 'schema_pending': schema_pending}
 
 
 def route_from_states(states, treatment, control):

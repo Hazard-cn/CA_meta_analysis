@@ -20,7 +20,7 @@ def sanitize(value,schema,path=()):
                     new=int(dec) if dec==dec.to_integral_value() else float(dec)
                     if isinstance(new,float) and not math.isfinite(new):new=value
                     else:rule='numeric_string_to_number'
-            except (InvalidOperation,OverflowError,ValueError) as exc:
+            except (InvalidOperation,OverflowError,ValueError) as exc:  # except-class: row_flag
                 note={'path':list(path),'original':value,'normalized':value,'rule':'numeric_conversion_failed'}
                 exception_flag(note,'R04',exc);audit.append(note)
         if rule:

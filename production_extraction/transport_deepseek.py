@@ -89,9 +89,9 @@ class DeepSeekClient:
                 raise ProviderError("模型输出未完整结束；不把截断结果当作筛选决定", audit, partial)
             # Deliberately omit reasoning_content and authentication from artifacts.
             return choice["message"]["content"], audit
-        except ProviderError:
+        except ProviderError:  # except-class: reraise
             raise
-        except Exception as exc:
+        except Exception as exc:  # except-class: reraise
             raise ProviderError("DeepSeek 请求/响应失败：" + redact(type(exc).__name__), audit) from None
         finally:
             audit["duration_seconds"] = round(time.monotonic() - start, 3)

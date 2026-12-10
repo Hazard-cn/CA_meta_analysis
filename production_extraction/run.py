@@ -54,11 +54,11 @@ def run(key=None):
                 p=tf[future]
                 try:
                     if future.result():vf.append((visuals.submit(vision_work,p),p))
-                except Exception as exc:
+                except Exception as exc:  # except-class: technical
                     save(OUT/'papers'/p['paper_id']/'runner_error.json',dict(stage='text_or_assembly',error=type(exc).__name__+': '+str(exc)[:400]));record(p['paper_id'],'error')
             for future,p in vf:
                 try:future.result()
-                except Exception as exc:
+                except Exception as exc:  # except-class: technical
                     save(OUT/'papers'/p['paper_id']/'runner_error.json',dict(stage='vision_or_assembly',error=type(exc).__name__+': '+str(exc)[:400]));record(p['paper_id'],'error')
         stats,summary=aggregate()
         save(OUT/'wave_end.json',dict(started_utc=read(startfile)['started_utc'],finished_utc=utc(),this_session_seconds=time.monotonic()-start,wall_seconds=(datetime.now(timezone.utc)-datetime.fromisoformat(read(startfile)['started_utc'])).total_seconds(),summary=summary))
@@ -79,6 +79,8 @@ def main():
     if not key:status('cancelled');return
     try:
         run(key)
-    except Exception as exc:status('stopped',error_type=type(exc).__name__,detail=str(exc)[:400] if isinstance(exc,(ValueError,RuntimeError,AssertionError)) else '')
+    except Exception as exc:  # except-class: technical
+        status('stopped',error_type=type(exc).__name__,detail=str(exc)[:400] if isinstance(exc,(ValueError,RuntimeError,AssertionError)) else '')
+        aggregate()
     finally:key=None
 if __name__=='__main__':main()

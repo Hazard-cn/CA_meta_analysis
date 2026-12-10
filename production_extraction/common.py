@@ -19,7 +19,7 @@ def save(p,x):
     p=Path(p);p.parent.mkdir(parents=True,exist_ok=True);tmp=p.with_name(p.name+'.'+uuid.uuid4().hex+'.tmp');tmp.write_text(json.dumps(x,ensure_ascii=False,indent=2,allow_nan=False),encoding='utf8')
     for attempt in range(40):
         try:os.replace(tmp,p);return
-        except PermissionError:
+        except PermissionError:  # except-class: reraise
             if attempt==39:raise
             time.sleep(min(.05*(attempt+1),.5))
 def hashtext(x):return hashlib.sha256(x.encode()).hexdigest()
@@ -81,6 +81,6 @@ def ds_call(client,pid,phase,system,payload,max_tokens=32768,scope='production',
     start=time.monotonic();audit={}
     try:
         value,audit=client.complete(system,packed(payload),request_options=options,receipt_callback=lambda raw:save(folder/'provider_receipt.json',raw));cost=ds_cost(audit);budget.settle(key,cost,audit);result=dict(status='complete',content=value,audit=audit,cost_cny=cost,seconds=time.monotonic()-start)
-    except Exception as exc:
+    except Exception as exc:  # except-class: technical
         audit=getattr(exc,'audit',audit);cost=ds_cost(audit);budget.settle(key,cost,audit);result=dict(status='error',content=getattr(exc,'content',None),error_type=type(exc).__name__,audit=audit,cost_cny=cost,seconds=time.monotonic()-start)
     save(file,result);return result

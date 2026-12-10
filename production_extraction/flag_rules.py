@@ -64,14 +64,15 @@ def legacy_codes(name, record=None):
     return LEGACY.get(name, [])[:]
 
 
-def exact_quality_lookup():
-    path = BASE / 'config/quality_flag_lookup.csv'
+def exact_quality_lookup(path=BASE / 'config/quality_flag_lookup.csv'):
     if not path.exists():
         return {}
     with path.open(encoding='utf-8-sig', newline='') as stream:
         rows = list(csv.DictReader(stream))
     result = {}
     for row in rows:
+        if row['quality_flag'] in result:
+            config_error('Duplicate quality lookup string: ' + row['quality_flag'])
         result[row['quality_flag']] = validate_codes(row['flag_codes'].split('|') if row['flag_codes'] else [])
     return result
 
@@ -81,8 +82,26 @@ def apply_quality_lookup(record):
     for text in record.get('quality_flags', []):
         for code in lookup.get(text, []):
             emit(record, code, 'Exact quality lookup: ' + text)
-        if not lookup.get(text):
+        if text not in lookup:
             notes = record.setdefault('unmapped_quality_notes', [])
             if text not in notes:
                 notes.append(text)
     return record
+
+
+def row_validation_flag(record):
+    if record.get('local_validation_errors'):
+        emit(record, 'H12', '; '.join(map(str, record['local_validation_errors'])))
+    return record
+
+
+def unmapped_notes(records):
+    lookup = exact_quality_lookup()
+    groups = {}
+    for record in records:
+        for note in set(record.get('quality_flags', [])) - lookup.keys():
+            group = groups.setdefault(note, {'papers': set(), 'rows': set()})
+            group['papers'].add(record.get('paper_id', ''))
+            group['rows'].add(record.get('record_id', record.get('arm_observation_id', '')))
+    return [dict(quality_flag=note, papers='|'.join(sorted(group['papers'])), rows=len(group['rows']),
+                 example_record_id=min(group['rows'])) for note, group in sorted(groups.items())]

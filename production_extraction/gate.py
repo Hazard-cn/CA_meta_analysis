@@ -2,7 +2,7 @@
 import copy,math,re,unicodedata
 from collections import defaultdict
 from common import packed
-from flag_rules import REGISTRY, FLAGS, emit, validate_codes, apply_quality_lookup, exception_flag, config_error
+from flag_rules import REGISTRY, FLAGS, emit, validate_codes, apply_quality_lookup, exception_flag, config_error, row_validation_flag
 from derived_fields import annotate_aggregation, contrast_route, is_tillage_reduction
 
 def norm(v):
@@ -36,7 +36,7 @@ def numeric_located(r):
         try:
             f=float(v.replace(',','').replace('−','-'))
             if math.isclose(f,r['mean_value'],rel_tol=1e-8,abs_tol=1e-10):return True
-        except ValueError as exc:exception_flag(r,'R04',exc)
+        except ValueError as exc:exception_flag(r,'R04',exc)  # except-class: row_flag
     return False
 
 def compute_tiers(codes, registry=None):
@@ -53,6 +53,7 @@ def compute_tiers(codes, registry=None):
 
 
 def mean_issues(r):
+    row_validation_flag(r)
     owned={'H01','H02','H03','H04','H05','H07','H08','H09','R02','R04','R12','I02'}
     r['flag_codes']=[code for code in r.get('flag_codes',[]) if code not in owned]
     apply_quality_lookup(r)
@@ -134,7 +135,7 @@ def printed_resolution(r,field):
         try:
             v=token.replace(',','').replace('−','-')
             if finite(r.get(field)) and float(v)==r[field]:resolutions.append(10**(-len(v.split('.')[1]) if '.' in v else 0)*unit_info(r['unit_reported'])[1])
-        except ValueError as exc:exception_flag(r,'R04',exc)
+        except ValueError as exc:exception_flag(r,'R04',exc)  # except-class: row_flag
     return min(resolutions) if resolutions else 0
 
 def compatible_values(a,b):
@@ -307,6 +308,12 @@ def build_pairs(pid,inv,rows):
                       'shared_control_id':comp.get('shared_control_id'),'experiment_family_id':exp.get('experiment_family_id'),'repeated_measurement':exp.get('repeated_measurement'),
                       'dependency_handling_required':True,'source_accuracy_verified':False,'analysis_ready':False,
                       'n_scope':exp.get('n_scope'),'experimental_unit':exp.get('experimental_unit'),'replicates_per_treatment':exp.get('replicates_per_treatment')}
+                pair['flag_reasons'] = {}
+                for row in (t,c,comp):
+                    for code,reasons in row.get('flag_reasons',{}).items():
+                        for reason in reasons:emit(pair,code,reason)
+                if route=='unclear':emit(pair,'R17','schema_pending' if route_inputs['schema_pending'] else 'contrast_route: unknown '+','.join(route_inputs['unknown_inputs']))
+                if agg=='unclear':emit(pair,'R17','aggregation_level: missing, invalid or discordant structured inputs')
                 for key in ('site_id','site_name_reported','stratum_id','stratum_label_reported','pairing_unit_id','equivalent_soil_mass_Mg_ha','yield_basis','stratum_dimensions','table_figure_id','source_panel_id','source_panel_pairing_key'):
                     pair[key]=t.get(key)
                 pair.update(compute_tiers(codes))

@@ -1,3 +1,4 @@
+from flag_rules import exception_flag
 """Structural inventory failures and scoped semantic warnings are separate."""
 import copy,json
 
@@ -20,8 +21,8 @@ def semantic_check(inv,fn,*args):
     swallowed here; individual preparers isolate their own malformed assets.
     """
     try:return fn(inv,*args)
-    except FatalInventoryStructure:raise
-    except ValueError as exc:warning(inv,'semantic_validator_warning',str(exc),details={'validator':fn.__name__})
+    except FatalInventoryStructure:raise  # except-class: reraise
+    except ValueError as exc:warning(inv,'semantic_validator_warning',str(exc),details={'validator':fn.__name__})  # except-class: technical
 
 def structural_check(inv,bundle):
     groups={'experiments':'experiment_id','treatment_arms':'arm_id','metric_registry':'metric_id','comparisons':'comparison_id','site_registry':'site_id','stratum_registry':'stratum_id','assets':'region_id'}
@@ -77,7 +78,8 @@ def safe_normalize(row,inv):
     from semantics import normalize_row,validate_locations
     original=copy.deepcopy(row)
     try:row=normalize_row(row,inv);validate_locations([row],inv)
-    except ValueError as exc:
+    except ValueError as exc:  # except-class: row_flag
         row=original;row.setdefault('local_validation_errors',[]).append(str(exc))
+        exception_flag(row,'H12',exc)
         row.setdefault('quality_flags',[]).append('ambiguous_local_observation_validation')
     return attach_warnings(row,inv)

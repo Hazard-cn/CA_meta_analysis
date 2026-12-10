@@ -11,7 +11,7 @@ def decode_instance(text,schema,sanitize_input=False):
     try:
         value,notes=clean(json.loads(text));jsonschema.validate(value,schema)
         return value,dict(rule='schema_driven_representation_cleanup',sanitized_fields=notes) if notes else None
-    except json.JSONDecodeError as error:
+    except json.JSONDecodeError as error:  # except-class: reraise
         # A missing structural close before the next key can be repaired without
         # changing a quoted string, number, sign, decimal or data value. Accept
         # only ONE candidate that parses AND satisfies the complete schema.
@@ -29,6 +29,6 @@ def decode_instance(text,schema,sanitize_input=False):
                 try:
                     value,notes=clean(json.loads(candidate));jsonschema.validate(value,schema)
                     matches.append((value,dict(rule='unique_schema_valid_single_missing_close_token',offset=offset,inserted_token=token,data_tokens_changed=False,sanitized_fields=notes)))
-                except (ValueError,jsonschema.ValidationError):continue
+                except (ValueError,jsonschema.ValidationError):continue  # except-class: probe
         if len(matches)!=1:raise error
         return matches[0]

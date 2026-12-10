@@ -1,3 +1,4 @@
+from flag_rules import exception_flag
 """Whole-body and whole-table direct extraction; split only after real failure."""
 import copy,json,re,time,collections
 from concurrent.futures import ThreadPoolExecutor,as_completed
@@ -48,7 +49,7 @@ def call(client,pid,phase,prompt,payload,schema,check=None,request_options=None)
             save(OUT/'papers'/pid/location/(phase+'.json'),{**syntax_repair,'raw_content_sha256':hashtext(r['content']),'original_receipt_preserved':True})
         if check:check(d)
         return d
-    except (ValueError,jsonschema.ValidationError) as e:raise InvalidOutput(str(e).split('\n')[0][:600])
+    except (ValueError,jsonschema.ValidationError) as e:raise InvalidOutput(str(e).split('\n')[0][:600])  # except-class: reraise
 def compact_sources(b):return [{k:s[k] for k in ('source_id','physical_page','kind','text')} for s in b['sources'] if s['kind'] not in ('archived_v190_table','archived_v190_table_row')]
 def inv_check(d,b):
     structural_check(d,b)
@@ -126,7 +127,7 @@ def inventory_stage(client,pid,phase,prompt,payload,schema,options):
     local=copy.deepcopy(payload);opts=copy.deepcopy(options)
     for attempt in range(2):
         try:return call(client,pid,phase+('_bounded_retry' if attempt else ''),prompt,local,schema,request_options=opts)
-        except InvalidOutput as exc:
+        except InvalidOutput as exc:  # except-class: reraise
             save(OUT/'papers'/pid/'inventory_recovery_attempts'/(phase+'_'+str(attempt)+'.json'),dict(error=str(exc),retry_available=attempt==0,raw_receipt_preserved=True))
             if attempt:raise
             local['prior_validation_error']=str(exc)
@@ -135,7 +136,7 @@ def inventory_stage(client,pid,phase,prompt,payload,schema,options):
 
 def inventory_with_recovery(client,pid,b,prompt,payload):
     try:return call(client,pid,'inventory',prompt,payload,INV,lambda d:inv_check(d,b),{'reasoning_effort':'low','thinking':{'type':'enabled'}})
-    except InvalidOutput as e:
+    except InvalidOutput as e:  # except-class: technical
         truncated=isinstance(e,OutputTruncated)
         save(OUT/'papers'/pid/'inventory_first_failure.json',{'error':str(e),'recovery':'two_disjoint_schema_stages','thinking_disabled_only_after_length':truncated,'same_configuration_resent':False})
         # Always reduce output scope after failure. The original full inventory
@@ -157,7 +158,7 @@ def inventory_with_recovery(client,pid,b,prompt,payload):
 
 def validate_recovered_inventory(client,pid,b,prompt,payload,d,options):
     try:inv_check(d,b);return d
-    except ValueError as exc:
+    except ValueError as exc:  # except-class: technical
         # A disjoint recovery may expose missing marginal arms only after both
         # halves exist. One bounded, source-grounded patch repairs their links.
         # Never reissue the full long inventory or mutate source means.
@@ -231,8 +232,9 @@ def validate_obs_isolated(d,inv,sources,table=None):
     for r in d['observations']:
         one={'observations':[r]}
         try:validate_obs(one,inv,sources,table)
-        except ValueError as exc:
+        except ValueError as exc:  # except-class: row_flag
             r.setdefault('local_validation_errors',[]).append(str(exc))
+            exception_flag(r,'H12',exc)
             r.setdefault('quality_flags',[]).append('ambiguous_local_observation_validation')
         kept+=one['observations']
         if one.get('excluded_non_target_observations'):d.setdefault('excluded_non_target_observations',[]).extend(one['excluded_non_target_observations'])
@@ -293,7 +295,7 @@ def values(client,pid,inv,b):
         if a['action']!='extract_table':continue
         asset=next(x for x in b['assets'] if x['region_id']==a['region_id'])
         try:t=prepare_table(b,asset,a)
-        except (ValueError,KeyError,IndexError) as exc:
+        except (ValueError,KeyError,IndexError) as exc:  # except-class: technical
             err=dict(source=a['region_id'],stage='table_preprocessing',error=str(exc),continued_later_tables=True)
             errors.append(err);save(folder/'validation_failures'/(a['region_id']+'_preparation.json'),err);continue
         for row in t['rows']:
@@ -327,18 +329,20 @@ Use registry IDs. measurement_basis is observation-specific; select basis_rule_i
                 hydrated=[]
                 for i,r in enumerate(d['observations']):
                     try:hydrated.append(hydrate(r,inv,b,name,kind,i))
-                    except ValueError as exc:
+                    except ValueError as exc:  # except-class: row_flag
                         if not attempt:raise
                         r=copy.deepcopy(r);r.update(arm_observation_id=f'{pid}:{name}:{i}',paper_id=pid,source_region_id=name,data_location_type=kind)
                         r.setdefault('local_validation_errors',[]).append(str(exc));r.setdefault('quality_flags',[]).append('ambiguous_local_observation_validation')
+                        exception_flag(r,'H12',exc)
                         d.setdefault('quarantined_observations',[]).append(r)
+                        hydrated.append(r)
                         errors.append({'source':name,'observation_id':r['arm_observation_id'],'row_validation_errors':r['local_validation_errors'],'continued_later_tables':True})
                 d['observations']=hydrated
                 for r in hydrated:
                     if r.get('local_validation_errors'):errors.append({'source':name,'observation_id':r['arm_observation_id'],'row_validation_errors':r['local_validation_errors'],'continued_later_tables':True})
                 save(part,d);return d['observations']
-            except BudgetStop:raise
-            except (InvalidOutput,ValueError) as e:
+            except BudgetStop:raise  # except-class: reraise
+            except (InvalidOutput,ValueError) as e:  # except-class: technical
                 failure=str(e);payload['prior_validation_error']=failure
                 save(folder/'validation_failures'/(name+'_'+str(attempt)+'.json'),dict(error=failure,depth=depth,error_type=type(e).__name__,scope='single_source_including_hydrate',continue_later_tables=True))
                 if 'truncat' in failure.lower():break
@@ -360,9 +364,9 @@ Use registry IDs. measurement_basis is observation-specific; select basis_rule_i
         return extract(name+'_a',kind,parts[0],depth=depth+1)+extract(name+'_b',kind,parts[1],depth=depth+1)
     for name,kind,sources,t,indices in plans:
         try:extract(name,kind,sources,t,indices)
-        except BudgetStop as e:errors.append({'source':name,'error':str(e)});break
-        except TransportFailure as e:errors.append({'source':name,'error':str(e),'continued_later_tables':True});continue
-        except (InvalidOutput,ValueError) as e:
+        except BudgetStop as e:errors.append({'source':name,'error':str(e)});break  # except-class: technical
+        except TransportFailure as e:errors.append({'source':name,'error':str(e),'continued_later_tables':True});continue  # except-class: technical
+        except (InvalidOutput,ValueError) as e:  # except-class: technical
             failure={'source':name,'error':str(e),'error_type':type(e).__name__,'scope':'single_source','continued_later_tables':True}
             errors.append(failure);save(folder/'validation_failures'/(name+'_terminal.json'),failure)
     rows=[r for p in sorted((folder/'text_parts').glob('*.json')) for r in read(p)['observations']]
@@ -381,5 +385,5 @@ def one(client,paper):
         if inv['admission_confirmed'] and inv['treatment_arms'] and inv['metric_registry']:rows,errors,splits=values(client,pid,inv,b)
         else:rows=[];errors=[];splits=[];save(folder/'text_observations.json',[])
         result={'paper_id':pid,'status':'complete' if not errors else 'partial','observations':len(rows),'errors':errors,'actual_failure_splits':len(splits),'admission_confirmed':inv['admission_confirmed'],'admission_reason':inv['admission_reason'],'seconds':time.monotonic()-start,'original_figure_regions':sum(a['kind']=='figure' for a in b['assets']),'target_regions':sum(a['action']=='read_figure' for a in inv['assets'])}
-    except Exception as e:result={'paper_id':pid,'status':'error','error':type(e).__name__+': '+str(e)[:600],'seconds':time.monotonic()-start}
+    except Exception as e:result={'paper_id':pid,'status':'error','error':type(e).__name__+': '+str(e)[:600],'seconds':time.monotonic()-start}  # except-class: technical
     save(folder/'text_done.json',result);return result

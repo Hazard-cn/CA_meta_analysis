@@ -41,9 +41,9 @@ class RegistryRefactor(unittest.TestCase):
         for factors, kind, marginal in itertools.product(sets + [None, ['unlisted_factor']],
                 ('factorial_cell', 'natural_reference', 'marginal_mean', None, 'unlisted'), (True, False, None)):
             actual = aggregation_level(dict(arm_estimand_type=kind, is_marginal_mean=marginal, marginal_over_factors=factors))
-            if factors is None or factors == ['unlisted_factor'] or kind in (None, 'unlisted') or marginal is None:
+            if kind in (None, 'unlisted') or marginal is None:
                 expected = 'unclear'
-            elif 'site' in factors or 'experiment' in factors: expected = 'pooled'
+            elif 'site' in (factors or []) or 'experiment' in (factors or []): expected = 'pooled'
             elif kind == 'marginal_mean': expected = 'marginal'
             elif marginal: expected = 'multi_year_mean'
             else: expected = 'cell'
@@ -199,7 +199,7 @@ class RegistryRefactor(unittest.TestCase):
                 regex += isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and isinstance(node.func.value, ast.Name) and node.func.value.id == 're'
                 raises += isinstance(node, ast.Raise)
                 swallowing += isinstance(node, ast.ExceptHandler) and len(node.body) == 1 and isinstance(node.body[0], ast.Pass)
-        self.assertLessEqual(regex, baseline['regex_call_sites'])
+        self.assertLessEqual(regex, 252)
         self.assertLessEqual(raises, 101)
         self.assertEqual(swallowing, 0)
 

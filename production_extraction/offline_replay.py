@@ -28,13 +28,22 @@ def digest(path):
     return hashlib.sha256(Path(path).read_bytes()).hexdigest()
 
 
+def validate_output(out, protected_roots):
+    from flag_rules import config_error
+    out = Path(out).resolve()
+    for root in protected_roots:
+        root = Path(root).resolve()
+        if out == root or out in root.parents or root in out.parents:
+            config_error('Replay output overlaps frozen input: ' + str(root))
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('--out', required=True)
     parser.add_argument('--inputs', default=str(BASE / 'config/offline_replay_inputs.json'))
+    parser.add_argument('--baseline', default=str(BASE.parent / 'reports/v5_10_refactor_20261127/replay'))
     args = parser.parse_args()
     out = Path(args.out).resolve()
-    out.mkdir(parents=True, exist_ok=True)
     os.environ['CA_PRODUCTION_RUN'] = str(out)
     os.environ['PYTHONDONTWRITEBYTECODE'] = '1'
     from flag_rules import config_error, FLAGS, LEGACY
@@ -48,6 +57,10 @@ def main():
     from review_decisions import review_queue, default_filter
 
     entries = load(args.inputs)
+    baseline = Path(args.baseline).resolve()
+    validate_output(out, [baseline] + [e[key] for e in entries for key in ('source_folder', 'reference_root')]
+                    + [root for e in entries for root in e['raw_receipt_roots']])
+    out.mkdir(parents=True, exist_ok=True)
     policy = dict(wave_id='v5_10_offline', allowed_paper_ids=[], combined_cap_cny=0,
                   wave_openai_cap_usd=0, usd_cny_budget_rate=8, deepseek_per_paper_max_calls=0,
                   deepseek_per_paper_cap_cny=0, prefer_offpeak=False)
@@ -83,9 +96,12 @@ def main():
             path = source / name
             if path.exists(): shutil.copy2(path, destination / name)
         shutil.copytree(source / 'text_parts', destination / 'text_parts', dirs_exist_ok=True)
-        old_pairs.extend(load(source / 'pairs.json'))
-        old_rows[pid] = load(source / 'merged_observations.json')
-        inventories[pid] = load(source / 'inventory.json')
+        prior = baseline / 'papers' / pid
+        for name in ('pairs.json', 'merged_observations.json', 'inventory.json'):
+            protected[str(prior / name)] = digest(prior / name)
+        old_pairs.extend(load(prior / 'pairs.json'))
+        old_rows[pid] = load(prior / 'merged_observations.json')
+        inventories[pid] = load(prior / 'inventory.json')
         stats = assemble_one(paper)
         print(paper['production_id'], stats['candidate_pairs'], stats['mean_pairs'], stats['n_weighted_pairs'], flush=True)
     aggregate()
@@ -97,16 +113,21 @@ def main():
     changed = []
     for key in sorted(before.keys() | after.keys()):
         old, new = before.get(key), after.get(key)
-        old_flags = sorted(set((old or {}).get('weighted_blockers', [])) | set((old or {}).get('mean_blockers', [])))
-        old_tiers = {'mean_tier_pass': (old or {}).get('mean_tier_pass'), 'legacy_weighted_tier_pass': (old or {}).get('weighted_tier_pass')}
-        new_tiers = {name: (new or {}).get(name) for name in ('mean_tier_pass', 'n_weighted_tier_pass', 'var_weighted_tier_pass')}
-        if old is None or new is None or old_tiers['mean_tier_pass'] != new_tiers['mean_tier_pass'] or any(
-                old_tiers['legacy_weighted_tier_pass'] != new_tiers[name] for name in ('n_weighted_tier_pass', 'var_weighted_tier_pass')):
+        old_flags = (old or {}).get('flag_codes', [])
+        fields = ('mean_tier_pass', 'n_weighted_tier_pass', 'var_weighted_tier_pass', 'default_analysis_filter')
+        old_tiers = {name: (old or {}).get(name) for name in fields}
+        new_tiers = {name: (new or {}).get(name) for name in fields}
+        if old is None or new is None or old_tiers != new_tiers:
+            causes = []
+            if old_flags != (new or {}).get('flag_codes', []): causes.append('registry_flags_changed')
+            if (old or {}).get('aggregation_level') != (new or {}).get('aggregation_level'): causes.append('unlisted_aggregation_tokens_no_longer_force_unclear')
+            if old_tiers['default_analysis_filter'] != new_tiers['default_analysis_filter']: causes.append('manual_v1_3_aggregation_priority_default_filter')
             changed.append(dict(paper_id=key[0], comparison_id=key[1], treatment_observation_id=key[2], control_observation_id=key[3],
                                 old_pair_id=(old or {}).get('pair_id'), new_pair_id=(new or {}).get('pair_id'),
                                 change_kind='scope_recode_removed' if new is None else 'candidate_added' if old is None else 'tier_changed',
+                                cause='; '.join(causes) or 'candidate_set_changed',
                                 old_flags=old_flags, new_flags=(new or {}).get('flag_codes', []), old_tiers=old_tiers, new_tiers=new_tiers))
-    csv_write(out / 'delivery/changed_pairs.csv', changed)
+    csv_write(out / 'delivery/changed_pairs.csv', changed, ['paper_id','comparison_id','treatment_observation_id','control_observation_id','old_pair_id','new_pair_id','change_kind','cause','old_flags','new_flags','old_tiers','new_tiers'])
     save(out / 'delivery/changed_pairs.json', changed)
     printed, figures, values = [], [], []
     for entry in entries:
@@ -142,8 +163,8 @@ def main():
         summaries.append(dict(production_id=entry['paper']['production_id'], candidates=len(ps),
                              mean_by_aggregation=dict(collections.Counter(p['aggregation_level'] for p in ps if p['mean_tier_pass'])),
                              n_weighted=sum(p['n_weighted_tier_pass'] for p in ps), var_weighted=sum(p['var_weighted_tier_pass'] for p in ps),
-                             default_filter=sum(default_filter(p) for p in ps),
-                             default_n=sum(default_filter(p) and p['n_weighted_tier_pass'] for p in ps),
+                             default_filter=sum(p['default_analysis_filter'] for p in ps),
+                             default_n=sum(p['default_analysis_filter'] and p['n_weighted_tier_pass'] for p in ps),
                              contrast_routes=dict(collections.Counter(p['contrast_route'] for p in ps)),
                              review_queue=dict(collections.Counter(r['flag_codes'] for r in queue)),
                              R17_observations=sum('R17' in r.get('flag_codes', []) for r in rs),
@@ -155,9 +176,10 @@ def main():
     mismatches = [path for path, expected in protected.items() if digest(path) != expected]
     if mismatches: config_error('Protected input changed: ' + str(mismatches))
     ledger = Budget().totals()
+    save(out / 'protected_inputs_sha256.json', protected)
     save(out / 'cost_ledger.json', ledger)
     save(out / 'run_manifest.json', dict(code_commit=subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=BASE.parent, text=True).strip(),
-         source_files_sha256={p.name: digest(p) for p in BASE.glob('*.py')}, inputs=entries,
+         source_files_sha256={p.name: digest(p) for p in BASE.glob('*.py')}, inputs=entries, baseline=str(baseline),
          replay_boundary='archived decoded text/inventory and fixed-slot reading receipts; raw responses hashed, no extraction requests',
          raw_receipt_files_by_paper=dict(receipt_counts), protected_files=len(protected), protected_hash_mismatches=mismatches,
          api_calls=0, cny=0, usd=0, changed_pairs=len(changed), value_differences=len(values)))

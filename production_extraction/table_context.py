@@ -153,7 +153,7 @@ def font_micro_unit_corrections(doc,page):
             ratio=-y0/max(1,y1-y0)
             if letters==['m'] and not (y0<0 and ratio>=.18):continue
             possible[name.split('+')[-1]]=dict(font_sha256=hashlib.sha256(data).hexdigest(),glyph_name=letters[0],glyph_bounds=list(pen.bounds),descender_ratio=ratio)
-        except (ValueError,KeyError,TypeError,AttributeError):continue
+        except (ValueError,KeyError,TypeError,AttributeError):continue  # except-class: probe
     changes=[]
     for block in page.get_text('dict')['blocks']:
         for line in block.get('lines',[]):

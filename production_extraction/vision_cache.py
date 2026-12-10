@@ -56,7 +56,7 @@ def reuse(job,inv):
         sites=unique_map([a for a in old['site_registry'] if a['site_id'] in used('site_id')],inv['site_registry'],'site_id',lambda a:compact(a['site_name']))
         strata=unique_map([a for a in old['stratum_registry'] if a['stratum_id'] in used('stratum_id')],inv['stratum_registry'],'stratum_id',lambda a:compact(a['stratum_label']))
         metrics=unique_map([m for m in old['metric_registry'] if m['metric_id'] in used('metric_id')],inv['metric_registry'],'metric_id',metric_signature)
-    except ValueError as exc:return {'rejected':str(exc)}
+    except ValueError as exc:return {'rejected':str(exc)}  # except-class: probe
     old_results=[r for r in read(root/'reading_results.json') if r['job_id']==prior['job_id'] and r['status']=='complete']
     if not old_results:return None
     newarms={a['arm_id']:a for a in inv['treatment_arms']};newmetrics={m['metric_id']:m for m in inv['metric_registry']}

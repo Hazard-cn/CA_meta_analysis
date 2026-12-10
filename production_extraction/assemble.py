@@ -2,8 +2,9 @@
 import copy,csv,collections,statistics,html,base64,random,math,re
 from common import *
 from gate import deduplicate,build_pairs,unit_info,compute_tiers
-from flag_rules import emit
-from review_decisions import apply_decisions,review_queue,default_filter,QUEUE_COLUMNS
+from flag_rules import emit,unmapped_notes
+from review_decisions import apply_decisions,review_queue,grouped_review_queue,expand_queue_decisions,default_filter,QUEUE_COLUMNS,RECORD_QUEUE_COLUMNS
+from run_failures import collect_run_failures,failure_status,COLUMNS as FAILURE_COLUMNS
 from semantics import normalize_row,normalize_unit,validate_locations
 from provenance import bind_provenance
 from evidence_rules import completeness_warnings,error_definitions,planning_identity_warnings
@@ -80,6 +81,12 @@ def scope_guard(row):
     return row
 
 CORE=('papers','experiments','treatment_arms','comparisons','observations')
+def retained_part_rows(part):
+    rows=list(part.get('observations',[]))
+    ids={r.get('arm_observation_id') for r in rows if r.get('arm_observation_id')}
+    rows.extend(r for r in part.get('quarantined_observations',[]) if not r.get('arm_observation_id') or r['arm_observation_id'] not in ids)
+    return rows
+
 def assemble_one(paper,final=True):
     pid=paper['paper_id'];folder=OUT/'papers'/pid;b=read(folder/'source_bundle.json')
     text=read(folder/'text_done.json');vision=read(folder/'vision_done.json') if (folder/'vision_done.json').exists() else {}
@@ -91,7 +98,7 @@ def assemble_one(paper,final=True):
             for record in inv.get(group,[]):bind_provenance(record,b,{a['arm_id']:a for a in inv['treatment_arms']})
         save(folder/'inventory.json',inv)
         leaves=sorted((folder/'text_parts').glob('*.json'))
-        rows=[r for p in leaves for r in read(p)['observations']]
+        rows=[r for p in leaves for r in retained_part_rows(read(p))]
         rows+=figure_rows(pid,inv,b)
         warnings=completeness_warnings(inv,rows,b);save(folder/'completeness_warnings.json',warnings)
         if warnings:text={**text,'status':'partial','errors':text.get('errors',[])+warnings}
@@ -138,13 +145,20 @@ def assemble_one(paper,final=True):
 
 def aggregate():
     core={k:[] for k in CORE};stats=[];pairs=[];manager=[]
+    manifest=read(OUT/'wave_manifest.json')['papers']
+    failures=collect_run_failures(OUT,manifest)
+    csv_write(DEST/'run_failures.csv',failures,list(FAILURE_COLUMNS))
     for paper in read(OUT/'wave_manifest.json')['papers']:
         folder=OUT/'papers'/paper['paper_id']
-        if not (folder/'paper_summary.json').exists():continue
+        if not (folder/'paper_summary.json').exists():
+            stats.append(dict(paper_id=paper['paper_id'],production_id=paper['production_id'],status='failed',observations=0,candidate_pairs=0,mean_pairs=0,n_weighted_pairs=0,var_weighted_pairs=0))
+            continue
         stats.append(read(folder/'paper_summary.json'));pairs+=read(folder/'pairs.json');manager+=read(folder/'management_joined.json')
         for name,rows in read(folder/'core_tables.json').items():core[name]+=rows
     inventories={p['paper_id']:read(OUT/'papers'/p['paper_id']/'inventory.json') for p in read(OUT/'wave_manifest.json')['papers'] if (OUT/'papers'/p['paper_id']/'inventory.json').exists()}
-    orphaned=apply_decisions(inventories,core['observations'],pairs)
+    expand_queue_decisions(DEST)
+    requests=[]
+    orphaned=apply_decisions(inventories,core['observations'],pairs,requests_out=requests)
     observations={r['arm_observation_id']:r for r in core['observations']}
     for pair in pairs:
         for key in ('treatment_observation_id','control_observation_id'):
@@ -152,8 +166,9 @@ def aggregate():
         pair.update(compute_tiers(pair['flag_codes']))
         from flag_rules import FLAGS
         pair['mean_blockers']=[code for code in pair['flag_codes'] if FLAGS[code]['blocks']=='effect']
-        pair['default_analysis_filter']=default_filter(pair)
+    for pair in pairs:pair['default_analysis_filter']=default_filter(pair,pairs)
     manager=[]
+    PRODUCTION.mkdir(parents=True,exist_ok=True)
     for stat in stats:
         pid=stat['paper_id'];folder=OUT/'papers'/pid
         pp=[p for p in pairs if p['paper_id']==pid]
@@ -167,11 +182,20 @@ def aggregate():
         csv_write(folder/'一级配对.csv',pp);csv_write(folder/'management_joined.csv',pm)
         with sqlite3.connect(PRODUCTION/'five_core_tables.sqlite',timeout=120) as db:
             for name,rows in cc.items():
+                db.execute(f'CREATE TABLE IF NOT EXISTS {name} (production_id TEXT,paper_id TEXT,record_id TEXT,payload TEXT,PRIMARY KEY(paper_id,record_id))')
                 db.executemany(f'UPDATE {name} SET payload=? WHERE paper_id=? AND record_id=?',[(packed(r),pid,str(i)) for i,r in enumerate(rows)])
-        done=read(folder/'production_done.json')
+        db.close()
+        stat['status']=failure_status(cc['observations'],[f for f in failures if f['paper_id']==pid],stat['status'])
+        save(folder/'paper_summary.json',stat)
+        done=read(folder/'production_done.json') if (folder/'production_done.json').exists() else {'paper_id':pid}
+        done['status']=stat['status']
         done.update(core_tables_sha256=sha256(folder/'core_tables.json'),pairs_sha256=sha256(folder/'pairs.json'))
         save(folder/'production_done.json',done)
-    csv_write(DEST/'review_queue.csv',review_queue(core['observations']+pairs+orphaned),list(QUEUE_COLUMNS))
+    queue=review_queue(core['observations']+pairs+requests+orphaned)
+    csv_write(DEST/'review_queue.csv',grouped_review_queue(queue),list(QUEUE_COLUMNS))
+    csv_write(DEST/'review_queue_records.csv',queue,list(RECORD_QUEUE_COLUMNS))
+    csv_write(DEST/'unmapped_quality_notes.csv',unmapped_notes(core['observations']),['quality_flag','papers','rows','example_record_id'])
+    save(DEST/'eligibility_requests.json',requests)
     csv_write(DEST/'level1_pairs.csv',pairs)
     save(DEST/'orphaned_decisions.json',orphaned)
     for name,rows in core.items():csv_write(DEST/'five_core_tables'/(name+'.csv'),rows)

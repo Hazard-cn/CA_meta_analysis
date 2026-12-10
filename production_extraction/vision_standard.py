@@ -48,7 +48,7 @@ def request(client,job,phase,items=None,index=0):
             validate_reads(data,items)
             if job.get('declared_error_types') and any(r['error'] is not None and r['error_type']=='unknown' for r in data['items']):raise ValueError('declared_uncertainty_not_inherited')
         result.update(status='complete',data=data)
-    except Exception as exc:
+    except Exception as exc:  # except-class: technical
         row=next(r for r in budget.records() if r['key']==key)
         if row['state']=='reserved':
             usage=receipt.get('usage');cost=openai_cost(usage,batch=False) if usage else None
@@ -65,11 +65,11 @@ def plan_with_fallback(client,job,receipts,persist=lambda:None,start_index=0,req
     first=send(job,'plan',start_index)
     if first['status']=='complete':
         try:freeze_slots(job,first['data']);return first
-        except ValueError as exc:
+        except ValueError as exc:  # except-class: technical
             corrected=send({**job,'planning_validation_error':str(exc)},'plan',1000+start_index)
             if corrected['status']=='complete':
                 try:freeze_slots(job,corrected['data'])
-                except ValueError as again:return {**corrected,'status':'error','error':'planning_identity_invalid_after_one_retry: '+str(again)}
+                except ValueError as again:return {**corrected,'status':'error','error':'planning_identity_invalid_after_one_retry: '+str(again)}  # except-class: technical
             return corrected
     if (first.get('incomplete_details') or {}).get('reason')!='max_output_tokens':return first
     mapping=send(job,'plan_map',100+start_index)
@@ -127,8 +127,8 @@ def one(client,paper):
                         result=request(client,job,'read',items[offset:offset+chunk],10000+offset//chunk);results.append(result);persist()
                     if result['status']!='complete':errors.append(dict(job_id=job['job_id'],stage='reading',error=result.get('error','incomplete')))
                     elif result['data']['unresolved']:errors.append(dict(job_id=job['job_id'],stage='reading_coverage',error=result['data']['unresolved']))
-            except Exception as exc:
+            except Exception as exc:  # except-class: technical
                 errors.append(dict(job_id=job['job_id'],stage='dispatch',error=type(exc).__name__+': '+str(exc)[:250]));persist()
                 if isinstance(exc,BudgetStop):break
-    except Exception as exc:errors.append(dict(stage='preparation',error=type(exc).__name__+': '+str(exc)[:300]))
+    except Exception as exc:errors.append(dict(stage='preparation',error=type(exc).__name__+': '+str(exc)[:300]))  # except-class: technical
     persist();done=dict(paper_id=pid,status='partial' if errors else 'complete',figures=len(jobs),slots=sum(len(x['items']) for x in frozen),read_points=sum(x['status']=='read' for r in results if r['status']=='complete' for x in r['data']['items']),errors=errors,seconds=time.monotonic()-start,utc=utc());save(dest,done);return done

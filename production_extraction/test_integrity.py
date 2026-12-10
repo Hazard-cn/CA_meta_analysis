@@ -103,7 +103,9 @@ class Integrity(unittest.TestCase):
             return r
         with tempfile.TemporaryDirectory() as tmp,patch('text_pipeline.OUT',Path(tmp)),patch('text_pipeline.prepare_table',table),patch('text_pipeline.render_packet',packet),patch('text_pipeline.call',call),patch('text_pipeline.hydrate',hydrate):
             rows,errors,splits=values(None,'synthetic',inv,b)
-            self.assertEqual(len(rows),1);self.assertIn('values_bad_validation_retry',calls);self.assertIn('values_good',calls);self.assertTrue(errors)
+            self.assertEqual(len(rows),2);self.assertIn('values_bad_validation_retry',calls);self.assertIn('values_good',calls);self.assertTrue(errors)
+            self.assertEqual([r['mean_value'] for r in rows],[2,2])
+            self.assertEqual(sum('H12' in r.get('flag_codes',[]) for r in rows),1)
 
     def test_aggregate_metric_uses_normalized_exponent_unit(self):
         from semantics import metric_key

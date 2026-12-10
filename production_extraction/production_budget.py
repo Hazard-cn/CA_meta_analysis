@@ -24,7 +24,7 @@ class Budget:
     def connect(self):
         db=sqlite3.connect(self.folder/'combined_budget.sqlite',timeout=60);db.row_factory=sqlite3.Row
         try:yield db;db.commit()
-        except Exception:db.rollback();raise
+        except Exception:db.rollback();raise  # except-class: reraise
         finally:db.close()
     def records(self,all_waves=False):
         with self.connect() as db:return [dict(r) for r in db.execute('SELECT * FROM calls ORDER BY started')]
