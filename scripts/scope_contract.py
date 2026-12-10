@@ -44,6 +44,8 @@ _OPAQUE_FAMILY = re.compile(r"^(?:other|others|unknown|unclear|unspecified|non[ 
 _DISTINCT_LABELS = {"cost components", "cost component", "yield components", "yield component",
                     "yield stability", "stover yield", "straw yield", "residue yield",
                     "aboveground biomass", "crop establishment"}
+_COST_COMPONENT_LABELS = {"cost components", "cost component", "input cost", "input costs",
+                          "labor cost", "labour cost", "machinery cost", "fertilizer cost", "seed cost"}
 # Only explicit measurement labels may use family-based exclusion without a
 # source decision. Unknown spellings are not evidence that an outcome differs
 # from the selected endpoints. This list is deliberately exact, not a broad
@@ -93,7 +95,7 @@ def canonicalize_families(families):
     return result
 
 
-def inventory_families(label):
+def inventory_families(label, *, include_cost_components=False):
     """Recognize target tokens inside source labels; never use notes as labels.
 
     E.g. historical_secondary_yield and SOC baseline still contain a target,
@@ -103,6 +105,8 @@ def inventory_families(label):
     if text.casefold() in _ALIASES:
         return set(canonicalize_families(text))
     normalized = re.sub(r"[_-]+", " ", text).strip().casefold()
+    if include_cost_components and normalized in _COST_COMPONENT_LABELS:
+        return {"Cost"}
     if normalized in _DISTINCT_LABELS:
         return set()
     detected = {_ALIASES[m.group().casefold()] for m in _TARGET_TOKEN.finditer(text)}
@@ -255,6 +259,23 @@ def validate_scope_contract(paper_dir):
     else:
         decisions = decisions_file["decisions"]
     inventory = _read_inventory(folder, errors)
+    # A frozen abstract explicitly mentioning input costs activates collection
+    # of their reported components. Merely naming Cost in a legacy scope does
+    # not silently widen that historical contract, and a changed abstract
+    # decision cannot authorize an exclusion or a scope change.
+    include_cost_components = False
+    if (folder / "abstract_scope_decision.json").is_file():
+        from abstract_scope import validate_abstract_output
+        abstract = validate_abstract_output(folder)
+        if abstract.get("active") and not abstract.get("errors"):
+            decision = _read_json(folder / "abstract_scope_decision.json", errors)
+            include_cost_components = any(
+                target.get("family") == "Cost"
+                and re.search(r"\b(?:input\s+costs?|cost\s+components?)\b", str(target.get("source_term", "")), re.I)
+                for target in (decision or {}).get("targets", []) if isinstance(target, dict))
+
+    def detect(label):
+        return inventory_families(label, include_cost_components=include_cost_components)
     by_id = {}
     for row in inventory:
         sid = row.get("source_id", "")
@@ -285,7 +306,7 @@ def validate_scope_contract(paper_dir):
             if not isinstance(declared, list):
                 raise ValueError("decision outcome_families must be an array")
             decision_families = set(canonicalize_families(declared))
-            detected = inventory_families(row.get("outcome_family"))
+            detected = detect(row.get("outcome_family"))
             if decision_families != detected:
                 errors.append(f"{label}: decision outcome_families must match the target tokens in the inventory label")
         except ValueError as exc:
@@ -305,7 +326,7 @@ def validate_scope_contract(paper_dir):
         elif basis == "non_target_outcome":
             if mode != "listed":
                 blockers.append(f"{label}: full scope cannot exclude by target family; use a substantive source-context basis")
-            if inventory_families(row.get("outcome_family")):
+            if detect(row.get("outcome_family")):
                 errors.append(f"{label}: recognized target families cannot be relabelled non_target_outcome")
             measurement = decision.get("source_measurement")
             if (not isinstance(measurement, str) or len(measurement.strip()) < 2
@@ -329,7 +350,7 @@ def validate_scope_contract(paper_dir):
     selected = set(families)
     for row in inventory:
         sid, label = row.get("source_id", ""), row.get("outcome_family", "")
-        detected = inventory_families(label)
+        detected = detect(label)
         if not label.strip() or _OPAQUE_FAMILY.fullmatch(label.strip()):
             blockers.append(f"source scope {sid}: outcome_family must identify an actual measurement, not an opaque exclusion label")
         if row.get("in_scope") == "yes":

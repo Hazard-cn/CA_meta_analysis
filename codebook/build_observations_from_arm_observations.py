@@ -329,8 +329,11 @@ def prepare(row, ev, meta, indexes):
     figure_proof = indexes.get("figure_pairing_provenance", {}).get(row["arm_observation_id"])
     pid, eid, aid = row.get("paper_id"), row.get("experiment_id"), row.get("arm_id")
     source_pending = indexes.get("source_pending", {}).get(pid)
+    analysis_pending = indexes.get("analysis_pending", {}).get(pid)
     if source_pending:
         reasons.append("source_pending: entire paper withheld from numeric pairing; see source_validation.json and pending_review.json")
+    if analysis_pending:
+        reasons.append("analysis_pending: source evidence retained; numeric pairing awaits separate analysis decisions; see analysis_pending.json")
     experiment, arm = indexes["experiments"].get(eid), indexes["treatment_arms"].get(aid)
     scope = indexes.get("arm_scopes", {}).get(aid)
     result_record = indexes["observation_result_types"][row["arm_observation_id"]]
@@ -401,6 +404,8 @@ def prepare(row, ev, meta, indexes):
     values, notes = {}, []
     if source_pending:
         notes.append("source_pending: original values and candidates retained; no standardization, n reconstruction or SD derivation")
+    elif analysis_pending:
+        notes.append("analysis_pending: reported values retained without automatic standardization, n reconstruction or SD derivation")
     elif result_type != "mean" or scope or ev.get("statistic_level") in SCOPE_STATISTIC_LEVELS:
         notes.append("excluded scope/non-mean values remain in core source records; no standardization, n reconstruction or SD derivation")
     else:
@@ -517,6 +522,7 @@ def prepare_inputs(tables, evidence_rows, metadata_rows=(), scope_rows=(), resul
         indexes["review_delivery"] = delivery
         indexes["figure_pairing_provenance"] = delivery["figure_provenance"]
         indexes["source_pending"] = delivery["source_pending"]
+        indexes["analysis_pending"] = delivery["analysis_pending"]
     else:
         indexes["figure_pairing_provenance"] = validate_figure_pairing(source_dir, tables, evidence_rows,
             metadata_rows, scope_rows, result_type_rows) if source_dir is not None and has_figure else {}
@@ -670,8 +676,9 @@ def run(input_dir, output_dir, *, review_delivery=False):
         summary.update(review_delivery_complete=delivery["review_delivery_complete"],
                        extraction_complete=all(r["extraction_complete"] for r in delivery["source_validation"]),
                        pending_paper_ids=sorted(delivery["source_pending"]),
+                       analysis_pending_paper_ids=sorted(delivery["analysis_pending"]),
                        review_delivery_boundary="Delivery completeness preserves pending source evidence; it does not certify extraction completeness, scientific accuracy or analysis readiness.")
-        for name, key in (("source_validation", "source_validation"), ("pending_review", "pending_review")):
+        for name, key in (("source_validation", "source_validation"), ("pending_review", "pending_review"), ("analysis_pending", "analysis_pending")):
             with (output / (name + ".json")).open("x", encoding="utf-8") as handle:
                 json.dump({"format": "ca_review_delivery_1", "review_delivery_complete": True,
                            "extraction_complete": summary["extraction_complete"],

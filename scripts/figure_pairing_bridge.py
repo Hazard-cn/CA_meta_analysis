@@ -200,7 +200,7 @@ def validate_review_delivery(source, tables, evidence, metadata, scopes, result_
     from evidence_contract import TABLES
     from validate_extraction import validate_paper
     roots, versions = current_source_snapshot(source, tables, evidence, metadata, scopes, result_types)
-    output = {"figure_provenance": {}, "source_pending": {}, "source_validation": [],
+    output = {"figure_provenance": {}, "source_pending": {}, "analysis_pending": {}, "source_validation": [],
               "pending_review": [], "review_delivery_complete": True,
               "source_accuracy_verified": False, "analysis_ready": False}
     for pid, root in roots.items():
@@ -217,7 +217,7 @@ def validate_review_delivery(source, tables, evidence, metadata, scopes, result_
         try:
             proofs = validate_figure_pairing(root, source_tables, *source_sidecars)
         except ValueError as exc:
-            if not report["blockers"]:
+            if not report["blockers"] and not report.get("analysis_holds"):
                 raise
             proofs = {}
             strict_failure = str(exc)
@@ -227,10 +227,14 @@ def validate_review_delivery(source, tables, evidence, metadata, scopes, result_
                       review_delivery_complete=True, source_accuracy_verified=False, analysis_ready=False)
         output["source_validation"].append(report)
         if held:
-            output["source_pending"][pid] = list(report["blockers"])
+            if report["blockers"]:
+                output["source_pending"][pid] = list(report["blockers"])
+            if report.get("analysis_holds"):
+                output["analysis_pending"][pid] = list(report["analysis_holds"])
             ledger_path = root / "source_result_ledger.csv"
             output["pending_review"].append({"paper_id": pid, "source_root": str(root),
                 "source_snapshot": versions[pid], "blockers": list(report["blockers"]),
+                "analysis_holds": list(report.get("analysis_holds", [])),
                 "strict_bridge_failure": strict_failure,
                 "policy": "Whole paper withheld from numeric pairing; original records and candidates retained without standardization or imputation.",
                 "arm_observations": source_tables["arm_observations"],
@@ -259,6 +263,8 @@ def validate_figure_pairing(source, tables, evidence, metadata, scopes, result_t
     for pid, root in roots.items():
         review = json.loads((root / "paper_review.json").read_text(encoding="utf-8-sig"))
         paper_report = validate_paper(root)
+        if paper_report.get("analysis_holds"):
+            raise ValueError(f"{pid}: numeric pairing held for later analysis decisions: " + "; ".join(paper_report["analysis_holds"]))
         ev_rows = _rows(root / "observation_evidence.csv")
         position_path = root / "visual_value_positions.csv"
         positions = _rows(position_path) if position_path.exists() else []

@@ -1,8 +1,8 @@
 """Load a reviewed, source-bound per-paper abstract scope without full fallback.
 
 This is an evidence contract, not an abstract recognizer or an ontology mapper.
-Definition-uncertain candidates remain pending even when their abstract wording
-has been visually checked. Existing historical observations are never deleted.
+Definition-uncertain candidates remain pending until a source-bound full-text
+review resolves their reported identity. Historical observations are retained.
 """
 from __future__ import annotations
 
@@ -202,7 +202,8 @@ def verify_prepared_abstract(record, folder):
     if task.get("outcome_scope") != scope or record.get("include_observational") is not True:
         raise AbstractScopeError("Task or preparation changed observational/abstract scope")
     return {"active": True, "paper_id": record["paper_id"], "manifest_sha256": manifest_digest,
-            "pending_families": expected["pending_families"]}
+            "pending_families": expected["pending_families"], "targets": expected["targets"],
+            "source_pdf_sha256": expected["source_pdf_sha256"], "decision_sha256": digest}
 
 
 def _capsule_members(root):
@@ -297,7 +298,9 @@ def verify_abstract_capsule(folder):
             or scope.get("include_observational") is not True or task.get("outcome_scope") != scope):
         raise AbstractScopeError("Copied extraction scope differs from original abstract scope")
     return {"active": True, "paper_id": folder.name, "manifest_sha256": original_hash,
-            "pending_families": expected["pending_families"], "authority": "portable_original_abstract_capsule"}
+            "pending_families": expected["pending_families"], "targets": expected["targets"],
+            "source_pdf_sha256": expected["source_pdf_sha256"], "decision_sha256": decision_hash,
+            "authority": "portable_original_abstract_capsule"}
 
 
 def freeze_abstract_capsule(source, target):
@@ -365,12 +368,12 @@ def freeze_abstract_capsule(source, target):
 
 
 def validate_abstract_output(folder):
-    """Fail closed on a frozen pending definition, regardless of model labels.
+    """Preserve frozen scope and resolve definitions using full-text evidence.
 
     The batch, teacher-batch, task and decision are independent activation
     signals. Removing one cannot turn this output into an ordinary legacy
-    extraction. Resolution requires a separately reviewed scope revision; an
-    output's own ontology/reviewer declarations cannot grant that approval.
+    extraction. A source-bound review may resolve an exact original target.
+    Ontology labels and teacher-approval declarations cannot waive evidence.
     """
     folder = Path(folder).resolve()
     result = {"active": False, "errors": [], "blockers": [], "pending_families": []}
@@ -402,6 +405,8 @@ def validate_abstract_output(folder):
               or any(any(key in obj for key in marker_keys) for obj in signals))
     result["active"] = active
     if not active:
+        if (folder / "source_definition_reviews.json").exists():
+            result["errors"].append("source definition review requires a frozen abstract authority")
         return result
     result["errors"].extend(malformed)
     if len(records) > 1 or ("batch" in objects and len(records) != 1):
@@ -422,11 +427,13 @@ def validate_abstract_output(folder):
             raise AbstractScopeError("exactly one frozen preparation record required")
         if verified.get("active") is not True:
             raise AbstractScopeError("Abstract contract markers removed from a teacher batch")
-        result["pending_families"] = verified["pending_families"]
-        for family in verified["pending_families"]:
-            result["blockers"].append(
-                f"abstract output contract: {family} remains pending_definition in the reviewed abstract scope; "
-                "model ontology/review declarations cannot resolve it; retain candidates and require a separately reviewed scope revision")
+        from source_definition_contract import validate_source_definition_reviews
+        reviews = validate_source_definition_reviews(folder, verified)
+        result["original_pending_families"] = verified["pending_families"]
+        result["pending_families"] = list(dict.fromkeys(t["family"] for t in reviews["pending_targets"]))
+        result["source_definition_review"] = reviews
+        result["errors"].extend(reviews["errors"])
+        result["blockers"].extend(reviews["blockers"])
     except (OSError, ValueError, KeyError, TypeError, AttributeError) as exc:
         result["errors"].append(f"abstract output contract: {exc}")
     return result

@@ -16,7 +16,7 @@ from pathlib import Path
 TABLE_KEYS = {'papers':'paper_id','experiments':'experiment_id',
               'treatment_arms':'arm_id','arm_observations':'arm_observation_id',
               'comparisons':'comparison_id'}
-VERSION = 'codex_teacher_revision_v2.7.0_2026-10-24'
+VERSION = 'codex_teacher_revision_v2.7.1_2026-10-24'
 
 
 def read_csv(path):

@@ -211,7 +211,7 @@ def validate_relations(data: dict[str, list[dict[str, str]]], scopes: list[dict[
     return errors
 
 
-def validate_values(data: dict, schema_dir: Path, errors: list[str], blockers: list[str], warnings: list[str], evidences: list[dict] | None = None) -> None:
+def validate_values(data: dict, schema_dir: Path, errors: list[str], blockers: list[str], warnings: list[str], evidences: list[dict] | None = None, retained_unmapped_ids=()) -> None:
     _, variables, schema_errors = read_csv(schema_dir / "variable_codebook.csv")
     errors.extend(schema_errors)
     specs = {(row.get("table"), row.get("variable")): row for row in variables}
@@ -219,6 +219,7 @@ def validate_values(data: dict, schema_dir: Path, errors: list[str], blockers: l
     errors.extend(ontology_errors)
     ontology = {row.get("outcome_id", ""): row for row in ontology_rows}
     evidence_map = {row.get("arm_observation_id", ""): row for row in evidences or []}
+    retained_unmapped_ids = set(retained_unmapped_ids)
     for table in TABLES:
         for row in data[table]:
             rid = row.get(PRIMARY_KEYS[table], "?")
@@ -234,6 +235,12 @@ def validate_values(data: dict, schema_dir: Path, errors: list[str], blockers: l
                     missing_with_evidence |= table == "experiments" and field == "start_year"
                     candidate = table == "arm_observations" and all(not row.get(key, "").strip() for key in ("outcome_id", "outcome_domain", "outcome_name_standard"))
                     missing_with_evidence |= candidate and field == "outcome_domain"
+                    # A source-bound review can preserve a clearly identified
+                    # reported concept without inventing an ontology mapping.
+                    # These are analysis-classification blanks, not source
+                    # numeric blanks. All other mandatory fields stay strict.
+                    missing_with_evidence |= (table == "arm_observations" and rid in retained_unmapped_ids
+                                              and field in {"outcome_id", "outcome_domain", "outcome_name_standard", "outcome_metric"})
                     pending = evidence_map.get(rid, {}).get("source_kind") == "figure_pending" and not row.get("mean_value", "").strip()
                     missing_with_evidence |= table == "arm_observations" and pending and field in {"extraction_method", "data_quality_code"}
                     if spec.get("required") == "yes" and not missing_with_evidence and not (field == "mean_value" and row.get("missing_reason", "").strip()):
@@ -322,7 +329,7 @@ def validate_values(data: dict, schema_dir: Path, errors: list[str], blockers: l
             errors.append(f"{rid}: mean and missing_reason are both blank")
         outcome_id = row.get("outcome_id", "")
         errors.extend(validate_runoff(row))
-        if not outcome_id:
+        if not outcome_id and rid not in retained_unmapped_ids:
             blockers.append(f"{rid}: outcome candidate requires ontology review; reported definition remains preserved")
         if outcome_id:
             defined_outcome = ontology.get(outcome_id)
@@ -374,6 +381,21 @@ def validate_paper(folder: Path, schema_dir: Path | None = None) -> dict:
     errors: list[str] = []
     blockers: list[str] = []
     warnings: list[str] = []
+    analysis_holds: list[str] = []
+    # Validate the independent source-definition sidecar before granting any
+    # narrow exception for an unmapped reported concept. A malformed contract
+    # cannot supply trusted observation IDs to the core validator.
+    from abstract_scope import validate_abstract_output
+    abstract_validation = validate_abstract_output(folder)
+    errors.extend(abstract_validation["errors"])
+    blockers.extend(abstract_validation["blockers"])
+    definition_review = abstract_validation.get("source_definition_review", {})
+    retained_unmapped_ids = set()
+    if not abstract_validation["errors"] and not definition_review.get("errors"):
+        retained_unmapped_ids = set(definition_review.get("retained_unmapped_observation_ids", []))
+        analysis_holds.extend(definition_review.get("analysis_holds", []))
+        analysis_holds.extend(f"{oid}: source definition retained as reported; ontology mapping pending before numeric pairing"
+                              for oid in sorted(retained_unmapped_ids))
     initial_review, _ = load_json(folder / "paper_review.json") if (folder / "paper_review.json").exists() else ({}, [])
     run_markers = []
     for marker_name in ("task_paths.json", "actual_task_paths.json"):
@@ -454,7 +476,7 @@ def validate_paper(folder: Path, schema_dir: Path | None = None) -> dict:
     generic_observations = visual["generic_observation_ids"]
     scopes = sidecars["arm_scopes"]
     errors.extend(validate_relations(data, scopes))
-    validate_values(data, schema_dir, errors, blockers, warnings, sidecars["observation_evidence"])
+    validate_values(data, schema_dir, errors, blockers, warnings, sidecars["observation_evidence"], retained_unmapped_ids)
     scope_map = {row.get("scope_id", ""): row for row in scopes}
     for scope in scopes:
         sid = scope.get("scope_id", "?")
@@ -542,7 +564,9 @@ def validate_paper(folder: Path, schema_dir: Path | None = None) -> dict:
             blockers.append(f"{oid}: n is not supported as independent experimental units")
         if ev.get("statistic_level") in SCOPE_TYPES | {"other", "unclear"}:
             warnings.append(f"{oid}: {ev.get('statistic_level')} must remain separate from arm-by-year estimates")
-        if ev.get("study_setting") in {"ex_situ_lab", "mixed", "unclear"}:
+        if ev.get("study_setting") == "ex_situ_lab":
+            analysis_holds.append(f"{oid}: documented ex_situ_lab result retained; analysis eligibility remains a separate policy decision")
+        elif ev.get("study_setting") in {"mixed", "unclear"}:
             blockers.append(f"{oid}: setting needs an explicit eligibility decision")
         if row.get("sampling_event_id") != ev.get("sampling_event_id"):
             errors.append(f"{oid}: sampling_event_id differs between core and evidence")
@@ -987,6 +1011,11 @@ def validate_paper(folder: Path, schema_dir: Path | None = None) -> dict:
             errors.append("paper_review.pending_items: must be a string array")
         elif pending:
             blockers.append("paper_review: pending items remain")
+        analysis_notes = review.get("analysis_policy_notes", [])
+        if not isinstance(analysis_notes, list) or any(not isinstance(item, str) or not item.strip() for item in analysis_notes):
+            errors.append("paper_review.analysis_policy_notes: must be a nonempty-string array")
+        else:
+            analysis_holds.extend("analysis policy: " + note for note in analysis_notes)
         families = review.get("scope_outcome_families")
         if not isinstance(families, list) or not families or any(not isinstance(value, str) or not value.strip() for value in families):
             blockers.append("paper_review: explicit outcome scope required")
@@ -1033,13 +1062,15 @@ def validate_paper(folder: Path, schema_dir: Path | None = None) -> dict:
     scope_validation = validate_scope_contract(folder)
     errors.extend(scope_validation["errors"])
     blockers.extend(scope_validation["blockers"])
-    from abstract_scope import validate_abstract_output
-    abstract_validation = validate_abstract_output(folder)
-    errors.extend(abstract_validation["errors"])
-    blockers.extend(abstract_validation["blockers"])
     errors = list(dict.fromkeys(errors))
     blockers = list(dict.fromkeys(blockers))
     warnings = list(dict.fromkeys(warnings))
+    analysis_holds = list(dict.fromkeys(analysis_holds))
+    analysis_policy_notes = review.get("analysis_policy_notes", [])
+    if not isinstance(analysis_policy_notes, list):
+        analysis_policy_notes = []
+    source_policy_notes = definition_review.get("analysis_policy_notes", []) if not definition_review.get("errors") else []
+    analysis_policy_notes = list(dict.fromkeys([item for item in analysis_policy_notes + source_policy_notes if isinstance(item, str)]))
     return {
         "schema_version": SCHEMA_VERSION, "release_version": RELEASE_VERSION, "paper_id": folder.name, "input_dir": str(folder),
         "review_contract_version": REVIEW_CONTRACT_VERSION if result_contract_applied else "legacy_not_applied",
@@ -1047,6 +1078,9 @@ def validate_paper(folder: Path, schema_dir: Path | None = None) -> dict:
         "integrity_contract_version": INTEGRITY_CONTRACT_VERSION if integrity_contract_applied else "legacy_not_applied",
         "change_log_mode": change_manifest.get("mode") if isinstance(change_manifest, dict) else "legacy_unverified",
         "abstract_scope_validation": abstract_validation,
+        "analysis_policy_notes": analysis_policy_notes,
+        "analysis_holds": analysis_holds,
+        "retained_unmapped_observation_ids": sorted(retained_unmapped_ids),
         "visual_counts": visual["counts"],
         "row_counts": {table: len(rows) for table, rows in data.items()},
         "errors": errors, "blockers": blockers, "warnings": warnings,

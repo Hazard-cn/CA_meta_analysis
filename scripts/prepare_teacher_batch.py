@@ -16,6 +16,7 @@ import shutil
 import time
 
 from abstract_scope import NoAbstractTargets, get_paper_scope, load_abstract_manifest, sha256
+from evidence_contract import RELEASE_VERSION
 
 
 def _write(path, data):
@@ -58,7 +59,7 @@ def prepare_teacher_batch(manifest_path, output_dir, *, dpi=180, expected_paper_
     if prepare_fn is None:
         from run_extraction import prepare_batch
         prepare_fn = prepare_batch
-    record = {"format": "ca_teacher_abstract_batch_1", "release_version": "v2.7.0", "created_at_utc": datetime.now(timezone.utc).isoformat(), "abstract_scope_manifest": str(frozen_path), "abstract_scope_manifest_sha256": sha256(frozen_path), "include_observational": True, "runoff_testing": False, "status": "prepared_not_extracted", "papers": [], "source_accuracy_verified": False, "analysis_ready": False}
+    record = {"format": "ca_teacher_abstract_batch_1", "release_version": "v" + RELEASE_VERSION, "created_at_utc": datetime.now(timezone.utc).isoformat(), "abstract_scope_manifest": str(frozen_path), "abstract_scope_manifest_sha256": sha256(frozen_path), "include_observational": True, "runoff_testing": False, "status": "prepared_not_extracted", "papers": [], "source_accuracy_verified": False, "analysis_ready": False}
     for paper in frozen["papers"]:
         pid = paper["paper_id"]
         try:
@@ -74,7 +75,7 @@ def prepare_teacher_batch(manifest_path, output_dir, *, dpi=180, expected_paper_
         # All modifications below concern newly prepared artifacts, never the
         # package prompt or source/historical data. Refresh frozen task hashes.
         scope["frozen_abstract_manifest"] = str(frozen_path)
-        scope["instruction"] = "仅按本篇已复核摘要范围收集全文实测证据。confirmed_families只确认摘要概念存在，不确认全部数值或可合并性。pending_families保持原词、公式、分母、单位及测量对象独立，标记pending_definition，不得自动TOC=SOC、WFPS=常规SWC、input costs=总成本。背景、关键词、题名和非目标词不激活outcome。农户观察保留且研究类型分层；模拟值与实测值分开。不删除既有历史记录。"
+        scope["instruction"] = "仅按本篇已复核摘要范围收集全文实测证据。confirmed_families只确认摘要概念存在，不确认全部数值或可合并性。pending_families需回查全文：能据原文确定的按原报提取，通过source_definition_reviews.json记录目标原词、定义、页图、定位、引文与指纹，解除该目标的定义待核；不能确定的保留source_pending。不得自动TOC=SOC、WFPS=常规SWC、input costs=总成本。字典暂无适用编码时保留原报候选和原始数值，不强行标准化。后续纳入、分组和合并规则单列analysis_policy_notes，不列为当前请示或阻止原报提取的条件。背景、关键词、题名和非目标词不激活outcome。农户观察保留且研究类型分层；模拟值与实测值分开。不删除既有历史记录。"
         _write(folder / "abstract_scope_decision.json", scope)
         task_path = folder / "task_paths.json"
         task = json.loads(task_path.read_text(encoding="utf-8-sig"))

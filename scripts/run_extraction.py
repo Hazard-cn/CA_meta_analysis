@@ -279,7 +279,7 @@ def prepare_batch(pdf_dir, output_dir, selected=(), dpi=180, include_observation
             "integrity_contract_version": INTEGRITY_CONTRACT_VERSION,
             "scope_contract_version": "1", "scope_manifest_read_only": str(folder / "scope_manifest.json"),
             "outcome_scope": scope_manifest,
-            "source_scope_decisions_instruction": "属于目标结局家族但因基线、二手历史、模拟、模型参数、区域背景、观察性研究排除、环境背景、支持性投入或比较统计量而排除的来源，必须填写source_scope_decisions.json。每项包含source_id、outcome_families（canonical家族数组）、exclusion_basis（baseline/historical_secondary/simulated/model_parameter/regional_background/observational_excluded/environmental_context/supporting_input/comparison_statistic）、source_pdf_page（与inventory一致）、source_locator（精确位置）、source_quote（原文判断依据）、evidence_image（与inventory一致）、review_status=reviewed、实际reviewer与notes。不要为了消除阻断添加没有原文依据的排除。明确非目标家族如Cost_components只登记inventory排除即可。",
+            "source_scope_decisions_instruction": "属于目标结局家族但因基线、二手历史、模拟、模型参数、区域背景、观察性研究排除、环境背景、支持性投入或比较统计量而排除的来源，必须填写source_scope_decisions.json。每项包含source_id、outcome_families（canonical家族数组）、exclusion_basis（baseline/historical_secondary/simulated/model_parameter/regional_background/observational_excluded/environmental_context/supporting_input/comparison_statistic）、source_pdf_page（与inventory一致）、source_locator（精确位置）、source_quote（原文判断依据）、evidence_image（与inventory一致）、review_status=reviewed、实际reviewer与notes。不要为了消除阻断添加没有原文依据的排除。是否非目标以冻结摘要和原文定义为准；摘要目标含input costs或cost components时，应保留相应分项成本，不以Cost_components名称自动排除。确属范围外的独立结局才在inventory中注明依据。",
             "pdf_read_only": str(pdf), "output_dir": str(folder),
             "schema_dir_read_only": str(PACKAGE / "codebook"),
             "render_manifest": str(folder / "source" / "render_manifest.json"),

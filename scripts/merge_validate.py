@@ -102,6 +102,8 @@ def merge(input_dir: Path, output_dir: Path, schema_dir: Path, allow_incomplete:
         "row_counts": {table: len(rows) for table, rows in merged.items()},
         "errors": list(dict.fromkeys(errors)), "blockers": list(dict.fromkeys(blockers)),
         "warnings": list(dict.fromkeys(warnings)), "structure_valid": not errors,
+        "analysis_holds": {item["paper_id"]: item["analysis_holds"] for item in reports if item.get("analysis_holds")},
+        "analysis_policy_notes": {item["paper_id"]: item["analysis_policy_notes"] for item in reports if item.get("analysis_policy_notes")},
         "extraction_complete": bool(folders) and not errors and not blockers,
         "source_accuracy_verified": False, "analysis_ready": False,
         "allow_incomplete": allow_incomplete, "exported": False, "draft": False,
