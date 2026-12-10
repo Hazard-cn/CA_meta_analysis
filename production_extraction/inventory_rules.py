@@ -99,11 +99,38 @@ def descriptive_strata(inv):
             record.update(stratum_label=label,model_stratum_label=original,stratum_label_rule='remove_redundant_registered_arm_code_keep_reported_factor_description')
 
 
-def repair_figure_routes(inv):
+def repair_figure_routes(inv,bundle=None):
     """Only explicit target-mean evidence can override an error/citation skip."""
     for asset in inv.get('assets', []):
         if asset.get('kind') != 'figure':
             continue
+        if bundle and asset.get('target_outcomes') and asset.get('experiment_ids'):
+            from figure_binding import figure_number
+            from provenance import canonical
+            number=figure_number(asset.get('table_figure_id'))
+            companion=bool(re.search(r'companion|modif|adapted|redrawn|\bafter\b',asset.get('caption','')+' '+asset.get('reason',''),re.I))
+            evidence_hits=[]
+            if number is not None and companion:
+                pattern=r'\bFig(?:ure)?\.?\s*'+str(number)+r'\b'
+                for source in bundle.get('sources',[]):
+                    if source.get('kind') not in ('native_pdf_text','archived_body_ocr') or abs(source['physical_page']-asset['physical_page'])>1:continue
+                    for m in re.finditer(pattern,source['text'],re.I):
+                        quote=source['text'][max(0,m.start()-1000):min(len(source['text']),m.end()+160)]
+                        context=' '.join(quote.split())
+                        same=re.search(r'studied systems|systems studied|same experiment|same study|present experiment|this experiment|our treatments|our study|studied treatments',context,re.I)
+                        foreign=re.search(r'different experiment|unrelated study|not (?:from|part of) (?:the|this) experiment|model.only|simulated (?:means|treatments)',context,re.I)
+                        matched=[a for a in inv.get('treatment_arms',[]) if a['experiment_id'] in asset['experiment_ids'] and len(a.get('arm_label_reported',''))>=2 and re.search(r'(?<!\w)'+re.escape(a['arm_label_reported'])+r'(?!\w)',context,re.I)]
+                        if same and not foreign and len(matched)>=2:evidence_hits.append((source,quote,matched))
+            if evidence_hits and not (asset.get('action')=='duplicate_in_text_or_table' and asset.get('duplicate_source_id')):
+                source,quote,matched=evidence_hits[0]
+                anchor=dict(source_id=source['source_id'],quote=quote,location='Results sentence linking printed figure to same study systems')
+                asset['route_before_validation']=asset['action'];asset['action']='read_figure';asset['companion_source_modified']=True
+                asset['companion_identity_evidence']=[anchor]
+                asset['figure_mean_evidence_model_reported']=copy.deepcopy(asset.get('figure_mean_evidence',{}))
+                asset['figure_mean_evidence']=dict(own_experiment_treatment_means=True,blocking_identity_or_scope_reasons=[],provenance=[anchor])
+                asset['route_validation_rule']='numbered_figure_same_study_results_and_registered_treatment_labels'
+                if not asset.get('reported_arm_groups'):
+                    asset['reported_arm_groups']=[dict(reported_label=a['arm_label_reported'],arm_id=a['arm_id'],arm_estimand_type=a['arm_estimand_type'],marginal_over_factors=a['marginal_over_factors'],provenance=[anchor]) for a in matched]
         evidence = asset.get('figure_mean_evidence', {})
         eligible = (evidence.get('own_experiment_treatment_means') is True
                     and asset.get('target_outcomes') and asset.get('experiment_ids'))

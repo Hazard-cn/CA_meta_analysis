@@ -140,8 +140,18 @@ def cross_source_context(text,table):
     def subgroup(r):
         dims={k:norm(v) for k,v in r.get('stratum_dimensions',{}).items() if k!='depth_cm'}
         label=norm(r.get('source_stratum_label_reported',r.get('stratum_label_reported','')))
-        label=re.sub(r'depth_cm\s*=\s*\d+(?:\.\d+)?\s*-\s*\d+(?:\.\d+)?|(?:depth\s*[=:]?\s*)?\d+(?:\.\d+)?\s*[-–]\s*\d+(?:\.\d+)?\s*cm\b','',label).strip(' ;,')
-        return dims,label
+        def free_context(value):
+            value=re.sub(r'depth_cm\s*=\s*\d+(?:\.\d+)?\s*-\s*\d+(?:\.\d+)?|(?:depth\s*[=:]?\s*)?\d+(?:\.\d+)?\s*-\s*\d+(?:\.\d+)?\s*cm\b','',value)
+            parts=set()
+            for part in re.split(r';|\|',value):
+                part=part.strip(' ;,');part=re.sub(r'\s+',' ',part)
+                if part in ('','soil layer','soil depth','layer'):continue
+                if re.fullmatch(r'(?:aggregate class\s+)?whole soil(?:\s+layer)?',part):part='whole_soil'
+                parts.add(part)
+            return parts
+        words=free_context(label)
+        for key in ('reported_stratum','reported_subgroup'):words|=free_context(dims.pop(key,''))
+        return dims,words
     aa,al=subgroup(text);bb,bl=subgroup(table)
     # Body may omit an unambiguous depth, never an independent fraction/level.
     if al!=bl:return False

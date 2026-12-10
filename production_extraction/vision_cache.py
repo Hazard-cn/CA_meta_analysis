@@ -24,7 +24,7 @@ def map_arms(old,new):
     return result
 
 def reuse(job,inv):
-    source=read(OUT/'run_policy.json').get('cache_source_run')
+    policy=read(OUT/'run_policy.json');source=policy.get('vision_cache_source_run',policy.get('cache_source_run'))
     if not source:return None
     root=Path(source)/'papers'/job['paper_id']
     if not (root/'frozen_figure_slots.json').exists():return None

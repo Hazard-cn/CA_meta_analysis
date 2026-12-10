@@ -20,6 +20,8 @@ def validate_locations(rows,inv):
             if location_has_armcode(r.get(k),inv):raise ValueError('Treatment code is forbidden in '+k+'; use geographic/site or real stratum registry')
 def normalize_unit(value):
     s=unicodedata.normalize('NFKC',str(value or '')).replace('−','-').replace('–','-').replace('⁻','-').replace('μ','u').replace('µ','u')
+    s=re.sub(r'\b(?:SOC|organic\s+carbon|carbon)\b','',s,flags=re.I)
+    s=re.sub(r'((?:Mg|mg|kg|t|g))\s*(?:SOC|organic\s+carbon|C)\s*(?=(?:ha|kg|g)(?:\b|\s*[-^])|/)',r'\1 ',s,flags=re.I)
     clean=re.sub(r'[\s^{}$·\\]','',s)
     if clean in ('Mg/ha','Mgha-1','MgCha-1','MgC/ha'):return 'Mg/ha'
     if clean in ('mg/ha','mgha-1','mgCha-1','mgC/ha'):return 'mg/ha'
@@ -27,7 +29,77 @@ def normalize_unit(value):
     z=z.replace('carbon','c')
     mapping={'gkg-1':'g/kg','gckg-1':'g/kg','g/kg':'g/kg','mgkg-1':'mg/kg','mgckg-1':'mg/kg','mg/kg':'mg/kg','ugg-1':'mg/kg','ugcg-1':'mg/kg','kgha-1':'kg/ha','kg/ha':'kg/ha','tha-1':'Mg/ha','t/ha':'Mg/ha','mgcha-1':'Mg/ha','mgha-1':'Mg/ha','mg/ha':'Mg/ha','%':'%','dwt%':'%','%dwt':'%','gg-1':'g/g','m3m-3':'m3/m3','cm3cm-3':'m3/m3','mm':'mm','cm':'cm'}
     mapping.update({'mgcg-1':'g/kg','mgc/g':'g/kg','mgg-1':'g/kg','mg/g':'g/kg'})
+    if 'aggregate' in z:
+        denominator=z.replace('aggregate','')
+        if denominator in mapping:return mapping[denominator]+' aggregate'
     return mapping.get(z,value or '')
+
+def arm_encoded_factor(arm,factor):
+    """Compare parameter meanings and exact values, never treatment abbreviations."""
+    name=compact(factor.get('factor',''));level=factor.get('level','')
+    keys={'residuemanagement':'residue_action','residueaction':'residue_action','residueplacement':'residue_action','strawmanagement':'residue_action','nfertilizer':'n_fertilizer_kg_ha','nfertilizerrate':'n_fertilizer_kg_ha','nrate':'n_fertilizer_kg_ha','nitrogenrate':'n_fertilizer_kg_ha','nitrogenfertilizerrate':'n_fertilizer_kg_ha','irrigationregime':'irrigation_regime','irrigation':'irrigation_regime','warming':'warming_delta_c'}
+    key=next((k for k in arm.get('management',{}) if compact(k)==name),keys.get(name))
+    actual=arm.get('management',{}).get(key)
+    if actual is None or actual in ('','unknown','unclear','not_reported'):return False
+    if isinstance(actual,(int,float)) and not isinstance(actual,bool):
+        # Only an explicitly same-unit numeric level is redundant. Do not strip
+        # an independently varied rate named by a code or an incompatible unit.
+        m=re.fullmatch(r'\s*([-+]?\d+(?:\.\d+)?)\s*(?:kg\s*(?:/ha|ha\s*[-−]?1))?\s*',str(level),re.I)
+        return bool(m and float(m[1])==actual)
+    return isinstance(actual,str) and compact(actual)==compact(level)
+
+def strip_arm_background(row,inv):
+    """Move own-arm descriptions to audit fields; keep real extra strata intact."""
+    arm=next((a for a in inv.get('treatment_arms',[]) if a['arm_id']==row.get('arm_id')),None)
+    if not arm:return row
+    factors=row.get('interaction_factors',[])
+    redundant=[f for f in factors if arm_encoded_factor(arm,f)]
+    if redundant:
+        row.setdefault('interaction_factors_reported',copy.deepcopy(factors))
+        row['arm_encoded_interaction_factors']=copy.deepcopy(redundant)
+        row['interaction_factors']=[f for f in factors if f not in redundant]
+    raw=row.get('subgroup_context','');own=arm.get('arm_label_reported','').strip()
+    parts=re.split(r';|\|',normalize_text(raw));kept=[];aux=[]
+    exp=next((e for e in inv.get('experiments',[]) if e['experiment_id']==row.get('experiment_id')),{})
+    year=re.fullmatch(r'(?:19|20)\d{2}',str(row.get('measurement_year','')))
+    start=exp.get('start_year');duration=int(year[0])-start if year and isinstance(start,int) else None
+    def duration_only(part):
+        m=re.fullmatch(r'\s*(?:after\s+)?(\d+)\s*[- ]?(?:years?|yrs?)(?:\s+(?:treatment|trial|experiment|cultivation))?\s*',part,re.I)
+        return bool(m and duration is not None and int(m[1]) in (duration,duration+1))
+    for part in parts:
+        if not part.strip():continue
+        if duration_only(part):aux.append(part);continue
+        # A complete own label may be explanatory. Other arm labels and actual
+        # soil/site/particle/time dimensions are not discarded.
+        token=r'(?<!\w)'+re.escape(own)+r'(?!\w)' if own else r'(?!)'
+        if own and re.search(token,part,re.I):
+            physical=bool(re.search(r'\bsite\b|\bstation\b|\bfield\s+(?:name|location)\b|\b(?:cm|mm|[µμu]m)\b|fraction|aggregate|rhizosphere|bulk soil|siev|slope|\b(?:19|20)\d{2}\b',part,re.I))
+            other=any(a['arm_id']!=arm['arm_id'] and a.get('arm_label_reported') and re.search(r'(?<!\w)'+re.escape(a['arm_label_reported'])+r'(?!\w)',part,re.I) for a in inv['treatment_arms'])
+            if not other and not physical:
+                aux.append(part);continue
+        kept.append(part.strip())
+    if aux:
+        row.setdefault('subgroup_context_reported_before_arm_cleanup',raw)
+        row['arm_description_auxiliary']=list(dict.fromkeys(row.get('arm_description_auxiliary',[])+aux))
+        row['subgroup_context']='; '.join(kept)
+    if duration_only(str(row.get('timepoint_within_year',''))):
+        row.setdefault('timepoint_background_reported',row['timepoint_within_year']);row['timepoint_within_year']='average'
+    season=str(row.get('season_label','')).strip()
+    months='january february march april may june july august september october november december'.split()
+    season_words={'spring','summer','autumn','fall','winter'}
+    quotes=' '.join(p.get('quote','') for record in [row,exp]+exp.get('sampling_events',[]) for p in record.get('provenance',[]))
+    calendar_month=season.casefold() in months and re.search(r'\b'+re.escape(season)+r'\b',str(row.get('timepoint_within_year','')),re.I)
+    unsupported_season=season.casefold() in season_words and not re.search(r'\b'+re.escape(season)+r'\b',quotes,re.I)
+    if calendar_month or unsupported_season:
+        row.setdefault('season_label_model_reported',season);row['season_label']=''
+        row['season_label_rule']='calendar_month_already_in_timepoint' if calendar_month else 'calendar_season_not_supported_by_sampling_or_observation_evidence'
+    # Same complete crop sequence in a soil observation is common context. A
+    # single harvested crop or a different sequence must remain distinguishable.
+    sequence=arm.get('management',{}).get('crop_sequence',[])
+    crop=str(row.get('crop_name',''));tokens={compact(t) for t in re.split(r'[/,;|–—-]|\band\b',re.sub(r'\brotation\b','',crop,flags=re.I)) if compact(t)}
+    if row.get('outcome_domain') in ('SOC','SWC','MBC') and len(sequence)>1 and tokens=={compact(t) for t in sequence}:
+        row.setdefault('crop_name_reported',crop);row['crop_name']='/'.join(str(t).casefold() for t in sequence)
+    return row
 
 def normalize_local_background(row,inv):
     if len(inv.get('experiments',[]))!=1 or len(inv.get('site_registry',[]))!=1:return row
@@ -114,6 +186,7 @@ def normalize_row(row,inv,legacy=False):
     if metric_key(row)[1]=='aggregate_mass':row['measurement_basis']='aggregate_mass'
     row=normalize_background_stratum(row,inv)
     row=normalize_local_background(row,inv)
+    row=strip_arm_background(row,inv)
     if str(row.get('crop_name','')).lower() in ('not_reported','unknown','not reported'):row['crop_name']=''
     if row.get('outcome_domain')=='CE/SCE/CO2' and re.search(r'flux',str(row.get('outcome_metric','')),re.I) and re.search(r'(?:h|d|day)\s*[-−]\s*1|/(?:h|d|day)\b',str(row.get('unit_reported','')),re.I):
         row['measurement_basis_reported']=row.get('measurement_basis','')

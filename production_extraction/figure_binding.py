@@ -3,7 +3,7 @@ import re,copy,math
 import fitz
 
 def figure_number(text):
-    m=re.search(r'\bFig(?:ure)?\.?\s*(\d+)\b',str(text),re.I)
+    m=re.search(r'\bFig(?:ure)?\.?\s*(\d+)\b',str(text).replace('_',' '),re.I)
     return int(m.group(1)) if m else None
 
 def nearby_bindings(bundle,page):

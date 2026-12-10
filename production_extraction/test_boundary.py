@@ -62,9 +62,9 @@ class Boundary(unittest.TestCase):
     def test_TN_only_asset_excluded_mixed_asset_retained(self):
         inv=dict(metric_registry=[],assets=[dict(caption='Total nitrogen stock by depth',action='read_figure',target_outcomes=['SOC']),dict(caption='SOC and TN stocks',action='extract_table',target_outcomes=['SOC'])])
         enforce_target_registry(inv);self.assertEqual(inv['assets'][0]['action'],'exclude_non_target');self.assertEqual(inv['assets'][1]['action'],'extract_table')
-    def test_inventory_first_call_non_thinking(self):
+    def test_inventory_first_call_low_thinking_enabled(self):
         with patch('text_pipeline.call',return_value={}) as c:inventory_with_recovery(None,'synthetic',{},'prompt',{})
-        self.assertEqual(c.call_args.args[-1]['thinking'],{'type':'disabled'})
+        self.assertEqual(c.call_args.args[-1]['thinking'],{'type':'enabled'})
     def test_tariff_caps_and_combined_cap(self):
         p=dict(wave_id='test',allowed_paper_ids=['paper'],wave_openai_cap_usd=.35,combined_cap_cny=3.5,usd_cny_budget_rate=8,deepseek_per_paper_max_calls=20,deepseek_per_paper_cap_cny=1.2,deepseek_per_paper_offpeak_cap_cny=1.2,deepseek_per_paper_peak_cap_cny=2.4)
         self.assertEqual(deepseek_paper_cap(p,datetime(2026,11,26,2,tzinfo=timezone.utc)),2.4)

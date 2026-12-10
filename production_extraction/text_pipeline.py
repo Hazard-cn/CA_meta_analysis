@@ -14,10 +14,11 @@ from evidence_rules import error_definitions,sampling_year_candidates,completene
 from inventory_rules import repair_figure_routes,validate_result_groups,ensure_marginal_comparisons,bind_figure_region_coverage,descriptive_strata,preserve_current_study_table_rows
 from json_instance import decode_instance
 from inventory_rules import enforce_target_registry,enforce_independent_replication,outside_target_reason
+from inventory_integrity import metric_coverage,management_table_join
 
 SITE=obj({'site_id':S,'site_name':S,'arm_ids':SS,'provenance':PROV})
 STRATUM=obj({'stratum_id':S,'stratum_label':S,'provenance':PROV})
-METRIC=obj({'metric_id':S,'outcome_domain':OUTCOMES,'outcome_metric':S,'measurement_basis':S,'unit_reported':S,'provenance':PROV})
+METRIC=obj({'metric_id':S,'outcome_domain':OUTCOMES,'outcome_metric':S,'measurement_basis':S,'unit_reported':S,'material_scope':enum('whole_soil','aggregate_or_fraction','both_whole_and_fractions','other'),'component_labels_reported':SS,'provenance':PROV})
 INV=copy.deepcopy(INVENTORY);INV['properties'].update(site_registry=arr(SITE),stratum_registry=arr(STRATUM),metric_registry=arr(METRIC));INV['required']=list(INV['properties'])
 BASIS=obj({'basis_rule_id':S,'experiment_id':S,'site_id':S,'metric_ids':SS,'outcome_domain':OUTCOMES,'basis_type':enum('equivalent_soil_mass','fixed_depth','grain_moisture_adjusted','economic_price_equivalent','relative_change_percent','other'),'description':S,'moisture_percent_reported':N,'reference_soil_mass_Mg_ha':N,'reference_depth_top_cm':N,'reference_depth_bottom_cm':N,'provenance':PROV})
 INV['properties']['measurement_basis_rules']=arr(BASIS);INV['required']=list(INV['properties'])
@@ -49,12 +50,14 @@ def inv_check(d,b):
     enforce_independent_replication(d)
     validate_management_periods(d)
     bind_figure_region_coverage(d,b)
-    repair_figure_routes(d)
+    repair_figure_routes(d,b)
     preserve_current_study_table_rows(d,b)
     validate_result_groups(d,b)
     ensure_marginal_comparisons(d)
     descriptive_strata(d)
     normalize_independent_design(d)
+    metric_coverage(d,b)
+    management_table_join(d,b)
     arms={a['arm_id']:a for a in d['treatment_arms']};exps={e['experiment_id'] for e in d['experiments']};regions=[a['region_id'] for a in d['assets']]
     if len(arms)!=len(d['treatment_arms']) or any(a['experiment_id'] not in exps for a in arms.values()):raise ValueError('Arm/experiment registry mismatch')
     if set(regions)!={a['region_id'] for a in b['assets']} or len(regions)!=len(set(regions)):raise ValueError('Every input region needs one classification')
@@ -112,9 +115,10 @@ def inventory(client,pid,b):
     return inventory_with_recovery(client,pid,b,prompt,payload)
 
 def inventory_with_recovery(client,pid,b,prompt,payload):
-    try:return call(client,pid,'inventory',prompt,payload,INV,lambda d:inv_check(d,b),{'reasoning_effort':'low','thinking':{'type':'disabled'}})
+    try:return call(client,pid,'inventory',prompt,payload,INV,lambda d:inv_check(d,b),{'reasoning_effort':'low','thinking':{'type':'enabled'}})
     except InvalidOutput as e:
-        save(OUT/'papers'/pid/'inventory_first_failure.json',{'error':str(e),'recovery':'two_disjoint_schema_stages_thinking_disabled','same_configuration_resent':False})
+        truncated=isinstance(e,OutputTruncated)
+        save(OUT/'papers'/pid/'inventory_first_failure.json',{'error':str(e),'recovery':'two_disjoint_schema_stages','thinking_disabled_only_after_length':truncated,'same_configuration_resent':False})
         # Always reduce output scope after failure. The original full inventory
         # configuration is never resent, including when reasoning used the cap.
         first=('paper','experiments','treatment_arms','comparisons','admission_confirmed','admission_reason','source_limitations')
@@ -122,7 +126,7 @@ def inventory_with_recovery(client,pid,b,prompt,payload):
         rest=tuple(k for k in INV['properties'] if k not in first)
         design_schema=obj({k:INV['properties'][k] for k in first})
         registry_schema=obj({**{k:INV['properties'][k] for k in rest},'additional_treatment_arms':INV['properties']['treatment_arms'],'additional_comparisons':INV['properties']['comparisons']})
-        options={'thinking':{'type':'disabled'},'reasoning_effort':'low','max_tokens':32768}
+        options={'thinking':{'type':'disabled' if truncated else 'enabled'},'reasoning_effort':'low','max_tokens':32768}
         design=call(client,pid,'inventory_design_recovery',prompt+'\nSTEP 1: return only design, arms, comparisons and admission. No asset registries.',{**payload,'prior_error':str(e)},design_schema,request_options=options)
         registries=call(client,pid,'inventory_registry_recovery',prompt+'\nSTEP 2: return assets and registries. Reuse supplied experiment/arm IDs exactly. Inspect EVERY management row/column heading in target result tables. If any reported marginal/main-effect/natural-reference group lacks an arm, append its full source-grounded record in additional_treatment_arms, then bind reported_arm_groups to that new ID. Do not mutate existing arms, do not omit a group because step 1 missed it, and never attach a marginal to a factorial cell. additional_comparisons may add corresponding tillage marginal comparisons. Do not add non-target outcomes.',{**payload,'frozen_design_and_arms':design},registry_schema,request_options={**options,'max_tokens':16384})
         added=registries.pop('additional_treatment_arms');comp=registries.pop('additional_comparisons')
@@ -256,9 +260,9 @@ Use registry IDs. measurement_basis is observation-specific; select basis_rule_i
                 if d.get('unresolved_items'):errors.append({'source':name,'priority':'high','unresolved_items':d['unresolved_items']})
                 d['observations']=[hydrate(r,inv,b,name,kind,i) for i,r in enumerate(d['observations'])];save(part,d);return d['observations']
             except BudgetStop:raise
-            except InvalidOutput as e:
+            except (InvalidOutput,ValueError) as e:
                 failure=str(e);payload['prior_validation_error']=failure
-                save(folder/'validation_failures'/(name+'_'+str(attempt)+'.json'),dict(error=failure,depth=depth))
+                save(folder/'validation_failures'/(name+'_'+str(attempt)+'.json'),dict(error=failure,depth=depth,error_type=type(e).__name__,scope='single_source_including_hydrate',continue_later_tables=True))
                 if 'truncat' in failure.lower():break
         if depth>=4:errors.append({'source':name,'error':failure,'depth':depth});return []
         if t:
@@ -277,6 +281,9 @@ Use registry IDs. measurement_basis is observation-specific; select basis_rule_i
     for name,kind,sources,t,indices in plans:
         try:extract(name,kind,sources,t,indices)
         except (BudgetStop,TransportFailure) as e:errors.append({'source':name,'error':str(e)});break
+        except (InvalidOutput,ValueError) as e:
+            failure={'source':name,'error':str(e),'error_type':type(e).__name__,'scope':'single_source','continued_later_tables':True}
+            errors.append(failure);save(folder/'validation_failures'/(name+'_terminal.json'),failure)
     rows=[r for p in sorted((folder/'text_parts').glob('*.json')) for r in read(p)['observations']]
     errors+=completeness_warnings(inv,rows,b)
     save(folder/'text_observations.json',rows);save(folder/'split_audit.json',splits);return rows,errors,splits

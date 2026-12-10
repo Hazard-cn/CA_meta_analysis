@@ -51,7 +51,8 @@ def ds_client(max_tokens=32768):
 def ds_call(client,pid,phase,system,payload,max_tokens=32768,scope='production',request_options=None):
     options={'max_tokens':max_tokens,**(request_options or {})};max_tokens=options['max_tokens']
     if phase.startswith('inventory'):
-        options.update(thinking={'type':'disabled'},reasoning_effort='low')
+        options.setdefault('thinking',{'type':'enabled'})
+        options['reasoning_effort']='low'
     policy=read(OUT/'run_policy.json')
     now=datetime.now(timezone.utc)
     while policy['prefer_offpeak'] and peak(now):
