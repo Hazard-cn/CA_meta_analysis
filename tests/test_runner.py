@@ -77,8 +77,8 @@ class PreparationTests(unittest.TestCase):
         self.assertFalse(review["inventory_complete"])
         self.assertEqual(review["pdf_page_count"], 2)
         self.assertEqual(review["reviewed_pdf_pages"], [])
-        self.assertIn("v2.2.1", (paper / "task_prompt.md").read_text(encoding="utf-8"))
-        self.assertEqual(runner.VERSION, "2.2.1")
+        self.assertIn("v2.3.0", (paper / "task_prompt.md").read_text(encoding="utf-8"))
+        self.assertEqual(runner.VERSION, "2.3.0")
         self.assertEqual(record["release_version"], RELEASE_VERSION)
         self.assertEqual(record["schema_version"], SCHEMA_VERSION)
         self.assertEqual(record["schema_version"], "2.2")
@@ -98,7 +98,7 @@ class PreparationTests(unittest.TestCase):
             runner.verify_prepared(record["papers"][0], paper)
 
     def test_changed_manifest_prompt_or_scope_is_not_trusted(self):
-        for target in ("source/render_manifest.json", "task_prompt.md", "paper_review.json"):
+        for target in ("source/render_manifest.json", "task_prompt.md", "task_paths.json", "paper_review.json"):
             with self.subTest(target=target):
                 output = self.root / ("prepared_" + target.replace("/", "_").replace(".", "_"))
                 batch, record = runner.prepare_batch(self.source, output, dpi=72)
@@ -112,6 +112,18 @@ class PreparationTests(unittest.TestCase):
                     path.write_text("changed")
                 with self.assertRaises(ValueError):
                     runner.verify_prepared(record["papers"][0], paper)
+
+    def test_review_cannot_drop_current_contract_to_bypass_new_rules(self):
+        batch, record = runner.prepare_batch(self.source, self.root / "prepared", dpi=72)
+        paper = batch / "A0011"
+        review_path = paper / "paper_review.json"
+        original = json.loads(review_path.read_text(encoding="utf-8"))
+        for field in ("release_version", "review_contract_version"):
+            review = dict(original)
+            review.pop(field)
+            review_path.write_text(json.dumps(review), encoding="utf-8")
+            with self.subTest(field=field), self.assertRaisesRegex(ValueError, "版本契约"):
+                runner.verify_prepared(record["papers"][0], paper)
 
     def test_prepared_data_cannot_be_silently_overwritten(self):
         batch, _ = runner.prepare_batch(self.source, self.root / "prepared", dpi=72)
@@ -192,6 +204,29 @@ class PreparationTests(unittest.TestCase):
         self.assertEqual((paper / "arm_observations.csv").read_text().count("\n"), 1)
         self.assertIn("figure_bundle_read_only", (paper / "task_prompt.md").read_text(encoding="utf-8"))
         runner.verify_prepared(record["papers"][0], paper)
+
+    def test_reused_readings_require_explicit_provenance_and_source_rereview(self):
+        bundle, manifest = self.make_bundle()
+        manifest.update(provenance_status="reused_verified_source_digitization",
+                        source_generation_id="earlier_source_reading",
+                        source_bundle_manifest_sha256="1" * 64,
+                        requires_source_rereview=True)
+        manifest_path = bundle / "bundle_manifest.json"
+        for field, value in (("source_generation_id", ""),
+                             ("source_bundle_manifest_sha256", "invalid"),
+                             ("requires_source_rereview", False)):
+            invalid = dict(manifest, **{field: value})
+            manifest_path.write_text(json.dumps(invalid), encoding="utf-8")
+            with self.subTest(field=field), self.assertRaisesRegex(ValueError, "复用图形读点"):
+                runner.read_figure_bundle(bundle)
+        manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
+        batch, record = runner.prepare_batch(self.source, self.root / "reused", dpi=72,
+                                             figure_bundles=[bundle])
+        frozen = json.loads((batch / "A0011/figure_bundle/freeze_manifest.json").read_text(encoding="utf-8"))
+        self.assertEqual(frozen["source_generation_id"], "earlier_source_reading")
+        self.assertEqual(record["papers"][0]["figure_bundle"]["provenance_status"],
+                         "reused_verified_source_digitization")
+        runner.verify_prepared(record["papers"][0], batch / "A0011")
 
     def test_wrong_pdf_or_paper_bundle_rejected_before_output_creation(self):
         for field, value in (("source_pdf_sha256", "0" * 64), ("paper_id", "A0025"),

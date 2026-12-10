@@ -5,6 +5,7 @@ from contextlib import contextmanager
 import csv
 import importlib.util
 import json
+import os
 from pathlib import Path
 import subprocess
 import sys
@@ -21,7 +22,7 @@ spec.loader.exec_module(builder)
 @contextmanager
 def temporary_directory():
     # Sandbox-compatible location; validate the exact recursive-cleanup target.
-    parent = (PACKAGE / 'tests').resolve()
+    parent = Path(os.environ.get('CA_META_TEST_TMP', str(PACKAGE / 'tests'))).resolve()
     temporary = tempfile.TemporaryDirectory(prefix='pairing-test-', dir=parent)
     try:
         yield temporary.name
@@ -78,6 +79,8 @@ def export_fixture(directory, data):
     scopes = data[3] if len(data) > 3 else None
     directory.mkdir()
     datasets = [*tables.items(), ('observation_evidence', evidence), ('metadata_evidence', metadata)]
+    result_types = data[4] if len(data) > 4 else mean_result_types(tables)
+    datasets.append(('observation_result_types', result_types))
     if scopes is not None:
         datasets.append(('arm_scopes', scopes))
     for name, rows in datasets:
@@ -86,6 +89,13 @@ def export_fixture(directory, data):
             writer = csv.DictWriter(handle, fieldnames=fields)
             writer.writeheader()
             writer.writerows(rows)
+
+
+def mean_result_types(tables):
+    return [dict(arm_observation_id=row['arm_observation_id'], result_type='mean', approximate='no',
+                 denominator='', definition='Source-reported individual or aggregate mean',
+                 source_locator='Table1', evidence_image='source/page_0001.png',
+                 review_status='reviewed', reviewer='test-reviewer') for row in tables['arm_observations']]
 
 
 def scope_fixture():
@@ -419,6 +429,100 @@ class PairingTests(unittest.TestCase):
         from evidence_contract import SIDECAR_HEADERS, OBS_ENUMS
         self.assertEqual(builder.SCOPE_FIELDS, SIDECAR_HEADERS['arm_scopes'])
         self.assertTrue(builder.SCOPE_STATISTIC_LEVELS <= OBS_ENUMS['statistic_level'])
+        self.assertEqual(builder.RESULT_TYPE_FIELDS, SIDECAR_HEADERS['observation_result_types'])
+
+    def test_composition_ratios_are_excluded_on_real_arms_without_deriving_SD_or_n(self):
+        tables, evidence, metadata = fixture()
+        types = mean_result_types(tables)
+        for r in types:
+            r.update(result_type='composition_ratio', denominator='Seeds sown in the same plot',
+                     definition='Established plants / seeds sown')
+        # Invalid-for-derivation fields must never get used as arm SD inputs.
+        tables['arm_observations'][0].update(n='NaN', uncertainty_value='-999')
+        data = (tables, evidence, metadata, [], types)
+        _, prepared = builder.prepare_inputs(*data)
+        self.assertTrue(all(r['values'] == {} for items in prepared.values() for r in items))
+        rows, review = builder.build_pairs(*data)
+        self.assertTrue(all(r['pairing_status'] == 'excluded_non_mean_statistic' for r in rows))
+        self.assert_unselected(rows)
+        excluded = builder.pairing_exclusions(*data)
+        self.assertEqual(len(excluded), 2)
+        self.assertTrue(all(r['result_type'] == 'composition_ratio' and not r['scope_id'] for r in excluded))
+        self.assertEqual(json.loads(excluded[0]['observation_provenance_json'])['source']['dependency_group_id'], 'DG1')
+        self.assertEqual(json.loads(excluded[0]['observation_provenance_json'])['result_type_provenance']['denominator'], 'Seeds sown in the same plot')
+
+    def test_relative_contrast_cannot_masquerade_as_real_arm_mean(self):
+        tables, evidence, metadata = fixture()
+        types = mean_result_types(tables)
+        types[0].update(result_type='relative_contrast', denominator='Control value', definition='Treatment / control')
+        with self.assertRaisesRegex(ValueError, 'reported_contrast scope'):
+            builder.build_pairs(tables, evidence, metadata, [], types)
+
+    def test_reported_contrast_scope_can_have_no_average_factor(self):
+        tables, evidence, metadata, scopes = scope_fixture()
+        scopes = scopes[:1]
+        scopes[0].update(scope_type='reported_contrast', statistic_level='reported_contrast',
+                         member_arm_ids='["T1", "C1"]', averaged_over_factors='[]',
+                         source_definition='Author-reported treatment/control ratio, not an arm mean')
+        tables['arm_observations'][1]['arm_id'] = 'C1'
+        evidence[0]['statistic_level'] = 'reported_contrast'
+        evidence[1]['statistic_level'] = 'arm_mean'
+        types = mean_result_types(tables)
+        types[0].update(result_type='relative_contrast', denominator='C1 source value', definition='T1/C1 ratio')
+        data = tables, evidence, metadata, scopes, types
+        self.assertEqual(builder.build_pairs(*data), ([], []))
+        excluded = builder.pairing_exclusions(*data)
+        self.assertEqual(len(excluded), 1)
+        self.assertEqual(excluded[0]['pairing_status'], 'excluded_non_mean_statistic')
+        scopes[0]['member_arm_ids'] = '[]'
+        with self.assertRaisesRegex(ValueError, 'member_arm_ids'):
+            builder.prepare_inputs(*data)
+
+    def test_same_arm_temporal_contrast_is_retained_without_invented_arm_or_pairing(self):
+        tables, evidence, metadata, scopes = scope_fixture()
+        scopes = scopes[:1]
+        scopes[0].update(scope_type='reported_contrast', statistic_level='reported_contrast',
+                         member_arm_ids='["T1"]', averaged_over_factors='[]',
+                         source_definition='T1 current measurement divided by its earlier-study measurement; not an arm mean')
+        tables['arm_observations'][1]['arm_id'] = 'C1'
+        evidence[0]['statistic_level'] = 'reported_contrast'
+        evidence[1]['statistic_level'] = 'arm_mean'
+        types = mean_result_types(tables)
+        types[0].update(result_type='relative_contrast', denominator='T1 earlier-study measurement from stated baseline period',
+                        definition='T1 current / T1 earlier-study measurement')
+        data = tables, evidence, metadata, scopes, types
+        indexes, prepared = builder.prepare_inputs(*data)
+        self.assertEqual(set(indexes['treatment_arms']), {'T1', 'C1'})
+        self.assertEqual(builder.build_pairs(*data), ([], []))
+        excluded = builder.pairing_exclusions(*data)
+        self.assertEqual(len(excluded), 1)
+        self.assertEqual(excluded[0]['pairing_status'], 'excluded_non_mean_statistic')
+        self.assertEqual(json.loads(excluded[0]['scope_provenance_json'])['member_arm_ids'], '["T1"]')
+
+    def test_result_type_sidecar_requires_complete_unique_classification(self):
+        tables, evidence, metadata = fixture()
+        for types in [[], mean_result_types(tables)[:1], mean_result_types(tables) * 2]:
+            with self.subTest(types=types), self.assertRaises(ValueError):
+                builder.build_pairs(tables, evidence, metadata, [], types)
+        types = mean_result_types(tables); types[0]['result_type'] = 'unknown'
+        with self.assertRaises(ValueError): builder.build_pairs(tables, evidence, metadata, [], types)
+
+    def test_classified_means_still_use_exact_reviewed_pairing(self):
+        data = fixture()
+        rows, _ = builder.build_pairs(*data, [], mean_result_types(data[0]))
+        self.assertEqual(rows[0]['pairing_status'], 'matched')
+        self.assertEqual(rows[0]['analysis_readiness'], 'not_ready')
+        types = mean_result_types(data[0]); types[0]['review_status'] = 'pending'
+        rows, _ = builder.build_pairs(*data, [], types)
+        self.assert_unselected(rows)
+
+    def test_new_cli_requires_result_type_sidecar_before_creating_output(self):
+        with temporary_directory() as tmp:
+            src, dest = Path(tmp) / 'input', Path(tmp) / 'output'
+            export_fixture(src, fixture())
+            (src / 'observation_result_types.csv').unlink()
+            with self.assertRaises(FileNotFoundError): builder.run(src, dest)
+            self.assertFalse(dest.exists())
 
     def test_scope_observations_resolve_fk_without_fabricated_treatment_arms(self):
         data = scope_fixture()

@@ -17,6 +17,7 @@ from datetime import date
 from decimal import Decimal
 from pathlib import Path
 from path_safety import check_output_location, new_file
+from source_result_contract import REVIEW_CONTRACT_VERSION, contract_required, validate_result_contract
 
 from evidence_contract import (
     COVERAGE_STATUSES, DESIGN_SETTINGS, METADATA_EXTRA_FIELDS, METADATA_FIELDS, OBS_ENUMS, SCOPE_TYPES,
@@ -165,7 +166,7 @@ def validate_relations(data: dict[str, list[dict[str, str]]], scopes: list[dict[
             errors.append(f"{sid}: invalid scope_type or statistic_level mismatch")
         members = json_string_array(scope.get("member_arm_ids", ""))
         factors = json_string_array(scope.get("averaged_over_factors", ""))
-        minimum = 1 if scope.get("scope_type") == "pooled_across_years" else 2
+        minimum = 1 if scope.get("scope_type") in {"pooled_across_years", "reported_contrast"} else 2
         if members is None or len(members) < minimum or len(members) != len(set(members)):
             errors.append(f"{sid}: member_arm_ids must be a unique JSON string array with at least {minimum} actual arms")
         else:
@@ -173,7 +174,7 @@ def validate_relations(data: dict[str, list[dict[str, str]]], scopes: list[dict[
                 arm = indexed["treatment_arms"].get(member)
                 if not arm or arm.get("paper_id") != scope.get("paper_id") or arm.get("experiment_id") != scope.get("experiment_id"):
                     errors.append(f"{sid}: scope member {member!r} must be an actual arm in the same paper/experiment")
-        if not factors or len(factors) != len(set(factors)):
+        if factors is None or (not factors and scope.get("scope_type") != "reported_contrast") or len(factors) != len(set(factors)):
             errors.append(f"{sid}: averaged_over_factors must be a nonempty unique JSON string array")
     # Only observations may reference scopes; comparisons retain actual-arm FKs.
     indexed["observation_arms"] = {**indexed["treatment_arms"], **{row.get("scope_id", ""): row for row in scopes}}
@@ -366,6 +367,14 @@ def validate_paper(folder: Path, schema_dir: Path | None = None) -> dict:
     blockers: list[str] = []
     warnings: list[str] = []
     initial_review, _ = load_json(folder / "paper_review.json") if (folder / "paper_review.json").exists() else ({}, [])
+    run_markers = []
+    for marker_name in ("task_paths.json", "actual_task_paths.json"):
+        marker_path = folder / marker_name
+        if marker_path.is_file():
+            marker, marker_issues = load_json(marker_path)
+            errors.extend(marker_issues)
+            run_markers.append(marker)
+    result_contract_applied = contract_required(initial_review, run_markers)
     include_observational = initial_review.get("include_observational") is True
     data: dict[str, list[dict[str, str]]] = {}
     for table in TABLES:
@@ -458,7 +467,7 @@ def validate_paper(folder: Path, schema_dir: Path | None = None) -> dict:
                 if ev.get(field) != scope.get(field):
                     errors.append(f"{oid}: {field} differs from referenced scope")
             warnings.append(f"{oid}: scope observation is retained separately and excluded from default pairing")
-        elif ev.get("statistic_level") in {"marginal_mean", "pooled_across_arms", "overall_mean"}:
+        elif ev.get("statistic_level") in {"marginal_mean", "pooled_across_arms", "overall_mean", "reported_contrast"}:
             blockers.append(f"{oid}: an across-arm aggregate must reference a documented arm_scope, not a complete treatment arm")
         if ev.get("review_status") != "reviewed" or not ev.get("reviewer", "").strip():
             blockers.append(f"{oid}: observation evidence not reviewed")
@@ -588,10 +597,23 @@ def validate_paper(folder: Path, schema_dir: Path | None = None) -> dict:
             and record.get("paper_id") == folder.name
             and entry.get("source_pdf_page") == record.get("source_pdf_page")
             and entry.get("table_figure_id") == record.get("table_figure_id")
-            and link.get("mean_source") == "printed" and link.get("uncertainty_source") == "digitized"
-            and number(row.get("uncertainty_value", "")) is not None
+            and link.get("mean_source") == "printed"
+            and ((link.get("uncertainty_source") == "digitized" and number(row.get("uncertainty_value", "")) is not None)
+                 or (link.get("uncertainty_source") == "unavailable" and not row.get("uncertainty_value", "")))
             and row.get("uncertainty_type") == record.get("error_bar_type") == "SD"
         )
+
+    # These sources supply uncertainty for an already transcribed mean. Do not
+    # demand an invented second mean ledger row. Full bundle checks still run.
+    secondary_uncertainty_sources = {
+        entry.get("source_id", "") for entry in inventory
+        if split_ids(entry.get("arm_observation_ids", "")) and all(
+            oid in obs and is_secondary_sd_source(entry, oid)
+            for oid in split_ids(entry.get("arm_observation_ids", "")))
+    }
+    corroborating_pairs.update(validate_result_contract(
+        folder, data, sidecars, initial_review, result_contract_applied,
+        errors, blockers, warnings, check_file, secondary_uncertainty_sources))
 
     source_ids: set[str] = set()
     covered: set[str] = set()
@@ -737,6 +759,16 @@ def validate_paper(folder: Path, schema_dir: Path | None = None) -> dict:
             paper_hash = data["papers"][0].get("source_pdf_sha256", "") if data["papers"] else ""
             if not paper_hash or str(bundle_manifest.get("source_pdf_sha256", "")).lower() != paper_hash.lower():
                 errors.append(f"{did}: bundle PDF SHA differs from source paper")
+        if result_contract_applied:
+            try:
+                from graph_precision import validate_precision_propagation
+                precision_issues = validate_precision_propagation(
+                    bundle_dir, data["arm_observations"],
+                    [link for link in digit_links if link.get("digitization_id") == did],
+                    [row for row in sidecars["observation_precision"] if row.get("digitization_id") == did])
+                blockers.extend(f"{did}: {issue}" for issue in precision_issues)
+            except (ImportError, OSError, ValueError, TypeError, KeyError) as exc:
+                blockers.append(f"{did}: graph precision propagation could not be verified: {exc}")
         _, rows, issues = read_csv(data_file)
         errors.extend(issues)
         ids = [row.get("point_id", "") for row in rows]
@@ -959,6 +991,7 @@ def validate_paper(folder: Path, schema_dir: Path | None = None) -> dict:
     warnings = list(dict.fromkeys(warnings))
     return {
         "schema_version": SCHEMA_VERSION, "release_version": RELEASE_VERSION, "paper_id": folder.name, "input_dir": str(folder),
+        "review_contract_version": REVIEW_CONTRACT_VERSION if result_contract_applied else "legacy_not_applied",
         "row_counts": {table: len(rows) for table, rows in data.items()},
         "errors": errors, "blockers": blockers, "warnings": warnings,
         "structure_valid": not errors,

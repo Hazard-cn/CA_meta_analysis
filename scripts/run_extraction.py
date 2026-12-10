@@ -15,7 +15,7 @@ from pathlib import Path, PurePosixPath, PureWindowsPath
 
 from path_safety import check_output_location, new_directory
 from prepare_pdf import prepare_pdf, sha256
-from evidence_contract import RELEASE_VERSION, SCHEMA_VERSION
+from evidence_contract import RELEASE_VERSION, SCHEMA_VERSION, REVIEW_CONTRACT_VERSION
 
 PACKAGE = Path(__file__).resolve().parents[1]
 TABLES = ("papers", "experiments", "treatment_arms", "comparisons", "arm_observations")
@@ -93,8 +93,15 @@ def read_figure_bundle(directory):
         raise ValueError("图形证据bundle缺少PDF SHA256")
     if not isinstance(manifest.get("generation_id"), str) or not manifest["generation_id"].strip():
         raise ValueError("图形证据bundle缺少generation_id")
-    if manifest.get("provenance_status") != "created_for_current_reextraction":
-        raise ValueError("figure-bundle必须声明本轮新数字化来源，不能导入历史答案")
+    provenance = manifest.get("provenance_status")
+    if provenance not in {"created_for_current_reextraction", "reused_verified_source_digitization"}:
+        raise ValueError("figure-bundle须声明新数字化或已核对源图读点的复用，不能导入历史提取答案")
+    if provenance == "reused_verified_source_digitization":
+        if (not isinstance(manifest.get("source_generation_id"), str)
+                or not manifest["source_generation_id"].strip()
+                or not re.fullmatch(r"[a-fA-F0-9]{64}", manifest.get("source_bundle_manifest_sha256", ""))
+                or manifest.get("requires_source_rereview") is not True):
+            raise ValueError("复用图形读点须登记原generation、原bundle清单SHA256，并要求本轮重新对照源图")
     if not isinstance(manifest.get("figures"), list) or not manifest["figures"]:
         raise ValueError("图形证据bundle缺少figures来源登记")
     if not isinstance(manifest.get("files"), list) or not manifest["files"]:
@@ -136,9 +143,13 @@ def freeze_figure_bundle(bundle, paper_folder):
               "generation_id": manifest["generation_id"], "source_bundle_read_only": str(root),
               "source_pdf_sha256": manifest["source_pdf_sha256"].lower(),
               "bundle_manifest_sha256": manifest_hash, "files": manifest["files"],
-              "note": "本轮新数字化证据的冻结输入；来源声明不等于数值正确，仍须模型对图、处理和统计定义核对。"}
+              "provenance_status": manifest["provenance_status"],
+              "source_generation_id": manifest.get("source_generation_id"),
+              "source_bundle_manifest_sha256": manifest.get("source_bundle_manifest_sha256"),
+              "note": "图形来源证据的冻结输入；复用的原始读点不属于本轮独立盲读。来源声明不等于数值正确，仍须对图、处理、精度和统计定义核对。"}
     write_json_new(target / "freeze_manifest.json", freeze)
     return {"path": "figure_bundle", "generation_id": manifest["generation_id"],
+            "provenance_status": manifest["provenance_status"],
             "freeze_manifest_sha256": sha256(target / "freeze_manifest.json")}
 
 
@@ -210,8 +221,9 @@ def prepare_batch(pdf_dir, output_dir, selected=(), dpi=180, include_observation
         review.update(paper_id=paper, pdf_page_count=manifest["page_count"],
                       include_observational=include_observational)
         write_json_new(folder / "paper_review.json", review)
-        prompt = base_prompt + "\n\n## 本次任务的实际路径\n\n" + json.dumps({
+        task_paths = {
             "paper_id": paper, "release_version": VERSION, "schema_version": SCHEMA_VERSION,
+            "review_contract_version": REVIEW_CONTRACT_VERSION,
             "pdf_read_only": str(pdf), "output_dir": str(folder),
             "schema_dir_read_only": str(PACKAGE / "codebook"),
             "render_manifest": str(folder / "source" / "render_manifest.json"),
@@ -220,22 +232,27 @@ def prepare_batch(pdf_dir, output_dir, selected=(), dpi=180, include_observation
             "digitization_tool_read_only": str(PACKAGE / "scripts" / "digitize_from_points.py"),
             "figure_bundle_read_only": str(folder / "figure_bundle") if frozen_bundle else None,
             "new_figure_bundle_output_dir": None if frozen_bundle else str(folder / "figure_bundle"),
-            "figure_bundle_instruction": ("读取冻结bundle_manifest及工具输出，对照源图、校准、图例和第二读点。它是本轮新数字化输入，不是旧提取答案。按panel_id/series_id/year/outcome/unit匹配后导入核心观测；保留已有印刷均值并关联图中误差，不能另造重复观测。不得修改figure_bundle/；来源声明或工具status不是原文核验。"
+            "figure_bundle_instruction": ("读取冻结bundle_manifest及工具输出，对照源图、校准、图例和第二读点。按provenance_status区分新数字化与既有源图读点复用；复用不属于本轮独立盲读。按panel_id/series_id/year/outcome/unit匹配后导入核心观测；保留已有印刷均值并关联图中误差，不能另造重复观测。将图形SD精度警示和未辨误差逐项传入结果。不得修改figure_bundle/；来源声明或工具status不是原文核验。"
                                           if frozen_bundle else "无预制数字化输入；遇到无印刷数字的图，须实际建立校准与读点文件并调用数字化工具。"),
             "scope": ("完整登记原codebook结局；纳入农户观察提取，但研究设计分层保留，不能自动作因果或独立随机试验比较"
                       if include_observational else
                       "完整登记原codebook结局；survey仅登记范围与排除理由，本轮不纳入分析"),
-            "mandatory": "打开渲染页图逐页检查，填写证据台账；不得以渲染完成充当视觉核验。不得修改source/、预置figure_bundle/、规则包或源PDF。无预置bundle时，可用工具在指定new_figure_bundle_output_dir新建本轮数字化证据。不计算效应量。不得写runner保留的validation_after_run.json/execution_result.json；自检报告使用根目录新文件validation_selfcheck01.json。"
-        }, ensure_ascii=False, indent=2) + "\n"
+            "mandatory": "打开渲染页图逐页检查，填写证据台账；不得以渲染完成充当视觉核验。不得修改source/、预置figure_bundle/、task_paths.json、task_prompt.md、规则包或源PDF。保留paper_review中的release_version和review_contract_version。无预置bundle时，可用工具在指定new_figure_bundle_output_dir新建本轮数字化证据。不计算效应量。不得写runner保留的validation_after_run.json/execution_result.json；自检报告使用根目录新文件validation_selfcheck01.json。"
+        }
+        write_json_new(folder / "task_paths.json", task_paths)
+        prompt = base_prompt + "\n\n## 本次任务的实际路径\n\n" + json.dumps(task_paths, ensure_ascii=False, indent=2) + "\n"
         (folder / "task_prompt.md").write_text(prompt, encoding="utf-8")
         prepared.append({"paper_id": paper, "folder": paper, "pdf": str(pdf),
                          "pdf_sha256": manifest["pdf_sha256"],
                          "render_manifest_sha256": sha256(folder / "source" / "render_manifest.json"),
                          "task_prompt_sha256": sha256(folder / "task_prompt.md"),
+                         "task_paths_sha256": sha256(folder / "task_paths.json"),
+                         "review_contract_version": REVIEW_CONTRACT_VERSION,
                          "include_observational": include_observational,
                          "figure_bundle": frozen_bundle,
                          "status": "prepared_not_extracted"})
-    record = {"schema_version": SCHEMA_VERSION, "release_version": VERSION, "created_at_utc": datetime.now(timezone.utc).isoformat(),
+    record = {"schema_version": SCHEMA_VERSION, "release_version": VERSION,
+              "review_contract_version": REVIEW_CONTRACT_VERSION, "created_at_utc": datetime.now(timezone.utc).isoformat(),
               "package": str(PACKAGE), "prompt_sha256": sha256(prompt_path),
               "status": "prepared_not_extracted", "papers": prepared, "ignored_files": ignored,
               "include_observational": include_observational,
@@ -254,7 +271,13 @@ def verify_prepared(record, folder, allow_generated=False):
         raise ValueError("渲染manifest已改变，不能用变化后的声明验证来源")
     if sha256(folder / "task_prompt.md") != record["task_prompt_sha256"]:
         raise ValueError("实际任务提示词与准备快照不一致，请另建批次")
+    if sha256(folder / "task_paths.json") != record["task_paths_sha256"]:
+        raise ValueError("实际任务路径与版本契约快照不一致，请另建批次")
     review = json.loads((folder / "paper_review.json").read_text(encoding="utf-8-sig"))
+    if (review.get("release_version") != RELEASE_VERSION
+            or review.get("review_contract_version") != REVIEW_CONTRACT_VERSION
+            or record.get("review_contract_version") != REVIEW_CONTRACT_VERSION):
+        raise ValueError("逐篇提取版本契约与准备快照不一致，不能降级绕过本版检查")
     if review.get("include_observational") is not record["include_observational"]:
         raise ValueError("逐篇提取范围与准备时授权范围不一致")
     manifest = json.loads(manifest_path.read_text(encoding="utf-8-sig"))
@@ -364,7 +387,7 @@ def main(argv=None):
     parser.add_argument("--paper-ids", nargs="+", default=[])
     parser.add_argument("--dpi", type=int, default=180)
     parser.add_argument("--include-observational", action="store_true", help="显式启用农户观察结果提取，仍按设计分层")
-    parser.add_argument("--figure-bundle", type=Path, action="append", default=[], help="本轮新数字化证据目录，可重复指定不同文章；准备时核对PDF并冻结复制")
+    parser.add_argument("--figure-bundle", type=Path, action="append", default=[], help="图形来源证据目录，可明确声明复用已核对的原始读点；准备时核对PDF并冻结复制")
     parser.add_argument("--execute", action="store_true", help="明确调用本地Codex执行提取，否则仅准备")
     parser.add_argument("--codex", default="codex")
     parser.add_argument("--model", default=None, help="不填时沿用已配置模型")

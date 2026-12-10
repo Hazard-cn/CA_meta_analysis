@@ -9,12 +9,15 @@ from __future__ import annotations
 import csv
 import json
 from pathlib import Path
+from source_result_contract import RESULT_HEADERS, REVIEW_CONTRACT_VERSION
 
 SCHEMA_VERSION = "2.2"
-RELEASE_VERSION = "2.2.1"
+RELEASE_VERSION = "2.3.0"
 TABLES = ("papers", "experiments", "treatment_arms", "comparisons", "arm_observations")
 PRIMARY_KEYS = dict(zip(TABLES, ("paper_id", "experiment_id", "arm_id", "comparison_id", "arm_observation_id")))
 SIDECAR_HEADERS = {
+    **RESULT_HEADERS,
+    "observation_precision": "arm_observation_id,digitization_id,point_id,precision_flags,evidence_reference,precision_note,bounds_interpretation,review_status,reviewer".split(","),
     "observation_source_links": "source_id,arm_observation_id,source_role,reported_value,unit_reported,source_locator,evidence_image,review_status,reviewer,notes".split(","),
     "observation_digitization_links": "arm_observation_id,digitization_id,point_id,mean_source,uncertainty_source,graph_to_reported_factor,notes".split(","),
     "arm_scopes": "scope_id,paper_id,experiment_id,scope_type,scope_label,member_arm_ids,averaged_over_factors,statistic_level,source_definition,source_pdf_page,source_locator,evidence_image,dependency_group_id,review_status,reviewer".split(","),
@@ -23,11 +26,11 @@ SIDECAR_HEADERS = {
     "digitization_log": "digitization_id,paper_id,arm_observation_ids,tool,tool_version,source_pdf_page,table_figure_id,evidence_image,calibration_file,legend_mapping_file,data_file,error_bar_type,error_bar_notes,first_reader,independent_reader,independent_read_file,independent_review_status,tolerance_rule,review_status,notes".split(","),
     "metadata_evidence": "table,record_id,field,reported_value,normalized_value,definition,source_pdf_page,source_locator,evidence_image,review_status,reviewer".split(","),
 }
-OPTIONAL_SIDECARS = {"observation_source_links"}
+OPTIONAL_SIDECARS = {"observation_source_links", "observation_precision", *RESULT_HEADERS}
 CHANGE_LOG_HEADER = "source_version,table,record_id,field,old_value,new_value,source_pdf_page,table_figure_id,reason,review_status".split(",")
 SOURCE_KINDS = {"table", "text", "figure_printed", "figure_digitized", "figure_pending"}
 REVIEW_STATUSES = {"pending", "reviewed", "unresolved"}
-SCOPE_TYPES = {"marginal_mean", "pooled_across_arms", "pooled_across_years", "overall_mean"}
+SCOPE_TYPES = {"marginal_mean", "pooled_across_arms", "pooled_across_years", "overall_mean", "reported_contrast"}
 COVERAGE_STATUSES = {"complete", "partial", "unextracted", "out_of_scope", "qualitative_only", "no_extractable_mean"}
 MISSING_REASONS = {"not_reported", "not_applicable", "unclear", "figure_not_digitized", "not_extractable", "author_contact_pending"}
 OBS_ENUMS = {
@@ -36,7 +39,7 @@ OBS_ENUMS = {
     "value_scale": {"reported", "standard"},
     "uncertainty_scale": {"reported", "standard", "none"},
     "n_basis": {"independent_experimental_units", "observational_independent_units", "subsamples", "repeated_measurements", "not_reported", "unclear"},
-    "statistic_level": {"arm_mean", "marginal_mean", "interaction_cell", "pooled_across_years", "pooled_across_arms", "overall_mean", "other", "unclear"},
+    "statistic_level": {"arm_mean", "marginal_mean", "interaction_cell", "pooled_across_years", "pooled_across_arms", "overall_mean", "reported_contrast", "other", "unclear"},
     "study_setting": {"field_in_situ", "field_sampled_lab_analyzed", "ex_situ_lab", "mixed", "unclear"},
     "missing_reason_standard": MISSING_REASONS,
     "cross_source_checked": {"yes", "no"},
@@ -50,6 +53,10 @@ METADATA_FIELDS = {
 METADATA_EXTRA_FIELDS = {"definition_id", "measurement_basis", "statistic_level", "study_setting", "n_basis", "study_family_id", "dependency_group_id", "study_design_setting"}
 PAPER_REVIEW_TEMPLATE = {
     "schema_version": SCHEMA_VERSION,
+    "release_version": RELEASE_VERSION,
+    "review_contract_version": REVIEW_CONTRACT_VERSION,
+    "source_result_ledger_complete": False,
+    "source_result_inventory_complete": False,
     "paper_id": "",
     "include_observational": False,
     "pdf_page_count": 0,

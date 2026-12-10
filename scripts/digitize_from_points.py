@@ -12,12 +12,14 @@ import hashlib
 import json
 import math
 from pathlib import Path
+import re
 import shutil
 import uuid
 
 from path_safety import new_directory
+from graph_precision import compute_precision_records, PRECISION_FIELDS
 
-VERSION = "2.2.0"
+VERSION = "2.3.0"
 POINT_FIELDS = "panel_id,series_id,year,reader_id,x,mean_y,upper_y,lower_y,mean_status,error_status,error_bar_type,notes".split(",")
 VALUE_FIELDS = "point_id,panel_id,series_id,year,crop,outcome,unit,mean_value,sd_value,mean_status,sd_status,first_mean,second_mean,first_sd,second_sd,mean_lower_bound,mean_upper_bound,sd_lower_bound,sd_upper_bound,mean_tolerance,sd_tolerance,source_pdf_page,table_figure_id,error_bar_type,first_reader,independent_reader,notes".split(",")
 
@@ -202,8 +204,16 @@ def validate_bundle(folder):
     errors=[]; folder=Path(folder)
     try:
         manifest=read_json(folder/"bundle_manifest.json")
-        if manifest.get("schema_version")!="2.2" or manifest.get("provenance_status")!="created_for_current_reextraction":
+        provenance=manifest.get("provenance_status")
+        if manifest.get("schema_version")!="2.2" or provenance not in {"created_for_current_reextraction", "reused_verified_source_digitization"}:
             raise ValueError("Unexpected bundle provenance/version")
+        if provenance=="reused_verified_source_digitization":
+            source_hash=manifest.get("source_bundle_manifest_sha256")
+            if (not isinstance(manifest.get("source_generation_id"),str)
+                    or not manifest["source_generation_id"].strip()
+                    or not isinstance(source_hash,str) or not re.fullmatch(r"[a-fA-F0-9]{64}",source_hash)
+                    or manifest.get("requires_source_rereview") is not True):
+                raise ValueError("Reused figure readings require source_generation_id, source_bundle_manifest_sha256 and requires_source_rereview=true")
         listed=set()
         for item in manifest["files"]:
             path=safe_relative(folder,item["path"])
@@ -226,17 +236,37 @@ def validate_bundle(folder):
             for panel in spec["panels"]:
                 if panel["image"] not in listed or digest(safe_relative(folder,panel["image"]))!=panel["sha256"]:
                     raise ValueError("Source panel not frozen or hash mismatch")
-        rows=compute(cal,read_points(folder/"raw_points_first.csv"),cal2,read_points(folder/"raw_points_independent.csv") if independent else None)
+        first=read_points(folder/"raw_points_first.csv")
+        second=read_points(folder/"raw_points_independent.csv") if independent else None
+        rows=compute(cal,first,cal2,second)
         with (folder/"digitized_values.csv").open(encoding="utf-8-sig",newline="") as f:
             reader=csv.DictReader(f)
             if reader.fieldnames!=VALUE_FIELDS or list(reader)!=rows:
                 raise ValueError("Digitized values do not exactly reproduce the frozen calibration and coordinates")
+        # Legacy schema2.2 bundles remain valid and are never rewritten. New
+        # bundles freeze the warnings alongside the unchanged numeric output.
+        precision_version=manifest.get("precision_contract_version")
+        if precision_version not in {None,"2.3"}:
+            raise ValueError("Unsupported precision contract version")
+        for name in ("precision_flags.csv","precision_review.json"):
+            if (folder/name).exists() and name not in listed:
+                raise ValueError(f"Precision evidence is not frozen in manifest: {name}")
+        if precision_version=="2.3" and "precision_flags.csv" not in listed:
+            raise ValueError("New precision contract requires precision_flags.csv")
+        review=read_json(folder/"precision_review.json") if "precision_review.json" in listed else None
+        precision=compute_precision_records(rows,first,cal,second,cal2,review)
+        if "precision_flags.csv" in listed:
+            with (folder/"precision_flags.csv").open(encoding="utf-8-sig",newline="") as f:
+                reader=csv.DictReader(f)
+                if reader.fieldnames!=PRECISION_FIELDS or list(reader)!=precision:
+                    raise ValueError("Precision flags do not reproduce frozen geometry, bounds and notes")
     except (OSError,ValueError,KeyError,TypeError,ZeroDivisionError) as exc:
         errors.append(str(exc))
     return errors
 
 
-def create_bundle(calibration_path, points_path, output_dir, independent_points=None, independent_calibration=None):
+def create_bundle(calibration_path, points_path, output_dir, independent_points=None, independent_calibration=None,
+                  precision_review=None):
     calibration_path,points_path=Path(calibration_path),Path(points_path)
     if bool(independent_points)!=bool(independent_calibration):
         raise ValueError("Provide both independent points and independent calibration")
@@ -245,9 +275,13 @@ def create_bundle(calibration_path, points_path, output_dir, independent_points=
     points=read_points(points_path)
     points2=read_points(independent_points) if independent_points else None
     rows=compute(cal,points,cal2,points2)
-    out=new_directory(output_dir,inputs=[calibration_path.parent,points_path.parent])
+    review=read_json(precision_review) if precision_review else None
+    precision=compute_precision_records(rows,points,cal,points2,cal2,review)
+    input_paths=[calibration_path,points_path]+[Path(p) for p in (independent_points,independent_calibration,precision_review) if p]
+    out=new_directory(output_dir,inputs=[p.parent for p in input_paths])
     for source,name in [(calibration_path,"calibration.json"),(points_path,"raw_points_first.csv"),
-                        (independent_calibration,"independent_calibration.json"),(independent_points,"raw_points_independent.csv")]:
+                        (independent_calibration,"independent_calibration.json"),(independent_points,"raw_points_independent.csv"),
+                        (precision_review,"precision_review.json")]:
         if source:
             shutil.copyfile(source,out/name)
     for spec,source in [(cal,calibration_path)]+([(cal2,Path(independent_calibration))] if cal2 else []):
@@ -261,16 +295,20 @@ def create_bundle(calibration_path, points_path, output_dir, independent_points=
             else: shutil.copyfile(src,dest)
     with (out/"digitized_values.csv").open("x",encoding="utf-8",newline="") as f:
         writer=csv.DictWriter(f,fieldnames=VALUE_FIELDS);writer.writeheader();writer.writerows(rows)
+    with (out/"precision_flags.csv").open("x",encoding="utf-8",newline="") as f:
+        writer=csv.DictWriter(f,fieldnames=PRECISION_FIELDS);writer.writeheader();writer.writerows(precision)
     summary={"tool":"calibrated-pixel-reader","tool_version":VERSION,"paper_id":cal["paper_id"],
              "records":len(rows),"means_accepted":sum(r["mean_status"]=="cross_read_agree" for r in rows),
              "sd_accepted":sum(r["sd_status"]=="cross_read_agree" for r in rows),
              "independent_reading_present":bool(points2),"source_accuracy_verified":False,"analysis_ready":False,
-             "note":"Agreement and reproducibility do not establish visual correctness or statistical independence. Do not replace printed means with these estimates."}
+             "precision_contract_version":"2.3",
+             "precision_flagged_points":sum(bool(json.loads(r["precision_flags"])) for r in precision),
+             "note":"Agreement and reproducibility do not establish visual correctness or statistical independence. Do not replace printed means with these estimates. Precision flags preserve pixel/feature warnings; display suggestions do not change core numeric values and pixel bounds are not statistical confidence intervals."}
     (out/"digitization_summary.json").write_text(json.dumps(summary,ensure_ascii=False,indent=2)+"\n",encoding="utf-8")
     files=[{"path":p.relative_to(out).as_posix(),"sha256":digest(p)} for p in sorted(out.rglob("*")) if p.is_file()]
     manifest={"schema_version":"2.2","paper_id":cal["paper_id"],"source_pdf_sha256":cal["source_pdf_sha256"],
               "generation_id":str(uuid.uuid4()),"provenance_status":"created_for_current_reextraction",
-              "figures":cal["panels"],"files":files,"analysis_ready":False}
+              "precision_contract_version":"2.3","figures":cal["panels"],"files":files,"analysis_ready":False}
     (out/"bundle_manifest.json").write_text(json.dumps(manifest,ensure_ascii=False,indent=2)+"\n",encoding="utf-8")
     errors=validate_bundle(out)
     if errors: raise ValueError("; ".join(errors))
@@ -281,10 +319,11 @@ def main():
     p=argparse.ArgumentParser(description=__doc__)
     p.add_argument("--calibration",type=Path,required=True);p.add_argument("--points",type=Path,required=True)
     p.add_argument("--independent-points",type=Path);p.add_argument("--independent-calibration",type=Path)
+    p.add_argument("--precision-review",type=Path,help="Optional named reviewer flags JSON; adds warnings, never changes values")
     p.add_argument("--output-dir",type=Path,required=True)
     args=p.parse_args()
     try:
-        print(json.dumps(create_bundle(args.calibration,args.points,args.output_dir,args.independent_points,args.independent_calibration),ensure_ascii=False))
+        print(json.dumps(create_bundle(args.calibration,args.points,args.output_dir,args.independent_points,args.independent_calibration,args.precision_review),ensure_ascii=False))
     except (OSError,ValueError,KeyError,TypeError) as exc:
         p.exit(2,f"Digitization stopped: {exc}\n")
 
