@@ -11,9 +11,11 @@ import json
 from pathlib import Path
 
 SCHEMA_VERSION = "2.2"
+RELEASE_VERSION = "2.2.1"
 TABLES = ("papers", "experiments", "treatment_arms", "comparisons", "arm_observations")
 PRIMARY_KEYS = dict(zip(TABLES, ("paper_id", "experiment_id", "arm_id", "comparison_id", "arm_observation_id")))
 SIDECAR_HEADERS = {
+    "observation_source_links": "source_id,arm_observation_id,source_role,reported_value,unit_reported,source_locator,evidence_image,review_status,reviewer,notes".split(","),
     "observation_digitization_links": "arm_observation_id,digitization_id,point_id,mean_source,uncertainty_source,graph_to_reported_factor,notes".split(","),
     "arm_scopes": "scope_id,paper_id,experiment_id,scope_type,scope_label,member_arm_ids,averaged_over_factors,statistic_level,source_definition,source_pdf_page,source_locator,evidence_image,dependency_group_id,review_status,reviewer".split(","),
     "observation_evidence": "arm_observation_id,paper_id,source_kind,source_locator,evidence_image,review_status,reviewer,value_scale,uncertainty_scale,uncertainty_unit,n_basis,statistic_level,definition_id,measurement_basis,study_setting,study_family_id,sampling_event_id,dependency_group_id,missing_reason_standard,cross_source_checked,digitization_id".split(","),
@@ -21,6 +23,7 @@ SIDECAR_HEADERS = {
     "digitization_log": "digitization_id,paper_id,arm_observation_ids,tool,tool_version,source_pdf_page,table_figure_id,evidence_image,calibration_file,legend_mapping_file,data_file,error_bar_type,error_bar_notes,first_reader,independent_reader,independent_read_file,independent_review_status,tolerance_rule,review_status,notes".split(","),
     "metadata_evidence": "table,record_id,field,reported_value,normalized_value,definition,source_pdf_page,source_locator,evidence_image,review_status,reviewer".split(","),
 }
+OPTIONAL_SIDECARS = {"observation_source_links"}
 CHANGE_LOG_HEADER = "source_version,table,record_id,field,old_value,new_value,source_pdf_page,table_figure_id,reason,review_status".split(",")
 SOURCE_KINDS = {"table", "text", "figure_printed", "figure_digitized", "figure_pending"}
 REVIEW_STATUSES = {"pending", "reviewed", "unresolved"}

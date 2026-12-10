@@ -15,7 +15,7 @@ import re
 from collections import Counter
 from pathlib import Path
 
-from evidence_contract import SCHEMA_VERSION, SIDECAR_HEADERS, TABLES
+from evidence_contract import OPTIONAL_SIDECARS, SCHEMA_VERSION, SIDECAR_HEADERS, TABLES
 from path_safety import new_directory
 from validate_extraction import PACKAGE_DIR, load_json, read_csv, validate_paper, validate_relations, write_json_exclusive
 
@@ -113,6 +113,8 @@ def merge(input_dir: Path, output_dir: Path, schema_dir: Path, allow_incomplete:
         origins = {folder.name: str(folder) for folder in folders}
         write_json_exclusive(output_dir / "evidence_origins.json", origins)
         for table, header in SIDECAR_HEADERS.items():
+            if table in OPTIONAL_SIDECARS and not any((folder / f"{table}.csv").exists() for folder in folders):
+                continue
             all_rows = []
             for folder in folders:
                 if (folder / f"{table}.csv").exists():

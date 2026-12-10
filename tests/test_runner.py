@@ -1,4 +1,5 @@
 import importlib.util
+import csv
 import json
 import subprocess
 import sys
@@ -10,6 +11,7 @@ from unittest.mock import patch
 PACKAGE = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(PACKAGE / "scripts"))
 import run_extraction as runner
+from evidence_contract import RELEASE_VERSION, SCHEMA_VERSION, SIDECAR_HEADERS
 from path_safety import new_directory
 from prepare_pdf import prepare_pdf, sha256
 
@@ -75,7 +77,14 @@ class PreparationTests(unittest.TestCase):
         self.assertFalse(review["inventory_complete"])
         self.assertEqual(review["pdf_page_count"], 2)
         self.assertEqual(review["reviewed_pdf_pages"], [])
-        self.assertIn("v2.2", (paper / "task_prompt.md").read_text(encoding="utf-8"))
+        self.assertIn("v2.2.1", (paper / "task_prompt.md").read_text(encoding="utf-8"))
+        self.assertEqual(runner.VERSION, "2.2.1")
+        self.assertEqual(record["release_version"], RELEASE_VERSION)
+        self.assertEqual(record["schema_version"], SCHEMA_VERSION)
+        self.assertEqual(record["schema_version"], "2.2")
+        self.assertEqual(review["schema_version"], "2.2")
+        with (paper / "observation_source_links.csv").open(encoding="utf-8-sig", newline="") as handle:
+            self.assertEqual(list(csv.reader(handle)), [SIDECAR_HEADERS["observation_source_links"]])
         self.assertEqual(record["status"], "prepared_not_extracted")
         runner.verify_prepared(record["papers"][0], paper)
         with self.assertRaises(FileExistsError):
@@ -112,6 +121,23 @@ class PreparationTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 runner.execute_batch(batch)
         self.assertFalse((batch / "execution_started.json").exists())
+
+    def test_execution_rejects_missing_old_or_wrong_preparation_release(self):
+        batch, record = runner.prepare_batch(self.source, self.root / "prepared", dpi=72)
+        for release in (None, "2.2", "2.3"):
+            with self.subTest(release=release):
+                changed = dict(record)
+                if release is None:
+                    changed.pop("release_version")
+                else:
+                    changed["release_version"] = release
+                (batch / "batch_preparation.json").write_text(json.dumps(changed), encoding="utf-8")
+                with patch.object(runner.subprocess, "run") as call:
+                    with self.assertRaisesRegex(ValueError, "release_version"):
+                        runner.execute_batch(batch)
+                    call.assert_not_called()
+                self.assertFalse((batch / "execution_started.json").exists())
+                self.assertFalse((batch / "A0011/codex_stdout.log").exists())
 
     def test_successful_model_exit_does_not_mean_extraction_complete(self):
         batch, _ = runner.prepare_batch(self.source, self.root / "prepared", dpi=72)

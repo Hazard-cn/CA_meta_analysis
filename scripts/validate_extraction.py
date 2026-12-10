@@ -14,12 +14,13 @@ import math
 import re
 from collections import Counter
 from datetime import date
+from decimal import Decimal
 from pathlib import Path
 from path_safety import check_output_location, new_file
 
 from evidence_contract import (
     COVERAGE_STATUSES, DESIGN_SETTINGS, METADATA_EXTRA_FIELDS, METADATA_FIELDS, OBS_ENUMS, SCOPE_TYPES,
-    PRIMARY_KEYS, REVIEW_STATUSES, SCHEMA_VERSION, SIDECAR_HEADERS, SOURCE_KINDS,
+    OPTIONAL_SIDECARS, PRIMARY_KEYS, RELEASE_VERSION, REVIEW_STATUSES, SCHEMA_VERSION, SIDECAR_HEADERS, SOURCE_KINDS,
     TABLES,
 )
 
@@ -405,7 +406,8 @@ def validate_paper(folder: Path, schema_dir: Path | None = None) -> dict:
         path = folder / f"{table}.csv"
         if not path.exists():
             sidecars[table] = []
-            blockers.append(f"{table}.csv: required sidecar missing")
+            if table not in OPTIONAL_SIDECARS:
+                blockers.append(f"{table}.csv: required sidecar missing")
             continue
         header, rows, issues = read_csv(path)
         errors.extend(issues)
@@ -525,6 +527,72 @@ def validate_paper(folder: Path, schema_dir: Path | None = None) -> dict:
 
     # Inventory and observation references are checked in both directions.
     inventory = sidecars["source_inventory"]
+    inventory_map = {row.get("source_id", ""): row for row in inventory}
+    inventory_counts = Counter(row.get("source_id", "") for row in inventory)
+    source_links = sidecars["observation_source_links"]
+    source_link_counts = Counter((row.get("source_id", ""), row.get("arm_observation_id", "")) for row in source_links)
+    corroborating_pairs: set[tuple[str, str]] = set()
+    for link in source_links:
+        sid, oid = link.get("source_id", ""), link.get("arm_observation_id", "")
+        label = f"source link {sid}/{oid}"
+        entry, row, ev = inventory_map.get(sid), obs.get(oid), evmap.get(oid, {})
+        issues_before = (len(errors), len(blockers))
+        if source_link_counts[(sid, oid)] != 1:
+            errors.append(f"{label}: duplicate source/observation link")
+        if not entry or not row or inventory_counts[sid] != 1:
+            errors.append(f"{label}: orphan or ambiguous source/observation reference")
+            continue
+        if oid not in split_ids(entry.get("arm_observation_ids", "")) or entry.get("in_scope") != "yes":
+            errors.append(f"{label}: observation must be linked by its in-scope inventory source")
+        if link.get("source_role") != "corroborating_mean":
+            errors.append(f"{label}: only corroborating_mean is supported")
+        if entry.get("source_kind") not in {"text", "table", "figure_printed"}:
+            errors.append(f"{label}: corroborating mean must be a printed source")
+        if ev.get("value_scale") != "reported":
+            errors.append(f"{label}: corroborating mean currently requires value_scale=reported")
+        value, core_mean = link.get("reported_value", ""), row.get("mean_value", "")
+        if number(value) is None or number(core_mean) is None or Decimal(value) != Decimal(core_mean):
+            errors.append(f"{label}: corroborating reported_value differs from finite core reported mean")
+        if not link.get("unit_reported") or link.get("unit_reported") != row.get("unit_reported"):
+            errors.append(f"{label}: corroborating unit_reported differs from core reported unit")
+        if not link.get("source_locator", "").strip():
+            blockers.append(f"{label}: corroborating source_locator missing")
+        if link.get("evidence_image") != entry.get("evidence_image"):
+            errors.append(f"{label}: corroborating evidence_image differs from inventory source")
+        check_file(link.get("evidence_image", ""), f"{label}.evidence_image")
+        if link.get("review_status") not in REVIEW_STATUSES:
+            errors.append(f"{label}: invalid corroborating review_status")
+        if link.get("review_status") != "reviewed" or not link.get("reviewer", "").strip() or entry.get("review_status") != "reviewed":
+            blockers.append(f"{label}: corroborating source not reviewed")
+        if (len(errors), len(blockers)) == issues_before:
+            corroborating_pairs.add((sid, oid))
+
+    # This only recognizes a declared secondary SD relationship. The full
+    # coordinate/bundle/year/scale checks below still run for every such link.
+    digitizations = sidecars["digitization_log"]
+    digit_ids = Counter(row.get("digitization_id", "") for row in digitizations)
+    digit_map = {row.get("digitization_id", ""): row for row in digitizations}
+    digit_links = sidecars["observation_digitization_links"]
+    digit_link_counts = Counter((row.get("arm_observation_id", ""), row.get("digitization_id", "")) for row in digit_links)
+    digit_link_map = {(row.get("arm_observation_id", ""), row.get("digitization_id", "")): row for row in digit_links}
+
+    def is_secondary_sd_source(entry: dict, oid: str) -> bool:
+        row, ev = obs[oid], evmap.get(oid, {})
+        did = ev.get("digitization_id", "")
+        record, link = digit_map.get(did, {}), digit_link_map.get((oid, did), {})
+        return bool(
+            entry.get("source_kind") == "figure_digitized"
+            and ev.get("source_kind") in {"text", "table", "figure_printed"}
+            and digit_ids[did] == 1 and digit_link_counts[(oid, did)] == 1
+            and oid in split_ids(record.get("arm_observation_ids", ""))
+            and record.get("paper_id") == folder.name
+            and entry.get("source_pdf_page") == record.get("source_pdf_page")
+            and entry.get("table_figure_id") == record.get("table_figure_id")
+            and link.get("mean_source") == "printed" and link.get("uncertainty_source") == "digitized"
+            and number(row.get("uncertainty_value", "")) is not None
+            and row.get("uncertainty_type") == record.get("error_bar_type") == "SD"
+        )
+
     source_ids: set[str] = set()
     covered: set[str] = set()
     for entry in inventory:
@@ -554,13 +622,18 @@ def validate_paper(folder: Path, schema_dir: Path | None = None) -> dict:
                 continue
             if entry.get("in_scope") != "yes":
                 errors.append(f"{sid}: out-of-scope inventory cannot link active core observations")
-            covered.add(oid)
             ev = evmap.get(oid, {})
-            if ev and ev.get("source_kind") != entry.get("source_kind"):
+            primary_source = bool(ev and ev.get("source_kind") == entry.get("source_kind")
+                and entry.get("source_pdf_page") == obs[oid].get("source_pdf_page")
+                and entry.get("table_figure_id") == obs[oid].get("table_figure_id"))
+            if primary_source and entry.get("in_scope") == "yes":
+                covered.add(oid)
+            secondary_source = is_secondary_sd_source(entry, oid) or (sid, oid) in corroborating_pairs
+            if not secondary_source and ev and ev.get("source_kind") != entry.get("source_kind"):
                 errors.append(f"{sid}/{oid}: inventory source kind disagrees with evidence")
-            if entry.get("source_pdf_page") != obs[oid].get("source_pdf_page"):
+            if not secondary_source and entry.get("source_pdf_page") != obs[oid].get("source_pdf_page"):
                 errors.append(f"{sid}/{oid}: inventory source page disagrees with observation")
-            if entry.get("table_figure_id") != obs[oid].get("table_figure_id"):
+            if not secondary_source and entry.get("table_figure_id") != obs[oid].get("table_figure_id"):
                 errors.append(f"{sid}/{oid}: inventory table/figure disagrees with observation")
         raw_count = entry.get("expected_observation_count", "").strip()
         expected_count = number(raw_count)
@@ -594,14 +667,11 @@ def validate_paper(folder: Path, schema_dir: Path | None = None) -> dict:
     if not inventory:
         blockers.append("source inventory is empty; omitted outcome families cannot be ruled out")
     for oid in set(obs) - covered:
-        blockers.append(f"{oid}: observation has no in-scope inventory source")
+        blockers.append(f"{oid}: observation has no in-scope inventory source matching its primary mean location")
 
-    digitizations = sidecars["digitization_log"]
-    digit_ids = Counter(row.get("digitization_id", "") for row in digitizations)
     for did, count in digit_ids.items():
         if not did or count != 1:
             errors.append(f"digitization_log: blank or duplicate digitization_id {did!r}")
-    digit_map = {row.get("digitization_id", ""): row for row in digitizations}
     for ev in evidences:
         # A text/table mean may have its SD read from a graph. Keep its mean source
         # category and still enforce the linked digitization's full evidence gate.
@@ -888,7 +958,7 @@ def validate_paper(folder: Path, schema_dir: Path | None = None) -> dict:
     blockers = list(dict.fromkeys(blockers))
     warnings = list(dict.fromkeys(warnings))
     return {
-        "schema_version": SCHEMA_VERSION, "paper_id": folder.name, "input_dir": str(folder),
+        "schema_version": SCHEMA_VERSION, "release_version": RELEASE_VERSION, "paper_id": folder.name, "input_dir": str(folder),
         "row_counts": {table: len(rows) for table, rows in data.items()},
         "errors": errors, "blockers": blockers, "warnings": warnings,
         "structure_valid": not errors,

@@ -15,10 +15,11 @@ from pathlib import Path, PurePosixPath, PureWindowsPath
 
 from path_safety import check_output_location, new_directory
 from prepare_pdf import prepare_pdf, sha256
+from evidence_contract import RELEASE_VERSION, SCHEMA_VERSION
 
 PACKAGE = Path(__file__).resolve().parents[1]
 TABLES = ("papers", "experiments", "treatment_arms", "comparisons", "arm_observations")
-VERSION = "2.2"
+VERSION = RELEASE_VERSION
 
 
 def write_json_new(path, data):
@@ -84,7 +85,7 @@ def read_figure_bundle(directory):
     manifest = json.loads(manifest_path.read_text(encoding="utf-8-sig"))
     if not isinstance(manifest, dict):
         raise ValueError("图形证据bundle清单必须是JSON对象")
-    if manifest.get("schema_version") != VERSION:
+    if manifest.get("schema_version") != SCHEMA_VERSION:
         raise ValueError("图形证据bundle版本必须为2.2")
     if not re.fullmatch(r"A\d{4}", manifest.get("paper_id", "")):
         raise ValueError("图形证据bundle缺少合法paper_id")
@@ -131,7 +132,7 @@ def freeze_figure_bundle(bundle, paper_folder):
             raise ValueError(f"复制期间图形证据变化：{relative}")
     if sha256(target / "bundle_manifest.json") != manifest_hash:
         raise ValueError("复制期间图形证据清单变化")
-    freeze = {"schema_version": VERSION, "paper_id": manifest["paper_id"],
+    freeze = {"schema_version": SCHEMA_VERSION, "release_version": VERSION, "paper_id": manifest["paper_id"],
               "generation_id": manifest["generation_id"], "source_bundle_read_only": str(root),
               "source_pdf_sha256": manifest["source_pdf_sha256"].lower(),
               "bundle_manifest_sha256": manifest_hash, "files": manifest["files"],
@@ -210,7 +211,8 @@ def prepare_batch(pdf_dir, output_dir, selected=(), dpi=180, include_observation
                       include_observational=include_observational)
         write_json_new(folder / "paper_review.json", review)
         prompt = base_prompt + "\n\n## 本次任务的实际路径\n\n" + json.dumps({
-            "paper_id": paper, "pdf_read_only": str(pdf), "output_dir": str(folder),
+            "paper_id": paper, "release_version": VERSION, "schema_version": SCHEMA_VERSION,
+            "pdf_read_only": str(pdf), "output_dir": str(folder),
             "schema_dir_read_only": str(PACKAGE / "codebook"),
             "render_manifest": str(folder / "source" / "render_manifest.json"),
             "templates_read_only": str(PACKAGE / "templates"),
@@ -233,7 +235,7 @@ def prepare_batch(pdf_dir, output_dir, selected=(), dpi=180, include_observation
                          "include_observational": include_observational,
                          "figure_bundle": frozen_bundle,
                          "status": "prepared_not_extracted"})
-    record = {"schema_version": VERSION, "created_at_utc": datetime.now(timezone.utc).isoformat(),
+    record = {"schema_version": SCHEMA_VERSION, "release_version": VERSION, "created_at_utc": datetime.now(timezone.utc).isoformat(),
               "package": str(PACKAGE), "prompt_sha256": sha256(prompt_path),
               "status": "prepared_not_extracted", "papers": prepared, "ignored_files": ignored,
               "include_observational": include_observational,
@@ -274,8 +276,10 @@ def execute_batch(batch, codex="codex", model=None, timeout=1800):
     batch = check_output_location(batch)
     manifest_path = batch / "batch_preparation.json"
     preparation = json.loads(manifest_path.read_text(encoding="utf-8-sig"))
-    if preparation.get("schema_version") != VERSION or not preparation.get("papers"):
+    if preparation.get("schema_version") != SCHEMA_VERSION or not preparation.get("papers"):
         raise ValueError("不是有效的v2.2准备目录")
+    if preparation.get("release_version") != RELEASE_VERSION:
+        raise ValueError(f"准备批次的release_version不匹配当前发行号{RELEASE_VERSION}；请用本版另建准备目录")
     executable = shutil.which(codex)
     if not executable:
         raise ValueError("未找到已安装的Codex CLI；本脚本不会自动下载安装或改变登录状态")
