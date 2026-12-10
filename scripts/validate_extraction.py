@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Read-only structural and delivery-gate validation for one v2.1 extraction.
+"""Read-only structural and delivery-gate validation for one v2.2 extraction.
 
 Exit codes: 0 = declared delivery checks complete, 2 = structural error,
 3 = incomplete evidence/review. None establishes source accuracy or readiness
@@ -18,7 +18,7 @@ from pathlib import Path
 from path_safety import check_output_location, new_file
 
 from evidence_contract import (
-    DESIGN_SETTINGS, METADATA_EXTRA_FIELDS, METADATA_FIELDS, OBS_ENUMS,
+    COVERAGE_STATUSES, DESIGN_SETTINGS, METADATA_EXTRA_FIELDS, METADATA_FIELDS, OBS_ENUMS, SCOPE_TYPES,
     PRIMARY_KEYS, REVIEW_STATUSES, SCHEMA_VERSION, SIDECAR_HEADERS, SOURCE_KINDS,
     TABLES,
 )
@@ -115,7 +115,26 @@ def load_json(path: Path) -> tuple[dict, list[str]]:
         return {}, [f"{path.name}: {exc}"]
 
 
-def validate_relations(data: dict[str, list[dict[str, str]]]) -> list[str]:
+def json_string_array(value: str) -> list[str] | None:
+    try:
+        result = json.loads(value)
+    except (ValueError, TypeError):
+        return None
+    if not isinstance(result, list) or any(not isinstance(item, str) or not item.strip() or item != item.strip() for item in result):
+        return None
+    return result
+
+
+def validate_digitization_bundle(bundle_dir: Path) -> list[str]:
+    """Run the independent coordinate/hash recalculation, never trust status text alone."""
+    try:
+        from digitize_from_points import validate_bundle
+        return validate_bundle(bundle_dir)
+    except (ImportError, OSError, ValueError, KeyError, TypeError) as exc:
+        return [f"Cannot validate coordinate bundle: {exc}"]
+
+
+def validate_relations(data: dict[str, list[dict[str, str]]], scopes: list[dict[str, str]] | None = None) -> list[str]:
     """Public batch-safe checks, including experiment-paper links for comparisons."""
     errors: list[str] = []
     for table, key in PRIMARY_KEYS.items():
@@ -129,11 +148,39 @@ def validate_relations(data: dict[str, list[dict[str, str]]]) -> list[str]:
             errors.append(f"{table}.{key}: duplicate primary keys {duplicates}")
     indexed = {table: {row.get(key, ""): row for row in data[table]}
                for table, key in PRIMARY_KEYS.items()}
+    scopes = scopes or []
+    scope_ids = Counter(row.get("scope_id", "") for row in scopes)
+    for sid, count in scope_ids.items():
+        if not sid or sid != sid.strip() or count > 1:
+            errors.append(f"arm_scopes: blank/whitespace/duplicate scope_id {sid!r}")
+        if sid in indexed["treatment_arms"]:
+            errors.append(f"arm_scopes: scope_id collides with actual arm_id {sid!r}")
+    for scope in scopes:
+        sid = scope.get("scope_id", "?")
+        experiment = indexed["experiments"].get(scope.get("experiment_id", ""))
+        if not experiment or experiment.get("paper_id") != scope.get("paper_id"):
+            errors.append(f"{sid}: scope experiment/paper foreign key mismatch")
+        if scope.get("scope_type") not in SCOPE_TYPES or scope.get("statistic_level") != scope.get("scope_type"):
+            errors.append(f"{sid}: invalid scope_type or statistic_level mismatch")
+        members = json_string_array(scope.get("member_arm_ids", ""))
+        factors = json_string_array(scope.get("averaged_over_factors", ""))
+        minimum = 1 if scope.get("scope_type") == "pooled_across_years" else 2
+        if members is None or len(members) < minimum or len(members) != len(set(members)):
+            errors.append(f"{sid}: member_arm_ids must be a unique JSON string array with at least {minimum} actual arms")
+        else:
+            for member in members:
+                arm = indexed["treatment_arms"].get(member)
+                if not arm or arm.get("paper_id") != scope.get("paper_id") or arm.get("experiment_id") != scope.get("experiment_id"):
+                    errors.append(f"{sid}: scope member {member!r} must be an actual arm in the same paper/experiment")
+        if not factors or len(factors) != len(set(factors)):
+            errors.append(f"{sid}: averaged_over_factors must be a nonempty unique JSON string array")
+    # Only observations may reference scopes; comparisons retain actual-arm FKs.
+    indexed["observation_arms"] = {**indexed["treatment_arms"], **{row.get("scope_id", ""): row for row in scopes}}
     checks = {
         "experiments": {"paper_id": "papers"},
         "treatment_arms": {"paper_id": "papers", "experiment_id": "experiments"},
         "comparisons": {"paper_id": "papers", "experiment_id": "experiments", "treatment_arm_id": "treatment_arms", "control_arm_id": "treatment_arms"},
-        "arm_observations": {"paper_id": "papers", "experiment_id": "experiments", "arm_id": "treatment_arms"},
+        "arm_observations": {"paper_id": "papers", "experiment_id": "experiments", "arm_id": "observation_arms"},
     }
     for table, relations in checks.items():
         for row in data[table]:
@@ -145,7 +192,7 @@ def validate_relations(data: dict[str, list[dict[str, str]]]) -> list[str]:
                 elif parent_table != "papers":
                     if parent.get("paper_id") != row.get("paper_id"):
                         errors.append(f"{rid}: {field} belongs to a different paper")
-                    if parent_table == "treatment_arms" and parent.get("experiment_id") != row.get("experiment_id"):
+                    if parent_table in {"treatment_arms", "observation_arms"} and parent.get("experiment_id") != row.get("experiment_id"):
                         errors.append(f"{rid}: {field} belongs to a different experiment")
     for row in data["comparisons"]:
         rid = row.get("comparison_id", "?")
@@ -157,13 +204,14 @@ def validate_relations(data: dict[str, list[dict[str, str]]]) -> list[str]:
     return errors
 
 
-def validate_values(data: dict, schema_dir: Path, errors: list[str], blockers: list[str], warnings: list[str]) -> None:
+def validate_values(data: dict, schema_dir: Path, errors: list[str], blockers: list[str], warnings: list[str], evidences: list[dict] | None = None) -> None:
     _, variables, schema_errors = read_csv(schema_dir / "variable_codebook.csv")
     errors.extend(schema_errors)
     specs = {(row.get("table"), row.get("variable")): row for row in variables}
     _, ontology_rows, ontology_errors = read_csv(schema_dir / "outcome_ontology.csv")
     errors.extend(ontology_errors)
     ontology = {row.get("outcome_id", ""): row for row in ontology_rows}
+    evidence_map = {row.get("arm_observation_id", ""): row for row in evidences or []}
     for table in TABLES:
         for row in data[table]:
             rid = row.get(PRIMARY_KEYS[table], "?")
@@ -176,6 +224,11 @@ def validate_values(data: dict, schema_dir: Path, errors: list[str], blockers: l
                 if not value:
                     # An explicitly missing mean is a valid draft representation.
                     missing_with_evidence = table == "arm_observations" and field in {"measurement_year", "years_since_adoption"}
+                    missing_with_evidence |= table == "experiments" and field == "start_year"
+                    candidate = table == "arm_observations" and all(not row.get(key, "").strip() for key in ("outcome_id", "outcome_domain", "outcome_name_standard"))
+                    missing_with_evidence |= candidate and field == "outcome_domain"
+                    pending = evidence_map.get(rid, {}).get("source_kind") == "figure_pending" and not row.get("mean_value", "").strip()
+                    missing_with_evidence |= table == "arm_observations" and pending and field in {"extraction_method", "data_quality_code"}
                     if spec.get("required") == "yes" and not missing_with_evidence and not (field == "mean_value" and row.get("missing_reason", "").strip()):
                         errors.append(f"{rid}.{field}: required field is blank")
                     continue
@@ -259,6 +312,8 @@ def validate_values(data: dict, schema_dir: Path, errors: list[str], blockers: l
         if not mean and not reason:
             errors.append(f"{rid}: mean and missing_reason are both blank")
         outcome_id = row.get("outcome_id", "")
+        if not outcome_id:
+            blockers.append(f"{rid}: outcome candidate requires ontology review; reported definition remains preserved")
         if outcome_id:
             defined_outcome = ontology.get(outcome_id)
             if defined_outcome is None:
@@ -327,8 +382,6 @@ def validate_paper(folder: Path, schema_dir: Path | None = None) -> dict:
                 errors.append(f"{table}: paper_id={row.get('paper_id')!r} differs from directory {folder.name!r}")
     if len(data["papers"]) != 1:
         errors.append("single-paper folder must contain exactly one papers row")
-    errors.extend(validate_relations(data))
-    validate_values(data, schema_dir, errors, blockers, warnings)
 
     def check_file(value: str, context: str, base: Path = folder) -> bool:
         if not value.strip():
@@ -359,6 +412,22 @@ def validate_paper(folder: Path, schema_dir: Path | None = None) -> dict:
         if header != expected:
             errors.append(f"{table}.csv: sidecar header differs from v{SCHEMA_VERSION} contract")
         sidecars[table] = rows
+    scopes = sidecars["arm_scopes"]
+    errors.extend(validate_relations(data, scopes))
+    validate_values(data, schema_dir, errors, blockers, warnings, sidecars["observation_evidence"])
+    scope_map = {row.get("scope_id", ""): row for row in scopes}
+    for scope in scopes:
+        sid = scope.get("scope_id", "?")
+        if scope.get("paper_id") != folder.name:
+            errors.append(f"{sid}: scope paper_id differs from directory")
+        for field in ("scope_label", "source_definition", "source_pdf_page", "source_locator", "dependency_group_id"):
+            if not scope.get(field, "").strip():
+                blockers.append(f"{sid}: scope {field} missing")
+        if scope.get("review_status") not in REVIEW_STATUSES:
+            errors.append(f"{sid}: invalid scope review_status")
+        if scope.get("review_status") != "reviewed" or not scope.get("reviewer", "").strip():
+            blockers.append(f"{sid}: scope evidence not reviewed")
+        check_file(scope.get("evidence_image", ""), f"{sid}.scope.evidence_image")
     obs = {row.get("arm_observation_id", ""): row for row in data["arm_observations"]}
     evidences = sidecars["observation_evidence"]
     evidence_counts = Counter(row.get("arm_observation_id", "") for row in evidences)
@@ -381,6 +450,14 @@ def validate_paper(folder: Path, schema_dir: Path | None = None) -> dict:
                 blockers.append(f"{oid}.evidence.{field}: declaration missing")
         if ev.get("paper_id") != folder.name:
             errors.append(f"{oid}: evidence paper_id mismatch")
+        scope = scope_map.get(row.get("arm_id", ""))
+        if scope:
+            for field in ("statistic_level", "dependency_group_id"):
+                if ev.get(field) != scope.get(field):
+                    errors.append(f"{oid}: {field} differs from referenced scope")
+            warnings.append(f"{oid}: scope observation is retained separately and excluded from default pairing")
+        elif ev.get("statistic_level") in {"marginal_mean", "pooled_across_arms", "overall_mean"}:
+            blockers.append(f"{oid}: an across-arm aggregate must reference a documented arm_scope, not a complete treatment arm")
         if ev.get("review_status") != "reviewed" or not ev.get("reviewer", "").strip():
             blockers.append(f"{oid}: observation evidence not reviewed")
         for field in ("source_locator", "definition_id", "measurement_basis", "study_family_id", "sampling_event_id", "dependency_group_id"):
@@ -421,7 +498,7 @@ def validate_paper(folder: Path, schema_dir: Path | None = None) -> dict:
         acceptable_n_bases = {"independent_experimental_units"} | ({"observational_independent_units"} if include_observational else set())
         if row.get("n") and ev.get("n_basis") not in acceptable_n_bases:
             blockers.append(f"{oid}: n is not supported as independent experimental units")
-        if ev.get("statistic_level") in {"marginal_mean", "pooled_across_years", "other", "unclear"}:
+        if ev.get("statistic_level") in SCOPE_TYPES | {"other", "unclear"}:
             warnings.append(f"{oid}: {ev.get('statistic_level')} must remain separate from arm-by-year estimates")
         if ev.get("study_setting") in {"ex_situ_lab", "mixed", "unclear"}:
             blockers.append(f"{oid}: setting needs an explicit eligibility decision")
@@ -461,7 +538,7 @@ def validate_paper(folder: Path, schema_dir: Path | None = None) -> dict:
             errors.append(f"{sid}: invalid inventory source_kind")
         if entry.get("in_scope") not in {"yes", "no"}:
             errors.append(f"{sid}: in_scope must be yes/no")
-        if entry.get("coverage_status") not in {"complete", "partial", "unextracted", "out_of_scope"}:
+        if entry.get("coverage_status") not in COVERAGE_STATUSES:
             errors.append(f"{sid}: invalid coverage_status")
         if entry.get("review_status") not in REVIEW_STATUSES:
             errors.append(f"{sid}: invalid inventory review_status")
@@ -485,17 +562,32 @@ def validate_paper(folder: Path, schema_dir: Path | None = None) -> dict:
                 errors.append(f"{sid}/{oid}: inventory source page disagrees with observation")
             if entry.get("table_figure_id") != obs[oid].get("table_figure_id"):
                 errors.append(f"{sid}/{oid}: inventory table/figure disagrees with observation")
-        expected_count = number(entry.get("expected_observation_count", ""))
+        raw_count = entry.get("expected_observation_count", "").strip()
+        expected_count = number(raw_count)
+        unknown_count = raw_count in {"", "unknown"}
         if entry.get("in_scope") == "yes":
-            if expected_count is None or expected_count < 0 or not expected_count.is_integer():
+            no_mean = entry.get("coverage_status") in {"qualitative_only", "no_extractable_mean"}
+            if unknown_count and not entry.get("notes", "").strip():
+                blockers.append(f"{sid}: unknown expected count requires a source-grounded explanation")
+            if not unknown_count and (expected_count is None or expected_count < 0 or not expected_count.is_integer()):
                 errors.append(f"{sid}: in-scope expected_observation_count must be a nonnegative integer")
-            elif expected_count != len(ids):
+            elif not unknown_count and expected_count != len(ids):
                 blockers.append(f"{sid}: expected {int(expected_count)} observations but linked {len(ids)}")
-            if entry.get("coverage_status") != "complete" or entry.get("review_status") != "reviewed":
+            if no_mean:
+                if ids or (not unknown_count and expected_count != 0):
+                    errors.append(f"{sid}: qualitative/no-extractable-mean disposition must have zero linked observations and no positive expected count")
+                if not entry.get("notes", "").strip() or not entry.get("table_figure_id", "").strip():
+                    blockers.append(f"{sid}: no-mean disposition requires precise source location and explanation")
+                if entry.get("source_kind") == "figure_pending":
+                    errors.append(f"{sid}: pending numerical figure cannot be disposed as no extractable mean")
+                warnings.append(f"{sid}: no-mean coverage is a source-review declaration; it does not independently verify that numerical results are absent")
+            elif unknown_count:
+                blockers.append(f"{sid}: unknown expected observation count cannot establish numerical coverage")
+            if (not no_mean and entry.get("coverage_status") != "complete") or entry.get("review_status") != "reviewed":
                 blockers.append(f"{sid}: in-scope source not fully extracted/reviewed")
             if entry.get("source_kind") == "figure_pending":
                 blockers.append(f"{sid}: in-scope figure still pending")
-            if not ids:
+            if not ids and not no_mean:
                 blockers.append(f"{sid}: in-scope source has no linked observations")
         elif entry.get("coverage_status") != "out_of_scope" or not entry.get("notes", "").strip():
             blockers.append(f"{sid}: excluded source needs out_of_scope and explicit reason")
@@ -511,7 +603,9 @@ def validate_paper(folder: Path, schema_dir: Path | None = None) -> dict:
             errors.append(f"digitization_log: blank or duplicate digitization_id {did!r}")
     digit_map = {row.get("digitization_id", ""): row for row in digitizations}
     for ev in evidences:
-        if ev.get("source_kind") == "figure_digitized":
+        # A text/table mean may have its SD read from a graph. Keep its mean source
+        # category and still enforce the linked digitization's full evidence gate.
+        if ev.get("source_kind") == "figure_digitized" or ev.get("digitization_id"):
             record = digit_map.get(ev.get("digitization_id", ""))
             if record is None or ev.get("arm_observation_id") not in split_ids(record.get("arm_observation_ids", "")):
                 blockers.append(f"{ev.get('arm_observation_id')}: no matching digitization log")
@@ -522,8 +616,11 @@ def validate_paper(folder: Path, schema_dir: Path | None = None) -> dict:
         for oid in split_ids(record.get("arm_observation_ids", "")):
             if oid not in obs or evmap.get(oid, {}).get("digitization_id") != did:
                 errors.append(f"{did}: orphan digitization observation {oid}")
-            elif record.get("source_pdf_page") != obs[oid].get("source_pdf_page") or record.get("table_figure_id") != obs[oid].get("table_figure_id"):
+            elif evmap.get(oid, {}).get("source_kind") == "figure_digitized" and (record.get("source_pdf_page") != obs[oid].get("source_pdf_page") or record.get("table_figure_id") != obs[oid].get("table_figure_id")):
                 errors.append(f"{did}/{oid}: digitization source locator differs from observation")
+            elif evmap.get(oid, {}).get("source_kind") != "figure_digitized":
+                if not obs[oid].get("uncertainty_value") or record.get("error_bar_type") != obs[oid].get("uncertainty_type"):
+                    blockers.append(f"{did}/{oid}: mixed-source digitization requires matching numeric uncertainty and error-bar type")
         if not split_ids(record.get("arm_observation_ids", "")):
             blockers.append(f"{did}: digitization log has no linked observations")
         for field in ("tool", "tool_version", "source_pdf_page", "table_figure_id", "error_bar_notes", "first_reader", "independent_reader", "tolerance_rule"):
@@ -539,6 +636,101 @@ def validate_paper(folder: Path, schema_dir: Path | None = None) -> dict:
             blockers.append(f"{did}: independent digitization reader must be distinct")
         if record.get("review_status") != "reviewed" or record.get("independent_review_status") != "reviewed":
             blockers.append(f"{did}: digitization and independent reread not reviewed")
+
+    # Numeric chain: published mean and graph uncertainty may have separate sources.
+    # The bundle validator re-computes values from both original coordinate reads.
+    links = sidecars["observation_digitization_links"]
+    link_counts = Counter((row.get("arm_observation_id", ""), row.get("digitization_id", "")) for row in links)
+    for (oid, did), count in link_counts.items():
+        if count != 1 or oid not in obs or did not in digit_map or evmap.get(oid, {}).get("digitization_id") != did:
+            errors.append(f"digitization link {oid}/{did}: duplicate, orphan or mismatched reference")
+    bundle_values: dict[str, dict] = {}
+    checked_bundles: set[Path] = set()
+    for did, record in digit_map.items():
+        raw_file = record.get("data_file", "")
+        data_file = (folder / raw_file).resolve()
+        if not raw_file or not data_file.is_relative_to(folder) or data_file.name != "digitized_values.csv":
+            blockers.append(f"{did}: data_file must point to a complete coordinate bundle's digitized_values.csv")
+            continue
+        bundle_dir = data_file.parent
+        for field, basename in (("calibration_file", "calibration.json"), ("independent_read_file", "raw_points_independent.csv")):
+            if (folder / record.get(field, "")).resolve() != bundle_dir / basename:
+                errors.append(f"{did}: {field} must identify the frozen coordinate bundle's {basename}")
+        if bundle_dir not in checked_bundles:
+            checked_bundles.add(bundle_dir)
+            bundle_issues = validate_digitization_bundle(bundle_dir)
+            blockers.extend(f"{did}: {issue}" for issue in bundle_issues)
+            bundle_manifest, issues = load_json(bundle_dir / "bundle_manifest.json")
+            blockers.extend(f"{did}: {issue}" for issue in issues)
+            if bundle_manifest.get("paper_id") != folder.name:
+                errors.append(f"{did}: bundle paper_id differs from extraction")
+            paper_hash = data["papers"][0].get("source_pdf_sha256", "") if data["papers"] else ""
+            if not paper_hash or str(bundle_manifest.get("source_pdf_sha256", "")).lower() != paper_hash.lower():
+                errors.append(f"{did}: bundle PDF SHA differs from source paper")
+        _, rows, issues = read_csv(data_file)
+        errors.extend(issues)
+        ids = [row.get("point_id", "") for row in rows]
+        if "" in ids or len(ids) != len(set(ids)):
+            errors.append(f"{did}: bundle point_id must be nonblank and unique")
+        bundle_values[did] = {row.get("point_id", ""): row for row in rows}
+        for oid in split_ids(record.get("arm_observation_ids", "")):
+            if link_counts[(oid, did)] != 1:
+                blockers.append(f"{did}/{oid}: exactly one observation_digitization_links row required")
+    for link in links:
+        oid, did = link.get("arm_observation_id", ""), link.get("digitization_id", "")
+        point = bundle_values.get(did, {}).get(link.get("point_id", ""))
+        if point is None:
+            blockers.append(f"{did}/{oid}: digitized point_id not found")
+            continue
+        row, ev = obs.get(oid, {}), evmap.get(oid, {})
+        record = digit_map.get(did, {})
+        if point.get("source_pdf_page") != record.get("source_pdf_page") or point.get("table_figure_id") != record.get("table_figure_id"):
+            errors.append(f"{did}/{oid}: point source locator disagrees with digitization log")
+        if point.get("first_reader") != record.get("first_reader") or point.get("independent_reader") != record.get("independent_reader"):
+            errors.append(f"{did}/{oid}: log readers disagree with the frozen coordinate readers")
+        if "digitized" in {link.get("mean_source"), link.get("uncertainty_source")}:
+            core_year, graph_year = number(row.get("measurement_year", "")), number(point.get("year", ""))
+            if core_year is not None and (graph_year is None or core_year != graph_year):
+                errors.append(f"{did}/{oid}: graph year differs from the core measurement year")
+            if ev.get("statistic_level") == "pooled_across_years" and graph_year is not None:
+                blockers.append(f"{did}/{oid}: a single-year graph cannot supply a pooled-across-years mean or SD")
+        factor = number(link.get("graph_to_reported_factor", ""))
+        if factor is None or factor <= 0:
+            errors.append(f"{did}/{oid}: graph_to_reported_factor must be finite and positive")
+            continue
+        for source_field, core_field, point_field, status_field, scale_field in (
+            ("mean_source", "mean_value", "mean_value", "mean_status", "value_scale"),
+            ("uncertainty_source", "uncertainty_value", "sd_value", "sd_status", "uncertainty_scale"),
+        ):
+            source = link.get(source_field, "")
+            if source not in {"printed", "digitized", "unavailable"}:
+                errors.append(f"{did}/{oid}: invalid {source_field}")
+                continue
+            if source == "unavailable":
+                if row.get(core_field, "").strip():
+                    errors.append(f"{did}/{oid}: unavailable {source_field} cannot carry a core value")
+                blockers.append(f"{did}/{oid}: {source_field} remains unavailable")
+            elif source == "printed":
+                if not row.get(core_field, "").strip():
+                    blockers.append(f"{did}/{oid}: printed {source_field} lacks its transcribed core value")
+            else:
+                if point.get(status_field) != "cross_read_agree" or number(point.get(point_field, "")) is None:
+                    blockers.append(f"{did}/{oid}: {source_field} lacks an agreed independent coordinate reading")
+                    continue
+                if core_field == "uncertainty_value" and row.get("uncertainty_type") != "SD":
+                    errors.append(f"{did}/{oid}: bundle sd_value can only populate an explicitly reported SD")
+                conversion = number(row.get("unit_conversion_factor", "")) if ev.get(scale_field) == "standard" else 1.0
+                expected = number(point[point_field]) * factor
+                if conversion is None or conversion <= 0:
+                    blockers.append(f"{did}/{oid}: positive reported-to-standard conversion required")
+                    continue
+                actual = number(row.get(core_field, ""))
+                if actual is None or not math.isclose(actual, expected * conversion, rel_tol=1e-8, abs_tol=1e-10):
+                    errors.append(f"{did}/{oid}: core {core_field} differs from agreed graph value at declared scale")
+        if ev.get("source_kind") == "figure_digitized" and link.get("mean_source") != "digitized":
+            errors.append(f"{did}/{oid}: figure_digitized mean requires mean_source=digitized")
+        if ev.get("source_kind") in {"text", "table", "figure_printed"} and link.get("mean_source") != "printed":
+            errors.append(f"{did}/{oid}: printed mean source must remain printed in digitization link")
 
     indexed = {table: {row.get(PRIMARY_KEYS[table], ""): row for row in data[table]} for table in TABLES}
     metadata: dict[tuple[str, str, str], dict] = {}
@@ -583,7 +775,7 @@ def validate_paper(folder: Path, schema_dir: Path | None = None) -> dict:
         for rid, row in indexed[table].items():
             required_fields = {field for field in fields if row.get(field, "").strip()}
             if table == "experiments":
-                required_fields.add("study_design_setting")
+                required_fields.update({"study_design_setting", "start_year"})
             if table == "arm_observations":
                 required_fields.add("definition_id")
                 # Pooled means and genuinely unreported timing must remain blank.
@@ -636,6 +828,15 @@ def validate_paper(folder: Path, schema_dir: Path | None = None) -> dict:
             errors.append("paper_review: invalid review_status")
         if review.get("review_status") != "reviewed" or not str(review.get("reviewer", "")).strip():
             blockers.append("paper_review: final source-review declaration missing")
+        independent_status = review.get("independent_review_status")
+        if independent_status not in REVIEW_STATUSES:
+            errors.append("paper_review: invalid independent_review_status")
+        if independent_status == "reviewed":
+            independent_reviewer = str(review.get("independent_reviewer", "")).strip()
+            if not independent_reviewer or independent_reviewer == str(review.get("reviewer", "")).strip():
+                errors.append("paper_review: independent reviewer must be identified and distinct from extraction reviewer")
+        else:
+            warnings.append("Independent source review is pending/unresolved; model reread is a separate declaration.")
         pending = review.get("pending_items")
         if not isinstance(pending, list) or any(not isinstance(item, str) for item in pending):
             errors.append("paper_review.pending_items: must be a string array")
@@ -651,7 +852,7 @@ def validate_paper(folder: Path, schema_dir: Path | None = None) -> dict:
     page_count = review.get("pdf_page_count")
     if type(page_count) is int and page_count > 0:
         located_rows = [("arm_observations", row) for row in data["arm_observations"]]
-        located_rows.extend((name, row) for name in ("source_inventory", "digitization_log", "metadata_evidence") for row in sidecars[name])
+        located_rows.extend((name, row) for name in ("source_inventory", "digitization_log", "metadata_evidence", "arm_scopes") for row in sidecars[name])
         for table, row in located_rows:
             raw_pages = row.get("source_pdf_page", "")
             if not raw_pages:
@@ -693,12 +894,25 @@ def validate_paper(folder: Path, schema_dir: Path | None = None) -> dict:
         "structure_valid": not errors,
         "extraction_complete": not errors and not blockers,
         "source_accuracy_verified": False, "analysis_ready": False,
+        "model_review_status": review.get("review_status", "pending"),
+        "independent_review_status": review.get("independent_review_status", "pending"),
         "verification_boundary": "Checks validate syntax, relationships, evidence-file presence and review declarations only. They do not reread PDF pixels, validate a digitization's numerical accuracy, or approve an analysis dataset.",
     }
 
 
 def report_exit_code(report: dict) -> int:
     return 2 if report["errors"] else 3 if not report["extraction_complete"] else 0
+
+
+def new_validation_report(path: Path, input_dir: Path, schema_dir: Path) -> Path:
+    """Allow only named new self-check JSON files at the paper root, never sources."""
+    path = path.expanduser().resolve()
+    folder = input_dir.expanduser().resolve()
+    if path.is_relative_to(folder):
+        if path.parent != folder or not re.fullmatch(r"validation_[A-Za-z0-9_.-]+\.json", path.name) or path.name.casefold() == "validation_after_run.json":
+            raise ValueError("Inside input-dir, only new validation_<name>.json at its root is allowed; validation_after_run.json is reserved for the runner")
+        return new_file(path, inputs=(schema_dir,))
+    return new_file(path, inputs=(folder, schema_dir))
 
 
 def main() -> int:
@@ -710,7 +924,7 @@ def main() -> int:
     if not args.input_dir.is_dir():
         parser.error("input-dir does not exist")
     try:
-        output = new_file(args.output_report, inputs=(args.input_dir, args.schema_dir))
+        output = new_validation_report(args.output_report, args.input_dir, args.schema_dir)
         report = validate_paper(args.input_dir, args.schema_dir)
         write_json_exclusive(output, report)
     except (OSError, ValueError) as exc:

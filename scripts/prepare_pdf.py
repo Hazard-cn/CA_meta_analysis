@@ -49,7 +49,7 @@ def prepare_pdf(pdf, output_dir, dpi=180):
                           "visual_review_status": "pending"})
     if sha256(pdf) != source_hash:
         raise RuntimeError("PDF准备期间来源文件发生变化，停止交付")
-    manifest = {"schema_version": "2.1", "pdf": str(pdf), "pdf_sha256": source_hash,
+    manifest = {"schema_version": "2.2", "pdf": str(pdf), "pdf_sha256": source_hash,
                 "page_count": len(pages), "dpi": dpi, "pages": pages,
                 "rendering_complete": True, "visual_review_complete": False,
                 "source_accuracy_verified": False, "analysis_ready": False}

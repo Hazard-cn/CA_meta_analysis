@@ -10,10 +10,12 @@ import csv
 import json
 from pathlib import Path
 
-SCHEMA_VERSION = "2.1"
+SCHEMA_VERSION = "2.2"
 TABLES = ("papers", "experiments", "treatment_arms", "comparisons", "arm_observations")
 PRIMARY_KEYS = dict(zip(TABLES, ("paper_id", "experiment_id", "arm_id", "comparison_id", "arm_observation_id")))
 SIDECAR_HEADERS = {
+    "observation_digitization_links": "arm_observation_id,digitization_id,point_id,mean_source,uncertainty_source,graph_to_reported_factor,notes".split(","),
+    "arm_scopes": "scope_id,paper_id,experiment_id,scope_type,scope_label,member_arm_ids,averaged_over_factors,statistic_level,source_definition,source_pdf_page,source_locator,evidence_image,dependency_group_id,review_status,reviewer".split(","),
     "observation_evidence": "arm_observation_id,paper_id,source_kind,source_locator,evidence_image,review_status,reviewer,value_scale,uncertainty_scale,uncertainty_unit,n_basis,statistic_level,definition_id,measurement_basis,study_setting,study_family_id,sampling_event_id,dependency_group_id,missing_reason_standard,cross_source_checked,digitization_id".split(","),
     "source_inventory": "source_id,paper_id,source_pdf_page,table_figure_id,source_kind,outcome_family,in_scope,expected_observation_count,arm_observation_ids,coverage_status,evidence_image,review_status,notes".split(","),
     "digitization_log": "digitization_id,paper_id,arm_observation_ids,tool,tool_version,source_pdf_page,table_figure_id,evidence_image,calibration_file,legend_mapping_file,data_file,error_bar_type,error_bar_notes,first_reader,independent_reader,independent_read_file,independent_review_status,tolerance_rule,review_status,notes".split(","),
@@ -22,6 +24,8 @@ SIDECAR_HEADERS = {
 CHANGE_LOG_HEADER = "source_version,table,record_id,field,old_value,new_value,source_pdf_page,table_figure_id,reason,review_status".split(",")
 SOURCE_KINDS = {"table", "text", "figure_printed", "figure_digitized", "figure_pending"}
 REVIEW_STATUSES = {"pending", "reviewed", "unresolved"}
+SCOPE_TYPES = {"marginal_mean", "pooled_across_arms", "pooled_across_years", "overall_mean"}
+COVERAGE_STATUSES = {"complete", "partial", "unextracted", "out_of_scope", "qualitative_only", "no_extractable_mean"}
 MISSING_REASONS = {"not_reported", "not_applicable", "unclear", "figure_not_digitized", "not_extractable", "author_contact_pending"}
 OBS_ENUMS = {
     "source_kind": SOURCE_KINDS,
@@ -29,7 +33,7 @@ OBS_ENUMS = {
     "value_scale": {"reported", "standard"},
     "uncertainty_scale": {"reported", "standard", "none"},
     "n_basis": {"independent_experimental_units", "observational_independent_units", "subsamples", "repeated_measurements", "not_reported", "unclear"},
-    "statistic_level": {"arm_mean", "marginal_mean", "interaction_cell", "pooled_across_years", "other", "unclear"},
+    "statistic_level": {"arm_mean", "marginal_mean", "interaction_cell", "pooled_across_years", "pooled_across_arms", "overall_mean", "other", "unclear"},
     "study_setting": {"field_in_situ", "field_sampled_lab_analyzed", "ex_situ_lab", "mixed", "unclear"},
     "missing_reason_standard": MISSING_REASONS,
     "cross_source_checked": {"yes", "no"},
@@ -52,6 +56,8 @@ PAPER_REVIEW_TEMPLATE = {
     "metadata_review_complete": False,
     "review_status": "pending",
     "reviewer": "",
+    "independent_review_status": "pending",
+    "independent_reviewer": "",
     "scope_outcome_families": [],
     "pending_items": ["Populate the inventory and review source pages before claiming completion."],
     "notes": "Completion statements are declarations; source_accuracy_verified and analysis_ready remain false.",
@@ -72,6 +78,6 @@ def create_templates(destination: Path) -> None:
 if __name__ == "__main__":
     import argparse
     from path_safety import new_directory
-    parser = argparse.ArgumentParser(description="Create the v2.1 sidecar templates in a new directory.")
+    parser = argparse.ArgumentParser(description="Create the v2.2 sidecar templates in a new directory.")
     parser.add_argument("--output-dir", type=Path, required=True)
     create_templates(new_directory(parser.parse_args().output_dir))

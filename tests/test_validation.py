@@ -12,9 +12,9 @@ from pathlib import Path
 
 PACKAGE = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(PACKAGE / "scripts"))
-from evidence_contract import METADATA_FIELDS, PAPER_REVIEW_TEMPLATE, SIDECAR_HEADERS, TABLES
+from evidence_contract import METADATA_FIELDS, PAPER_REVIEW_TEMPLATE, SCHEMA_VERSION, SIDECAR_HEADERS, TABLES
 from merge_validate import merge
-from validate_extraction import read_csv, validate_paper, write_json_exclusive
+from validate_extraction import new_validation_report, read_csv, validate_paper, write_json_exclusive
 
 
 def csv_write(path, headers, rows):
@@ -74,6 +74,8 @@ def complete_fixture(parent: Path, paper_id="A9999") -> Path:
         arm_observation_ids=oid, coverage_status="complete", evidence_image=image, review_status="reviewed")
     csv_write(folder / "source_inventory.csv", SIDECAR_HEADERS["source_inventory"], [inventory])
     csv_write(folder / "digitization_log.csv", SIDECAR_HEADERS["digitization_log"], [])
+    csv_write(folder / "arm_scopes.csv", SIDECAR_HEADERS["arm_scopes"], [])
+    csv_write(folder / "observation_digitization_links.csv", SIDECAR_HEADERS["observation_digitization_links"], [])
     metadata = []
     keys = {"experiments": "experiment_id", "treatment_arms": "arm_id", "arm_observations": "arm_observation_id"}
     for table, fields in METADATA_FIELDS.items():
@@ -156,7 +158,8 @@ class ValidationTests(unittest.TestCase):
             (self.paper / record[field]).write_text("synthetic separate evidence", encoding="utf-8")
         csv_write(self.paper / "digitization_log.csv", SIDECAR_HEADERS["digitization_log"], [record])
         report = self.report()
-        self.assertTrue(report["extraction_complete"], report)
+        self.assertFalse(report["extraction_complete"], report)
+        self.assertTrue(any("coordinate bundle" in issue for issue in report["blockers"]))
         modify(self.paper, "digitization_log", "independent_reader", "reader1")
         self.assertFalse(self.report()["extraction_complete"])
 
@@ -331,7 +334,7 @@ class ValidationTests(unittest.TestCase):
         self.assertFalse(report["exported"])
 
     def test_missing_expected_paper_cannot_disappear_from_batch(self):
-        (self.paper.parent / "batch_preparation.json").write_text(json.dumps({"schema_version": "2.1",
+        (self.paper.parent / "batch_preparation.json").write_text(json.dumps({"schema_version": SCHEMA_VERSION,
             "papers": [{"paper_id": "A9999", "folder": "A9999"}, {"paper_id": "A9998", "folder": "A9998"}]}), encoding="utf-8")
         report = merge(self.paper.parent, self.base / "missing_paper", PACKAGE / "codebook")
         self.assertFalse(report["extraction_complete"])
@@ -378,6 +381,206 @@ class ValidationTests(unittest.TestCase):
         report = self.report()
         self.assertTrue(report["structure_valid"], report)
         self.assertTrue(any("ontology extension" in issue for issue in report["blockers"]))
+
+    def test_candidate_triple_blank_is_a_structural_draft(self):
+        for field in ("outcome_id", "outcome_domain", "outcome_name_standard"):
+            modify(self.paper, "arm_observations", field, "")
+        report = self.report()
+        self.assertTrue(report["structure_valid"], report)
+        self.assertTrue(any("candidate requires ontology" in issue for issue in report["blockers"]))
+
+    def test_pending_figure_can_leave_unperformed_method_quality_blank(self):
+        for field, value in (("mean_value", ""), ("extraction_method", ""), ("data_quality_code", ""),
+                             ("missing_reason", "not_extractable"), ("data_location_type", "figure")):
+            modify(self.paper, "arm_observations", field, value)
+        modify(self.paper, "observation_evidence", "source_kind", "figure_pending")
+        modify(self.paper, "observation_evidence", "missing_reason_standard", "figure_not_digitized")
+        modify(self.paper, "source_inventory", "source_kind", "figure_pending")
+        report = self.report()
+        self.assertTrue(report["structure_valid"], report)
+        self.assertFalse(report["extraction_complete"])
+        modify(self.paper, "arm_observations", "mean_value", "3")
+        self.assertFalse(self.report()["structure_valid"])
+
+    def test_unknown_start_year_needs_field_specific_source_evidence(self):
+        modify(self.paper, "experiments", "start_year", "")
+        header, rows, _ = read_csv(self.paper / "metadata_evidence.csv")
+        entry = next(row for row in rows if row["table"] == "experiments" and row["field"] == "start_year")
+        entry.update(normalized_value="", reported_value="not reported", definition="The paper gives relative trial years, not a calendar establishment year.")
+        csv_write(self.paper / "metadata_evidence.csv", header, rows)
+        self.assertTrue(self.report()["extraction_complete"], self.report())
+        csv_write(self.paper / "metadata_evidence.csv", header, [row for row in rows if row is not entry])
+        report = self.report()
+        self.assertTrue(report["structure_valid"], report)
+        self.assertTrue(any("start_year: traceable" in issue for issue in report["blockers"]))
+
+    def test_unknown_numeric_count_cannot_be_declared_complete(self):
+        modify(self.paper, "source_inventory", "expected_observation_count", "unknown")
+        modify(self.paper, "source_inventory", "notes", "The source does not enumerate the number of unshown results.")
+        report = self.report()
+        self.assertTrue(report["structure_valid"], report)
+        self.assertTrue(any("unknown expected observation count" in issue for issue in report["blockers"]))
+
+    def test_qualitative_coverage_is_reviewable_but_cannot_hide_linked_values(self):
+        header, rows, _ = read_csv(self.paper / "source_inventory.csv")
+        extra = dict(rows[0], source_id="SRC2", expected_observation_count="unknown", arm_observation_ids="",
+                     coverage_status="qualitative_only", notes="Text reports direction only, explicitly says values are not shown.")
+        csv_write(self.paper / "source_inventory.csv", header, rows + [extra])
+        self.assertTrue(self.report()["extraction_complete"], self.report())
+        modify(self.paper, "source_inventory", "arm_observation_ids", "A9999-O1", 1)
+        self.assertTrue(any("zero linked" in issue for issue in self.report()["errors"]))
+
+    def scope_fixture(self, scope_type="marginal_mean"):
+        sid = "A9999-SCOPE1"
+        members = ["A9999-T"] if scope_type == "pooled_across_years" else ["A9999-T", "A9999-C"]
+        scope = dict(scope_id=sid, paper_id="A9999", experiment_id="A9999-E1", scope_type=scope_type,
+                     scope_label="Explicit published aggregate", member_arm_ids=json.dumps(members),
+                     averaged_over_factors=json.dumps(["year" if scope_type == "pooled_across_years" else "residue"]),
+                     statistic_level=scope_type, source_definition="Source averages over the listed factor levels; not a complete treatment cell.",
+                     source_pdf_page="1", source_locator="Table 1", evidence_image="source/pages/page_0001.png",
+                     dependency_group_id="D1", review_status="reviewed", reviewer="synthetic-reviewer")
+        csv_write(self.paper / "arm_scopes.csv", SIDECAR_HEADERS["arm_scopes"], [scope])
+        modify(self.paper, "arm_observations", "arm_id", sid)
+        modify(self.paper, "observation_evidence", "statistic_level", scope_type)
+        return sid
+
+    def test_scope_observation_enters_core_without_fake_arm_and_merges(self):
+        sid = self.scope_fixture()
+        report = self.report()
+        self.assertTrue(report["extraction_complete"], report)
+        self.assertNotIn(sid, {row["arm_id"] for row in read_csv(self.paper / "treatment_arms.csv")[1]})
+        batch = merge(self.paper.parent, self.base / "scoped_merge", PACKAGE / "codebook")
+        self.assertTrue(batch["exported"], batch)
+        self.assertEqual(read_csv(self.base / "scoped_merge" / "arm_scopes.csv")[1][0]["scope_id"], sid)
+
+    def test_scope_rejects_bad_members_comparison_reference_and_dependency(self):
+        sid = self.scope_fixture()
+        modify(self.paper, "arm_scopes", "member_arm_ids", '["A9999-T","A9998-C"]')
+        self.assertTrue(any("same paper/experiment" in issue for issue in self.report()["errors"]))
+        self.scope_fixture()
+        modify(self.paper, "comparisons", "treatment_arm_id", sid)
+        self.assertTrue(any("invalid foreign key" in issue for issue in self.report()["errors"]))
+        modify(self.paper, "comparisons", "treatment_arm_id", "A9999-T")
+        modify(self.paper, "arm_scopes", "dependency_group_id", "different")
+        self.assertTrue(any("differs from referenced scope" in issue for issue in self.report()["errors"]))
+
+    def test_scope_pooled_single_arm_and_collision(self):
+        self.scope_fixture("pooled_across_years")
+        self.assertTrue(self.report()["extraction_complete"], self.report())
+        modify(self.paper, "arm_scopes", "scope_id", "A9999-T")
+        modify(self.paper, "arm_observations", "arm_id", "A9999-T")
+        self.assertTrue(any("collides" in issue for issue in self.report()["errors"]))
+
+    def test_safe_selfcheck_only_allows_new_named_root_json(self):
+        safe = new_validation_report(self.paper / "validation_selfcheck01.json", self.paper, PACKAGE / "codebook")
+        write_json_exclusive(safe, {"synthetic": True})
+        with self.assertRaises(FileExistsError):
+            new_validation_report(safe, self.paper, PACKAGE / "codebook")
+        for path in (self.paper / "source" / "validation_selfcheck.json", self.paper / "arm_observations.csv",
+                     self.paper / "paper_review.json", self.paper / "validation_after_run.json"):
+            with self.subTest(path=path), self.assertRaises(ValueError):
+                new_validation_report(path, self.paper, PACKAGE / "codebook")
+
+    def test_model_review_does_not_set_independent_review(self):
+        report = self.report()
+        self.assertEqual(report["model_review_status"], "reviewed")
+        self.assertEqual(report["independent_review_status"], "pending")
+        self.assertFalse(report["source_accuracy_verified"])
+        review = json.loads((self.paper / "paper_review.json").read_text())
+        review.update(independent_review_status="reviewed", independent_reviewer=review["reviewer"])
+        (self.paper / "paper_review.json").write_text(json.dumps(review), encoding="utf-8")
+        self.assertFalse(self.report()["structure_valid"])
+
+    def digitization_fixture(self, printed_mean=False, second_upper="78"):
+        from digitize_from_points import POINT_FIELDS, create_bundle, digest
+        raw = self.base / "synthetic_coordinates"
+        raw.mkdir()
+        (raw / "panel.png").write_bytes(b"SYNTHETIC COORDINATE GEOMETRY FIXTURE; NOT SOURCE PIXELS")
+        panel = dict(panel_id="P1", image="panel.png", sha256=digest(raw / "panel.png"),
+                     width=200, height=200, anchors=[{"x": 0, "y": 100, "value": 0},
+                     {"x": 100, "y": 100, "value": 0}, {"x": 0, "y": 0, "value": 100}],
+                     legend=[{"series_id": "S1"}], crop="synthetic", outcome="grain_yield", unit="kg ha-1",
+                     source_pdf_page="1", table_figure_id="Figure 1", pixel_error=1)
+        cal = {"paper_id": "A9999", "source_pdf_sha256": "0" * 64, "panels": [panel]}
+        for name in ("first.json", "second.json"):
+            (raw / name).write_text(json.dumps(cal), encoding="utf-8")
+        first = dict.fromkeys(POINT_FIELDS, "")
+        first.update(panel_id="P1", series_id="S1", year="2020", reader_id="reader1", x="50", mean_y="80",
+                     upper_y="78", mean_status="readable", error_status="readable", error_bar_type="SD")
+        csv_write(raw / "first.csv", POINT_FIELDS, [first])
+        csv_write(raw / "second.csv", POINT_FIELDS, [dict(first, reader_id="reader2", upper_y=second_upper)])
+        bundle = self.paper / "figure_bundle"
+        create_bundle(raw / "first.json", raw / "first.csv", bundle, raw / "second.csv", raw / "second.json")
+        values = read_csv(bundle / "digitized_values.csv")[1][0]
+        for field, value in (("mean_value", "23" if printed_mean else values["mean_value"]),
+                             ("value_raw", "23" if printed_mean else values["mean_value"]),
+                             ("uncertainty_type", "SD"), ("uncertainty_value", values["sd_value"]),
+                             ("data_location_type", "text" if printed_mean else "figure"),
+                             ("table_figure_id", "Text paragraph" if printed_mean else "Figure 1"),
+                             ("extraction_method", "direct_text" if printed_mean else "digitized_figure")):
+            modify(self.paper, "arm_observations", field, value)
+        for field, value in (("source_kind", "text" if printed_mean else "figure_digitized"), ("digitization_id", "DG1"),
+                             ("uncertainty_scale", "reported"), ("uncertainty_unit", "kg ha-1")):
+            modify(self.paper, "observation_evidence", field, value)
+        modify(self.paper, "source_inventory", "source_kind", "text" if printed_mean else "figure_digitized")
+        modify(self.paper, "source_inventory", "table_figure_id", "Text paragraph" if printed_mean else "Figure 1")
+        log = dict.fromkeys(SIDECAR_HEADERS["digitization_log"], "")
+        log.update(digitization_id="DG1", paper_id="A9999", arm_observation_ids="A9999-O1", tool="calibrated-pixel-reader",
+                   tool_version="2.2.0", source_pdf_page="1", table_figure_id="Figure 1", evidence_image="figure_bundle/panel.png",
+                   calibration_file="figure_bundle/calibration.json", legend_mapping_file="figure_bundle/calibration.json",
+                   data_file="figure_bundle/digitized_values.csv", error_bar_type="SD", error_bar_notes="Synthetic SD cap minus bar top",
+                   first_reader="reader1", independent_reader="reader2", independent_read_file="figure_bundle/raw_points_independent.csv",
+                   independent_review_status="reviewed", tolerance_rule="Frozen pixel error tolerance", review_status="reviewed")
+        csv_write(self.paper / "digitization_log.csv", SIDECAR_HEADERS["digitization_log"], [log])
+        link = dict(arm_observation_id="A9999-O1", digitization_id="DG1", point_id=values["point_id"],
+                    mean_source="printed" if printed_mean else "digitized", uncertainty_source="digitized",
+                    graph_to_reported_factor="1", notes="Synthetic correspondence, never a source-accuracy claim")
+        csv_write(self.paper / "observation_digitization_links.csv", SIDECAR_HEADERS["observation_digitization_links"], [link])
+        return bundle
+
+    def test_actual_coordinate_bundle_is_recomputed_and_core_numbers_checked(self):
+        bundle = self.digitization_fixture()
+        self.assertTrue(self.report()["extraction_complete"], self.report())
+        modify(self.paper, "arm_observations", "mean_value", "999")
+        self.assertTrue(any("core mean_value differs" in issue for issue in self.report()["errors"]))
+        modify(self.paper, "arm_observations", "mean_value", "20")
+        with (bundle / "raw_points_independent.csv").open("a", encoding="utf-8") as handle:
+            handle.write("changed")
+        report = self.report()
+        self.assertFalse(report["extraction_complete"])
+        self.assertTrue(any("changed bundle file" in issue for issue in report["blockers"]))
+
+    def test_printed_mean_kept_while_graph_sd_uses_graph_bar_top(self):
+        self.digitization_fixture(printed_mean=True)
+        report = self.report()
+        self.assertTrue(report["extraction_complete"], report)
+        row = read_csv(self.paper / "arm_observations.csv")[1][0]
+        self.assertEqual(row["mean_value"], "23")
+        self.assertEqual(row["uncertainty_value"], "2")
+        modify(self.paper, "arm_observations", "uncertainty_value", "5")
+        self.assertTrue(any("core uncertainty_value differs" in issue for issue in self.report()["errors"]))
+
+    def test_disagreeing_graph_sd_cannot_be_passed_by_reviewed_labels(self):
+        self.digitization_fixture(second_upper="50")
+        report = self.report()
+        self.assertFalse(report["extraction_complete"])
+        self.assertTrue(any("agreed independent coordinate" in issue for issue in report["blockers"]))
+
+    def test_single_year_graph_sd_does_not_describe_pooled_mean(self):
+        self.digitization_fixture(printed_mean=True)
+        modify(self.paper, "observation_evidence", "statistic_level", "pooled_across_years")
+        self.assertTrue(any("single-year graph" in issue for issue in self.report()["blockers"]))
+
+    def test_graph_year_and_scale_factor_are_checked(self):
+        self.digitization_fixture()
+        modify(self.paper, "arm_observations", "measurement_year", "2021")
+        self.assertTrue(any("graph year differs" in issue for issue in self.report()["errors"]))
+        modify(self.paper, "arm_observations", "measurement_year", "2020")
+        modify(self.paper, "observation_digitization_links", "graph_to_reported_factor", "100")
+        self.assertTrue(any("core mean_value differs" in issue for issue in self.report()["errors"]))
+        modify(self.paper, "arm_observations", "mean_value", "2000")
+        modify(self.paper, "arm_observations", "uncertainty_value", "200")
+        self.assertTrue(self.report()["extraction_complete"], self.report())
 
 
 if __name__ == "__main__":

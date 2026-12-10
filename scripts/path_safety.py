@@ -1,4 +1,4 @@
-"""Output guards shared by the standalone v2.1 commands."""
+"""Output guards shared by the standalone v2.2 commands."""
 from pathlib import Path
 
 

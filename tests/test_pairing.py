@@ -74,14 +74,36 @@ def fixture():
 
 
 def export_fixture(directory, data):
-    tables, evidence, metadata = data
+    tables, evidence, metadata = data[:3]
+    scopes = data[3] if len(data) > 3 else None
     directory.mkdir()
-    for name, rows in [*tables.items(), ('observation_evidence', evidence), ('metadata_evidence', metadata)]:
-        fields = list(dict.fromkeys(k for row in rows for k in row))
+    datasets = [*tables.items(), ('observation_evidence', evidence), ('metadata_evidence', metadata)]
+    if scopes is not None:
+        datasets.append(('arm_scopes', scopes))
+    for name, rows in datasets:
+        fields = list(dict.fromkeys(k for row in rows for k in row)) or builder.CORE_REQUIRED.get(name, [])
         with (directory / f'{name}.csv').open('w', encoding='utf-8-sig', newline='') as handle:
             writer = csv.DictWriter(handle, fieldnames=fields)
             writer.writeheader()
             writer.writerows(rows)
+
+
+def scope_fixture():
+    tables, evidence, metadata = fixture()
+    scopes = []
+    for index, aid in enumerate(('T1', 'C1')):
+        sid = f'P1-SCOPE-{index + 1}'
+        scopes.append(dict(scope_id=sid, paper_id='P1', experiment_id='E1', scope_type='pooled_across_years',
+                           scope_label=f'{aid} source-reported multi-year mean', member_arm_ids=json.dumps([aid]),
+                           averaged_over_factors=json.dumps(['measurement_year']), statistic_level='pooled_across_years',
+                           source_definition='Author-reported multi-year grain yield; exact averaging weights not stated',
+                           source_pdf_page='4', source_locator='Table 1 summary', evidence_image='source/page_0004.png',
+                           dependency_group_id='DG1', review_status='reviewed', reviewer='test-reviewer'))
+        tables['arm_observations'][index].update(arm_id=sid, measurement_year='', season_label='source pooled summary',
+                                               measurement_start_date='', measurement_end_date='')
+        evidence[index]['statistic_level'] = 'pooled_across_years'
+    tables['comparisons'] = []
+    return tables, evidence, metadata, scopes
 
 
 class PairingTests(unittest.TestCase):
@@ -325,6 +347,14 @@ class PairingTests(unittest.TestCase):
         rows, _ = self.pair(data)
         self.assert_unselected(rows)
 
+    def test_digitized_review_labels_alone_never_select_a_pair(self):
+        data = fixture()
+        for ev in data[1]:
+            ev.update(source_kind='figure_digitized', digitization_id='D1', evidence_image='source/page.png')
+        rows, audits = self.pair(data)
+        self.assert_unselected(rows)
+        self.assertIn('does not independently validate the digitization bundle', audits[0]['reason'])
+
     def test_run_exclusively_creates_output_and_preserves_source(self):
         with temporary_directory() as tmp:
             base = Path(tmp)
@@ -335,7 +365,7 @@ class PairingTests(unittest.TestCase):
             self.assertFalse(summary['analysis_ready'])
             self.assertFalse(summary['effect_estimation_performed'])
             self.assertEqual({p.name: p.read_bytes() for p in src.iterdir()}, before)
-            self.assertEqual({p.name for p in dest.iterdir()}, {'observations.csv', 'pairing_review.csv', 'build_summary.json'})
+            self.assertEqual({p.name for p in dest.iterdir()}, {'observations.csv', 'pairing_review.csv', 'pairing_exclusions.csv', 'build_summary.json'})
             output_before = {p.name: p.read_bytes() for p in dest.iterdir()}
             with self.assertRaises(FileExistsError):
                 builder.run(src, dest)
@@ -384,6 +414,109 @@ class PairingTests(unittest.TestCase):
                                     cwd=tmp, capture_output=True, text=True)
             self.assertEqual(result.returncode, 2)
             self.assertEqual(target.read_text(encoding='utf-8'), 'do not overwrite')
+
+    def test_scope_contract_matches_shared_contract(self):
+        from evidence_contract import SIDECAR_HEADERS, OBS_ENUMS
+        self.assertEqual(builder.SCOPE_FIELDS, SIDECAR_HEADERS['arm_scopes'])
+        self.assertTrue(builder.SCOPE_STATISTIC_LEVELS <= OBS_ENUMS['statistic_level'])
+
+    def test_scope_observations_resolve_fk_without_fabricated_treatment_arms(self):
+        data = scope_fixture()
+        indexes, by_arm = builder.prepare_inputs(*data)
+        self.assertEqual(set(indexes['treatment_arms']), {'T1', 'C1'})
+        self.assertEqual(set(indexes['arm_scopes']), {'P1-SCOPE-1', 'P1-SCOPE-2'})
+        for items in by_arm.values():
+            self.assertNotIn('observation arm relationship invalid', items[0]['reasons'])
+            self.assertEqual(items[0]['values'], {})
+        rows, audit = self.pair(data)
+        self.assertEqual((rows, audit), ([], []))
+        exclusions = builder.pairing_exclusions(*data)
+        self.assertEqual({r['arm_observation_id'] for r in exclusions}, {'OT1', 'OC1'})
+        self.assertTrue(all(r['pairing_status'] == 'excluded_aggregate_scope' for r in exclusions))
+        self.assertEqual(json.loads(exclusions[0]['comparison_ids']), [])
+        provenance = json.loads(exclusions[0]['scope_provenance_json'])
+        self.assertEqual(provenance['dependency_group_id'], 'DG1')
+        self.assertEqual(json.loads(provenance['averaged_over_factors']), ['measurement_year'])
+
+    def test_scope_comparison_never_selects_or_cross_pairs_seasons(self):
+        data = scope_fixture()
+        for right in ('P1-SCOPE-2', 'C1'):
+            with self.subTest(control=right):
+                data[0]['comparisons'] = [dict(fixture()[0]['comparisons'][0],
+                                             treatment_arm_id='P1-SCOPE-1', control_arm_id=right)]
+                rows, audits = self.pair(data)
+                self.assertEqual(rows[0]['pairing_status'], 'excluded_aggregate_scope')
+                self.assert_unselected(rows)
+                self.assertEqual(json.loads(audits[0]['treatment_candidate_ids']), ['OT1'])
+        data[0]['arm_observations'][0]['season_label'] = '1991-1992 winter season'
+        data[0]['arm_observations'][1]['season_label'] = '1992 summer'
+        rows, _ = self.pair(data)
+        self.assert_unselected(rows)
+
+    def test_aggregate_values_on_real_arm_do_not_escape_scope_exclusion(self):
+        for level in sorted(builder.SCOPE_STATISTIC_LEVELS):
+            with self.subTest(level=level):
+                data = fixture()
+                for ev in data[1]:
+                    ev['statistic_level'] = level
+                rows, _ = self.pair(data)
+                self.assertFalse(any(r['pairing_status'] == 'matched' for r in rows))
+                self.assert_unselected(rows)
+                exclusions = builder.pairing_exclusions(*data)
+                self.assertEqual(len(exclusions), 2)
+                self.assertTrue(all('explicit arm_scopes reference' in r['reason'] for r in exclusions))
+
+    def test_scope_membership_rejects_alias_collision_nested_and_cross_experiment(self):
+        for case in ('collision', 'unknown', 'nested', 'different_experiment', 'duplicate', 'malformed', 'empty', 'object'):
+            with self.subTest(case=case):
+                data = scope_fixture()
+                if case == 'collision':
+                    data[3][0]['scope_id'] = 'T1'
+                elif case == 'unknown':
+                    data[3][0]['member_arm_ids'] = '["UNREPORTED_COMBINATION"]'
+                elif case == 'nested':
+                    data[3][0]['member_arm_ids'] = '["P1-SCOPE-2"]'
+                elif case == 'different_experiment':
+                    data[0]['treatment_arms'][0]['experiment_id'] = 'OTHER_EXPERIMENT'
+                elif case == 'duplicate':
+                    data[3][0]['member_arm_ids'] = '["T1", "T1"]'
+                elif case == 'malformed':
+                    data[3][0]['member_arm_ids'] = 'T1;C1'
+                elif case == 'empty':
+                    data[3][0]['averaged_over_factors'] = '[]'
+                elif case == 'object':
+                    data[3][0]['averaged_over_factors'] = '{"year": "1991-1995"}'
+                with self.assertRaises(ValueError):
+                    self.pair(data)
+
+    def test_scope_evidence_level_and_dependency_mismatch_is_explicit(self):
+        data = scope_fixture()
+        data[1][0].update(statistic_level='arm_mean', dependency_group_id='OTHER_GROUP')
+        exclusions = builder.pairing_exclusions(*data)
+        row = next(row for row in exclusions if row['arm_observation_id'] == 'OT1')
+        self.assertIn('scope/evidence statistic_level mismatch', row['reason'])
+        self.assertIn('scope/evidence dependency_group_id mismatch', row['reason'])
+
+    def test_scope_observation_in_wrong_experiment_is_not_accepted(self):
+        data = scope_fixture()
+        data[0]['arm_observations'][0]['experiment_id'] = 'E2'
+        exclusions = builder.pairing_exclusions(*data)
+        row = next(row for row in exclusions if row['arm_observation_id'] == 'OT1')
+        self.assertIn('observation arm relationship invalid', row['reason'])
+
+    def test_run_exports_scope_exclusions_and_preserves_all_source_bytes(self):
+        with temporary_directory() as tmp:
+            src, dest = Path(tmp) / 'input', Path(tmp) / 'output'
+            export_fixture(src, scope_fixture())
+            before = {p.name: p.read_bytes() for p in src.iterdir()}
+            summary = builder.run(src, dest)
+            self.assertEqual(summary['scope_count'], 2)
+            self.assertEqual(summary['aggregate_observation_exclusions'], 2)
+            self.assertEqual(summary['observation_rows'], 0)
+            self.assertEqual(len(builder.read_csv(dest / 'pairing_exclusions.csv')), 2)
+            self.assertEqual({p.name: p.read_bytes() for p in src.iterdir()}, before)
+            with self.assertRaises(FileExistsError):
+                builder.run(src, dest)
 
 
 if __name__ == '__main__':

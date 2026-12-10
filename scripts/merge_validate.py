@@ -15,7 +15,7 @@ import re
 from collections import Counter
 from pathlib import Path
 
-from evidence_contract import SIDECAR_HEADERS, TABLES
+from evidence_contract import SCHEMA_VERSION, SIDECAR_HEADERS, TABLES
 from path_safety import new_directory
 from validate_extraction import PACKAGE_DIR, load_json, read_csv, validate_paper, validate_relations, write_json_exclusive
 
@@ -47,6 +47,7 @@ def merge(input_dir: Path, output_dir: Path, schema_dir: Path, allow_incomplete:
     folders = discover_paper_dirs(input_dir)
     reports = [validate_paper(folder, schema_dir) for folder in folders]
     merged = {table: [] for table in TABLES}
+    merged_scopes = []
     headers = {}
     errors: list[str] = []
     blockers: list[str] = []
@@ -62,7 +63,7 @@ def merge(input_dir: Path, output_dir: Path, schema_dir: Path, allow_incomplete:
         preparation, issues = load_json(batch_manifest)
         errors.extend(issues)
         records = preparation.get("papers")
-        if preparation.get("schema_version") != "2.1" or not isinstance(records, list) or not records:
+        if preparation.get("schema_version") != SCHEMA_VERSION or not isinstance(records, list) or not records:
             errors.append("batch_preparation: schema_version or expected papers list is invalid")
         elif any(not isinstance(record, dict) or not isinstance(record.get("paper_id"), str)
                  or not re.fullmatch(r"[A-Z][0-9]{4,6}", record["paper_id"])
@@ -83,13 +84,15 @@ def merge(input_dir: Path, output_dir: Path, schema_dir: Path, allow_incomplete:
         for table in TABLES:
             _, rows, _ = read_csv(folder / f"{table}.csv")
             merged[table].extend(rows)
-    errors.extend(validate_relations(merged))
+        if (folder / "arm_scopes.csv").exists():
+            merged_scopes.extend(read_csv(folder / "arm_scopes.csv")[1])
+    errors.extend(validate_relations(merged, merged_scopes))
     dois = Counter(row.get("doi", "").strip().lower().removeprefix("https://doi.org/") for row in merged["papers"])
     for doi, count in dois.items():
         if doi and count > 1:
             blockers.append(f"Duplicate DOI across paper folders requires publication/family reconciliation: {doi}")
     report = {
-        "schema_version": "2.1", "input_dir": str(input_dir), "output_dir": str(output_dir),
+        "schema_version": SCHEMA_VERSION, "input_dir": str(input_dir), "output_dir": str(output_dir),
         "paper_ids": [folder.name for folder in folders],
         "expected_paper_ids": expected_ids,
         "row_counts": {table: len(rows) for table, rows in merged.items()},

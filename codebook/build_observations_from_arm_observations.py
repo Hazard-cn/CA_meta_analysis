@@ -1,11 +1,14 @@
 #!/usr/bin/env python3
-"""v2.1: build auditable, review-only pairs; never estimate effects.
+"""v2.2: build auditable, review-only pairs; never estimate effects.
 
 Usage:
   python build_observations_from_arm_observations.py --input-dir INPUT --output-dir NEW_DIR
 
 INPUT contains the five v1.7 core tables, observation_evidence.csv, and optional
-metadata_evidence.csv. Definition/n provenance is required before those values
+metadata_evidence.csv, plus arm_scopes.csv when aggregate scopes are present.
+Scope observations are retained in a separate pairing exclusion ledger and are
+never candidates for pair construction in this version.
+Definition/n provenance is required before those values
 can be used. NEW_DIR must not exist. All source files are opened read-only.
 The legacy three-positional-argument interface intentionally fails closed.
 """
@@ -65,6 +68,16 @@ REVIEW_HEADER = [
     "observation_id", "paper_id", "experiment_id", "comparison_id", "pairing_status", "reason",
     "treatment_candidate_ids", "control_candidate_ids", "match_context_json",
     "treatment_provenance_json", "control_provenance_json", "shared_control_id", "multiarm_set_id",
+]
+SCOPE_FIELDS = [
+    "scope_id", "paper_id", "experiment_id", "scope_type", "scope_label", "member_arm_ids",
+    "averaged_over_factors", "statistic_level", "source_definition", "source_pdf_page",
+    "source_locator", "evidence_image", "dependency_group_id", "review_status", "reviewer",
+]
+SCOPE_STATISTIC_LEVELS = {"marginal_mean", "pooled_across_arms", "pooled_across_years", "overall_mean"}
+EXCLUSION_HEADER = [
+    "arm_observation_id", "paper_id", "experiment_id", "scope_id", "statistic_level",
+    "pairing_status", "reason", "comparison_ids", "scope_provenance_json", "observation_provenance_json",
 ]
 CORE_REQUIRED = {
     "papers": ["paper_id"],
@@ -130,6 +143,41 @@ def metadata_index(rows):
     for row in rows:
         result[(row.get("table"), row.get("record_id"), row.get("field"))].append(row)
     return result
+
+
+def scope_index(rows, indexes):
+    """Resolve scope membership without manufacturing experimental treatment arms.
+
+    This checks referential structure only. Source definitions and image paths
+    remain declarations requiring the separate source review/validation workflow.
+    """
+    scopes = unique_index(rows, "scope_id", "arm_scopes")
+    collision = set(scopes) & set(indexes["treatment_arms"])
+    if collision:
+        raise ValueError("scope IDs must not overlap real arm IDs: " + ", ".join(sorted(collision)))
+    for sid, scope in scopes.items():
+        pid, eid = scope.get("paper_id"), scope.get("experiment_id")
+        experiment = indexes["experiments"].get(eid)
+        if pid not in indexes["papers"] or not experiment or experiment.get("paper_id") != pid:
+            raise ValueError(f"arm_scopes {sid}: invalid paper/experiment reference")
+        for field in ("member_arm_ids", "averaged_over_factors"):
+            try:
+                entries = json.loads(scope.get(field, ""))
+            except (TypeError, ValueError):
+                raise ValueError(f"arm_scopes {sid}: {field} must be a JSON array") from None
+            if (not isinstance(entries, list) or not entries or
+                    any(not isinstance(item, str) or not item.strip() or item != item.strip() for item in entries)
+                    or len(entries) != len(set(entries))):
+                raise ValueError(f"arm_scopes {sid}: {field} requires distinct nonblank JSON strings")
+            if field == "member_arm_ids":
+                for aid in entries:
+                    arm = indexes["treatment_arms"].get(aid)
+                    if not arm or (arm.get("paper_id"), arm.get("experiment_id")) != (pid, eid):
+                        raise ValueError(f"arm_scopes {sid}: member {aid} is not a real arm in the same paper/experiment")
+        if (scope.get("scope_type") not in SCOPE_STATISTIC_LEVELS or
+                scope.get("statistic_level") != scope.get("scope_type")):
+            raise ValueError(f"arm_scopes {sid}: scope_type/statistic_level must identify the same aggregate level")
+    return scopes
 
 
 def reviewed_metadata(meta, row_id, field, expected, numeric=False):
@@ -235,9 +283,11 @@ def prepare(row, ev, meta, indexes):
     reasons = []
     pid, eid, aid = row.get("paper_id"), row.get("experiment_id"), row.get("arm_id")
     experiment, arm = indexes["experiments"].get(eid), indexes["treatment_arms"].get(aid)
+    scope = indexes.get("arm_scopes", {}).get(aid)
     if pid not in indexes["papers"] or not experiment or experiment.get("paper_id") != pid:
         reasons.append("observation paper/experiment relationship invalid")
-    if not arm or (arm.get("paper_id"), arm.get("experiment_id")) != (pid, eid):
+    entity = scope or arm
+    if not entity or (entity.get("paper_id"), entity.get("experiment_id")) != (pid, eid):
         reasons.append("observation arm relationship invalid")
     if not ev:
         reasons.append("missing observation_evidence")
@@ -247,8 +297,17 @@ def prepare(row, ev, meta, indexes):
     for key in EVIDENCE_MATCH_FIELDS:
         if clean(ev.get(key)).lower() in UNSPECIFIED:
             reasons.append(f"unresolved {key}")
-    if ev.get("statistic_level") not in {"arm_mean", "marginal_mean", "interaction_cell", "pooled_across_years", "other"}:
+    if ev.get("statistic_level") not in {"arm_mean", "interaction_cell", "other"} | SCOPE_STATISTIC_LEVELS:
         reasons.append("invalid statistic_level")
+    if scope:
+        reasons.append("aggregate scope excluded from pairing by v2.2 policy")
+        for key in ("statistic_level", "dependency_group_id"):
+            if not scope.get(key) or ev.get(key) != scope[key]:
+                reasons.append(f"scope/evidence {key} mismatch")
+    elif ev.get("statistic_level") in SCOPE_STATISTIC_LEVELS:
+        reasons.append("aggregate statistic requires an explicit arm_scopes reference; excluded from pairing")
+    elif ev.get("statistic_level") == "other":
+        reasons.append("other statistic level requires explicit review; excluded from pairing")
     if ev.get("study_setting") not in {"field_in_situ", "field_sampled_lab_analyzed", "ex_situ_lab"}:
         reasons.append("unresolved study_setting")
     if ev.get("source_kind") not in {"table", "text", "figure_printed", "figure_digitized"}:
@@ -261,6 +320,8 @@ def prepare(row, ev, meta, indexes):
         reasons.append("figure evidence image missing")
     if ev.get("source_kind") == "figure_digitized" and not ev.get("digitization_id"):
         reasons.append("digitization provenance missing")
+    if ev.get("source_kind") == "figure_digitized":
+        reasons.append("digitized observation excluded: this builder does not independently validate the digitization bundle")
     if row.get("sampling_event_id") and row["sampling_event_id"] != ev.get("sampling_event_id"):
         reasons.append("sampling_event_id differs between source and sidecar")
     if experiment and experiment.get("experiment_family_id") and experiment["experiment_family_id"] != ev.get("study_family_id"):
@@ -278,12 +339,15 @@ def prepare(row, ev, meta, indexes):
     context["definition_text"] = definition
     context["effect_cluster_id"] = row.get("effect_cluster_id", "")
     values, notes = {}, []
-    try:
-        values, notes = standardize(row, ev, meta)
-    except (ValueError, OverflowError) as exc:
-        reasons.append(str(exc))
+    if scope or ev.get("statistic_level") in SCOPE_STATISTIC_LEVELS:
+        notes.append("aggregate values remain in core source records; no standardization or SD derivation for excluded scopes")
+    else:
+        try:
+            values, notes = standardize(row, ev, meta)
+        except (ValueError, OverflowError) as exc:
+            reasons.append(str(exc))
     return {"row": row, "evidence": ev, "context": context, "reasons": reasons,
-            "values": values, "notes": notes}
+            "values": values, "notes": notes, "scope": scope}
 
 
 def comparison_issues(comp, indexes, control_use):
@@ -314,7 +378,8 @@ def provenance(candidates):
              "issues": r["reasons"], "conversion_notes": r["notes"],
              "reported_mean": r["row"].get("mean_value"),
              "reported_uncertainty": r["row"].get("uncertainty_value"),
-             "reported_n": r["row"].get("n"), "ignored_precomputed_sd": r["row"].get("sd_derived", "")}
+             "reported_n": r["row"].get("n"), "ignored_precomputed_sd": r["row"].get("sd_derived", ""),
+             "scope": r.get("scope")}
             for r in candidates]
 
 
@@ -362,8 +427,9 @@ def make_pair(comp, ts, cs, obs_id, status, reason, context, indexes):
     return out, audit
 
 
-def build_pairs(tables, evidence_rows, metadata_rows=()):
+def prepare_inputs(tables, evidence_rows, metadata_rows=(), scope_rows=()):
     indexes = {name: unique_index(tables[name], PKS[name], name) for name in CORE_REQUIRED}
+    indexes["arm_scopes"] = scope_index(scope_rows, indexes)
     ev_index = unique_index(evidence_rows, "arm_observation_id", "observation_evidence")
     unknown = set(ev_index) - set(indexes["arm_observations"])
     if unknown:
@@ -372,6 +438,34 @@ def build_pairs(tables, evidence_rows, metadata_rows=()):
     by_arm = defaultdict(list)
     for row in sorted(tables["arm_observations"], key=lambda r: r["arm_observation_id"]):
         by_arm[row.get("arm_id")].append(prepare(row, ev_index.get(row["arm_observation_id"]), meta, indexes))
+    return indexes, by_arm
+
+
+def pairing_exclusions(tables, evidence_rows, metadata_rows=(), scope_rows=()):
+    """One row for each aggregate observation, including those with no comparisons."""
+    _, by_arm = prepare_inputs(tables, evidence_rows, metadata_rows, scope_rows)
+    exclusions = []
+    for aid, records in by_arm.items():
+        for record in records:
+            level, scope = record["evidence"].get("statistic_level"), record["scope"]
+            if not scope and level not in SCOPE_STATISTIC_LEVELS:
+                continue
+            row = record["row"]
+            exclusions.append({
+                "arm_observation_id": row["arm_observation_id"], "paper_id": row.get("paper_id", ""),
+                "experiment_id": row.get("experiment_id", ""), "scope_id": aid if scope else "",
+                "statistic_level": level, "pairing_status": "excluded_aggregate_scope",
+                "reason": "; ".join(record["reasons"]),
+                "comparison_ids": json.dumps([comp["comparison_id"] for comp in tables["comparisons"]
+                    if aid in (comp.get("treatment_arm_id"), comp.get("control_arm_id"))], ensure_ascii=False),
+                "scope_provenance_json": json.dumps(scope or {}, ensure_ascii=False, sort_keys=True),
+                "observation_provenance_json": json.dumps(provenance([record])[0], ensure_ascii=False),
+            })
+    return sorted(exclusions, key=lambda row: row["arm_observation_id"])
+
+
+def build_pairs(tables, evidence_rows, metadata_rows=(), scope_rows=()):
+    indexes, by_arm = prepare_inputs(tables, evidence_rows, metadata_rows, scope_rows)
     control_use = Counter((c.get("paper_id"), c.get("experiment_id"), c.get("control_arm_id"))
                           for c in tables["comparisons"] if c.get("comparator_eligible") == "yes")
     output, review = [], []
@@ -379,7 +473,10 @@ def build_pairs(tables, evidence_rows, metadata_rows=()):
         ts_all, cs_all = by_arm.get(comp.get("treatment_arm_id"), []), by_arm.get(comp.get("control_arm_id"), [])
         issues = comparison_issues(comp, indexes, control_use)
         groups = []
-        if issues:
+        if any(aid in indexes["arm_scopes"] for aid in (comp.get("treatment_arm_id"), comp.get("control_arm_id"))):
+            groups.append((ts_all, cs_all, "excluded_aggregate_scope",
+                           "comparisons may reference real treatment arms only; aggregate scope pairing is disabled", {}))
+        elif issues:
             groups.append((ts_all, cs_all, "invalid_comparison", "; ".join(issues), {}))
         else:
             t_by_key, c_by_key = defaultdict(list), defaultdict(list)
@@ -440,10 +537,15 @@ def run(input_dir, output_dir):
     meta_path = source / "metadata_evidence.csv"
     metadata = read_csv(meta_path, ["table", "record_id", "field", "normalized_value", "definition",
                                   "source_pdf_page", "source_locator", "review_status", "reviewer"]) if meta_path.exists() else []
-    rows, review = build_pairs(tables, evidence, metadata)
-    summary = {"version": "2.1", "analysis_ready": False, "effect_estimation_performed": False,
+    scopes_path = source / "arm_scopes.csv"
+    scopes = read_csv(scopes_path, SCOPE_FIELDS) if scopes_path.exists() else []
+    rows, review = build_pairs(tables, evidence, metadata, scopes)
+    exclusions = pairing_exclusions(tables, evidence, metadata, scopes)
+    summary = {"version": "2.2", "analysis_ready": False, "effect_estimation_performed": False,
                "input_dir": str(source), "output_dir": str(output), "input_counts": {k: len(v) for k, v in tables.items()},
                "observation_rows": len(rows), "pairing_status_counts": dict(Counter(r["pairing_status"] for r in rows)),
+               "scope_count": len(scopes), "aggregate_observation_exclusions": len(exclusions),
+               "scope_pairing_policy": "All aggregate scopes are excluded; comparisons must reference real treatment arms.",
                "verification_boundary": "Structural/source-ledger checks only; no PDF review or visual validation is performed by this script.",
                "unreferenced_arm_observation_ids": sorted(set(r["arm_observation_id"] for r in tables["arm_observations"]) -
                     {rid for audit in review for field in ("treatment_candidate_ids", "control_candidate_ids") for rid in json.loads(audit[field])})}
@@ -451,6 +553,7 @@ def run(input_dir, output_dir):
     output.mkdir(exist_ok=False)
     write_csv(output / "observations.csv", OBSERVATIONS_HEADER, rows)
     write_csv(output / "pairing_review.csv", REVIEW_HEADER, review)
+    write_csv(output / "pairing_exclusions.csv", EXCLUSION_HEADER, exclusions)
     with (output / "build_summary.json").open("x", encoding="utf-8") as handle:
         json.dump(summary, handle, ensure_ascii=False, indent=2, allow_nan=False)
         handle.write("\n")
