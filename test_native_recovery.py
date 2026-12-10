@@ -85,6 +85,21 @@ def test_printable_but_non_numeric_source_glyph_cannot_replace_missing_marker():
     fixed,changes,_=recover_native_cells(raw,g)
     assert fixed==raw and not changes
 
+@pytest.mark.parametrize('literal',['67.l b','85l0 ab','1O.3','851O','123I','1.2.3','5kg2'])
+def test_locator_numeric_classification_cannot_authorize_ambiguous_literal_edits(literal):
+    from native_recovery import _literal_safe_for_recovery
+    assert not _literal_safe_for_recovery(literal)
+    raw,g=fixture()
+    for c in g['cells']:
+        if c['row']==1 and c['column']==2:c['html']=c['text']=literal
+    fixed,changes,audit=recover_native_cells(raw,g)
+    assert fixed==raw and not changes
+
+@pytest.mark.parametrize('literal',['67.1 b','8510 ab','0.15±0.01','0004*','2.3e-4','n/a','39.8a<sup>c</sup>'])
+def test_clean_numeric_and_annotation_literals_remain_eligible(literal):
+    from native_recovery import _literal_safe_for_recovery
+    assert _literal_safe_for_recovery(literal)
+
 def test_interior_header_changes_schema_and_blocks_global_repair():
     raw,g=fixture()
     for c in g['cells']:

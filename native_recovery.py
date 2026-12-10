@@ -9,7 +9,20 @@ from statistics import median
 import copy,re
 from bs4 import BeautifulSoup
 from audit import canonical
-from geometry import is_value
+from geometry import is_value,MISSING
+
+_NUMBER=r'(?:\d+(?:[.,]\d+)?|[.,]\d+)(?:[eE][+-]?\d+)?'
+_RECOVERY_LITERAL=re.compile(r'^(?:[a-z*†‡]{0,3})?[<>≤≥=~]?[+-]?'+_NUMBER+
+    r'(?:(?:±|\+/-|[-–])[+-]?'+_NUMBER+r')?(?:\('+_NUMBER+r'\))?[a-z*†‡%]{0,4}$',re.I)
+
+def _literal_safe_for_recovery(html):
+    text=_key(html)
+    if text.lower() in MISSING or re.fullmatch(r'(?:\*{1,4}|ns|n\.s\.)(?:[a-z])?',text,re.I):return True
+    # A locator may accept compact units and dates, but a numeric correction
+    # needs a stricter literal. Confusable I/l/O next to digits are abstentions,
+    # never silently replaced by 1/0 or copied over a clean model value.
+    if re.search(r'\d[lIOo]|[.,][lIOo]|[lIOo]\d',text):return False
+    return bool(_RECOVERY_LITERAL.fullmatch(text))
 
 def _key(text):
     return canonical(text).replace('—','-').replace('−','-')
@@ -84,7 +97,13 @@ def recover_native_cells(raw,g):
         audit['abstentions'].append('native_column_support_below_95_percent');return raw,[],audit
     soup=BeautifulSoup(raw,'html.parser');tables=soup.find_all('table')
     if len(tables)!=1:return raw,[],audit
-    table=tables[0];source=_source_rows(g);ocr=_physical_rows(table)
+    table=tables[0]
+    ambiguous=[{'row':c['row'],'column':c['column'],'literal':c['html']} for c in g.get('cells',[])
+        if c['row'] in g.get('body_rows',[]) and c['column']>0 and c.get('text') and is_value(c['text']) and not _literal_safe_for_recovery(c['html'])]
+    if ambiguous:
+        audit['abstentions'].append({'reason':'source_literal_unsafe_for_numeric_recovery','cells':ambiguous})
+        return raw,[],audit
+    source=_source_rows(g);ocr=_physical_rows(table)
     # Repeated year subheaders can be classified as dense numeric body rows.
     # They require panel-specific binding, not a global header/footer rewrite.
     year_row_ids=set()
