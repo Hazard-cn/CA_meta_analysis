@@ -8,7 +8,7 @@ class BudgetStop(RuntimeError):pass
 def utc():return datetime.now(timezone.utc).isoformat()
 class Budget:
     def __init__(self,run_dir=None,ledger_dir=None,policy=None):
-        self.run=Path(run_dir or os.environ.get('CA_PRODUCTION_RUN',ROOT/'reports/production_fix3_20261125'))
+        self.run=Path(run_dir or os.environ.get('CA_PRODUCTION_RUN',ROOT/'reports/production_risk_blind3_20261125'))
         self.policy=policy or json.loads((self.run/'run_policy.json').read_text(encoding='utf8'));self.wave=self.policy['wave_id'];self.folder=Path(ledger_dir or self.run/'ledgers');self.folder.mkdir(parents=True,exist_ok=True)
         with self.connect() as db:db.execute('CREATE TABLE IF NOT EXISTS calls (key TEXT PRIMARY KEY,provider TEXT,paper TEXT,phase TEXT,wave TEXT,state TEXT,reserved REAL,cost REAL,started TEXT,ended TEXT,audit TEXT)')
     @contextmanager

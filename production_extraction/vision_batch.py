@@ -63,7 +63,13 @@ def arguments(job,phase,items=None):
     if phase=='plan':
         pp=schema['properties']['panels']['items']['properties'];pp['metric_id']=enum(*[r['metric_id'] for r in job['metric_registry']]);pp['site_id']=enum('',*[r['site_id'] for r in job['site_registry']]);pp['stratum_id']=enum('',*[r['stratum_id'] for r in job['stratum_registry']]);schema['properties']['points']['items']['properties']['arm_id']=enum(*[r['arm_id'] for r in job['arms']]);cap=8192
     else:
-        data['target_items']=[{k:r.get(k) for k in ('item_id','arm_id','experiment_id','site_id','outcome_metric','measurement_year','soil_depth_top_cm','soil_depth_bottom_cm','unit_reported','panel_locator','x_label','planned_locator','subgroup_context','sieving_method','stratum_label_reported')} for r in items];schema['properties']['items']['items']['properties']['item_id']=enum(*[r['item_id'] for r in items]);cap=4096
+        # Frozen slots already carry resolved years/bases. Repeating whole
+        # registries and methods for every read inflates cost without new evidence.
+        used_arms={r['arm_id'] for r in items};used_sites={r.get('site_id') for r in items}
+        data={k:data[k] for k in ('table_figure_id','caption','error_definition_evidence')}
+        data['arms']=[a for a in job['arms'] if a['arm_id'] in used_arms]
+        data['sites']=[{k:s[k] for k in ('site_id','site_name')} for s in job['site_registry'] if s['site_id'] in used_sites]
+        data['target_items']=[{k:r.get(k) for k in ('item_id','arm_id','site_id','outcome_metric','measurement_year','soil_depth_top_cm','soil_depth_bottom_cm','unit_reported','panel_locator','x_label','planned_locator','sieving_method','stratum_label_reported')} for r in items];schema['properties']['items']['items']['properties']['item_id']=enum(*[r['item_id'] for r in items]);cap=max(4096,256*len(items))
     args={'model':MODEL,'instructions':PLAN_PROMPT if phase=='plan' else READ_PROMPT,'input':[{'role':'user','content':[{'type':'input_text','text':packed(data)},{'type':'input_image','image_url':'data:image/png;base64,'+base64.b64encode(Path(job['crop_path']).read_bytes()).decode(),'detail':'high'}]}],'reasoning':{'effort':'medium'},'text':{'format':{'type':'json_schema','name':'figure_'+phase,'schema':schema,'strict':True}},'tools':[],'truncation':'disabled','max_output_tokens':cap,'store':False,'prompt_cache_key':'ca_terra_batch_v3_'+phase}
     return args,schema
 

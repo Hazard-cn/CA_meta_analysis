@@ -82,10 +82,11 @@ def one(client,paper):
                 frozen.append({**job,'items':items,'planning_unresolved':plan['data']['unresolved'],'excluded_series':plan['data']['excluded_series'],'slot_origin':'automatic_Terra_original_image','planning_transport':'Standard'})
                 persist()
                 if plan['data']['unresolved']:errors.append(dict(job_id=job['job_id'],stage='planning_coverage',error=plan['data']['unresolved']))
-                for offset in range(0,len(items),16):
-                    result=request(client,job,'read',items[offset:offset+16],offset//16);results.append(result);persist()
+                chunk=32
+                for offset in range(0,len(items),chunk):
+                    result=request(client,job,'read',items[offset:offset+chunk],offset//chunk);results.append(result);persist()
                     if result.get('error')=='declared_uncertainty_not_inherited':
-                        result=request(client,job,'read',items[offset:offset+16],10000+offset//16);results.append(result);persist()
+                        result=request(client,job,'read',items[offset:offset+chunk],10000+offset//chunk);results.append(result);persist()
                     if result['status']!='complete':errors.append(dict(job_id=job['job_id'],stage='reading',error=result.get('error','incomplete')))
                     elif result['data']['unresolved']:errors.append(dict(job_id=job['job_id'],stage='reading_coverage',error=result['data']['unresolved']))
             except Exception as exc:

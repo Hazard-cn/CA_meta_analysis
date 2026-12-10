@@ -3,7 +3,7 @@ from pathlib import Path
 from datetime import datetime,timezone,timedelta
 from contextlib import contextmanager
 import hashlib,json,math,os,sqlite3,sys,time,uuid,threading
-ROOT=Path(__file__).resolve().parents[2];OUT=Path(os.environ.get('CA_PRODUCTION_RUN',str(ROOT/'reports/production_fix3_20261125'))).resolve();PRODUCTION=OUT/'isolated_store'; WAVE=ROOT/'reports/production_wave01_20261124';PILOT=ROOT/'reports/production_batch10_20261124'
+ROOT=Path(__file__).resolve().parents[2];OUT=Path(os.environ.get('CA_PRODUCTION_RUN',str(ROOT/'reports/production_risk_blind3_20261125'))).resolve();PRODUCTION=OUT/'isolated_store'; WAVE=ROOT/'reports/production_wave01_20261124';PILOT=ROOT/'reports/production_batch10_20261124'
 BASE=ROOT/'reports/production_blind25_20261124';REPAIR=ROOT/'reports/production_repair25_20261124'
 STAGE1=ROOT/'reports/unified_screening_2789_20261123';ARCHIVE=Path('D:/CA_meta_analysis/reports/OCR完整结果_2758篇_20261114')
 UP=STAGE1/'upstream_v2_3_2';sys.path.insert(0,str(UP))
