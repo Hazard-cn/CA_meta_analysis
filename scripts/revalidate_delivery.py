@@ -39,7 +39,7 @@ def frozen_preparation_record(source):
     return record
 
 
-def revalidate(input_dirs, output_dir):
+def revalidate(input_dirs, output_dir, reuse_unchanged_validation=False):
     from abstract_scope import freeze_abstract_capsule, validate_abstract_output
     sources = [Path(p).resolve(strict=True) for p in input_dirs]
     ids = [p.name for p in sources]
@@ -57,6 +57,8 @@ def revalidate(input_dirs, output_dir):
     audits = out / "validation"
     audits.mkdir()
     reports = []
+    from validation_receipt import ValidationCache
+    validation_cache = ValidationCache() if reuse_unchanged_validation else None
     for source in sources:
         target = batch / source.name
         shutil.copytree(source, target, ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))
@@ -67,7 +69,8 @@ def revalidate(input_dirs, output_dir):
         record = {"paper_id": source.name, "pdf_sha256": manifest["pdf_sha256"],
                   "figure_bundle": frozen_records[str(source)]}
         verify_frozen_bundle(record, target, allow_generated=True)
-        report = validate_paper(target)
+        report = (validate_paper(target) if validation_cache is None else
+                  validation_cache.validate(target, PACKAGE_DIR / "codebook", validate_paper, force=True))
         report["figure_delivery_status"] = delivery_review_status(target)
         report["verification_mode"] = "existing_extraction_revalidation_no_model_no_new_blind_read"
         write_json_exclusive(audits / (source.name + ".json"), report)
@@ -81,7 +84,11 @@ def revalidate(input_dirs, output_dir):
                "per_paper": [{k: p[k] for k in ("paper_id", "structure_valid", "extraction_complete", "figure_delivery_status")}
                              | {"error_count": len(p["errors"]), "blocker_count": len(p["blockers"])} for p in reports]}
     if summary["structure_valid"]:
-        merged = merge(batch, out / "merged_review", PACKAGE_DIR / "codebook", allow_incomplete=True)
+        if validation_cache is None:
+            merged = merge(batch, out / "merged_review", PACKAGE_DIR / "codebook", allow_incomplete=True)
+        else:
+            merged = merge(batch, out / "merged_review", PACKAGE_DIR / "codebook",
+                           allow_incomplete=True, validation_cache=validation_cache)
         if merged["exported"]:
             spec = importlib.util.spec_from_file_location("pairing_builder", PACKAGE_DIR / "codebook/build_observations_from_arm_observations.py")
             builder = importlib.util.module_from_spec(spec)
@@ -94,6 +101,8 @@ def revalidate(input_dirs, output_dir):
     if before != after:
         summary["review_delivery_complete"] = False
         summary["structure_valid"] = False
+    if validation_cache is not None:
+        write_json_exclusive(out / "validation_reuse_log.json", validation_cache.events)
     write_json_exclusive(out / "revalidation_summary.json", summary)
     return summary
 
@@ -102,9 +111,11 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--input-dir", action="append", required=True, type=Path)
     parser.add_argument("--output-dir", required=True, type=Path)
+    parser.add_argument("--reuse-unchanged-validation", action="store_true",
+                        help="Opt-in in-process reuse; unclear dependencies always run fresh.")
     args = parser.parse_args(argv)
     try:
-        summary = revalidate(args.input_dir, args.output_dir)
+        summary = revalidate(args.input_dir, args.output_dir, args.reuse_unchanged_validation)
     except (OSError, ValueError, KeyError, RuntimeError) as exc:
         parser.exit(2, f"Revalidation stopped; partial evidence retained: {exc}\n")
     print(json.dumps({k: summary[k] for k in ("structure_valid", "review_delivery_complete", "extraction_complete", "original_inputs_unchanged", "source_accuracy_verified", "analysis_ready")}, ensure_ascii=False))

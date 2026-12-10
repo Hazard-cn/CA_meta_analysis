@@ -38,7 +38,7 @@ def write_csv(path: Path, header: list[str], rows: list[dict[str, str]]) -> None
         raise ValueError(f"Write-after-read verification failed: {path.name}")
 
 
-def merge(input_dir: Path, output_dir: Path, schema_dir: Path, allow_incomplete: bool = False) -> dict:
+def merge(input_dir: Path, output_dir: Path, schema_dir: Path, allow_incomplete: bool = False, validation_cache=None) -> dict:
     """Create a fresh output folder, preserving every input file."""
     input_dir = input_dir.expanduser().resolve()
     if not input_dir.is_dir():
@@ -47,7 +47,9 @@ def merge(input_dir: Path, output_dir: Path, schema_dir: Path, allow_incomplete:
         raise ValueError(f"Schema folder does not exist: {schema_dir}")
     output_dir = new_directory(output_dir, inputs=(input_dir, schema_dir))
     folders = discover_paper_dirs(input_dir)
-    reports = [validate_paper(folder, schema_dir) for folder in folders]
+    reports = [validate_paper(folder, schema_dir) if validation_cache is None else
+               validation_cache.validate(folder, schema_dir, validate_paper)
+               for folder in folders]
     merged = {table: [] for table in TABLES}
     merged_scopes = []
     headers = {}
