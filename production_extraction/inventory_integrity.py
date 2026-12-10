@@ -2,6 +2,23 @@
 import copy,re,unicodedata
 from table_context import prepare_table
 
+def complete_single_site_membership(inv):
+    """A single documented experiment/site includes its newly added arms.
+
+    Multi-site registries remain explicit; no geographic assignment is guessed.
+    """
+    sites=inv.get('site_registry',[]);experiments=inv.get('experiments',[])
+    if len(sites)!=1 or len(experiments)!=1:return
+    site=sites[0];eid=experiments[0]['experiment_id']
+    arms={a['arm_id']:a for a in inv.get('treatment_arms',[])}
+    if not site.get('provenance') or not site.get('arm_ids'):return
+    if any(x not in arms or arms[x]['experiment_id']!=eid for x in site['arm_ids']):return
+    added=[a['arm_id'] for a in arms.values() if a['experiment_id']==eid and a['arm_id'] not in site['arm_ids']]
+    if added:
+        site.setdefault('model_arm_ids',site['arm_ids'][:]);site['arm_ids']+=added
+        site['membership_completion_rule']='one_source_documented_experiment_one_site; added_same_experiment_arms'
+        site['membership_added_arm_ids']=added
+
 def clean(value):
     s=unicodedata.normalize('NFKC',str(value or '')).replace('−','-').replace('–','-').replace('—','-')
     return re.sub(r'\s+',' ',re.sub(r'\$\s*\^\{[^}]+\}\s*\$','',s)).strip()

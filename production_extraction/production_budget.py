@@ -10,7 +10,11 @@ def deepseek_paper_cap(policy,at=None):
     """Only the paper allocation changes with tariff; the combined cap never does."""
     at=(at or datetime.now(timezone.utc)).astimezone(timezone(timedelta(hours=8)))
     peak=at.weekday()<5 and (9<=at.hour<12 or 14<=at.hour<18)
-    return policy.get('deepseek_per_paper_peak_cap_cny' if peak else 'deepseek_per_paper_offpeak_cap_cny',policy.get('deepseek_per_paper_cap_cny',float('inf')))
+    cap=policy.get('deepseek_per_paper_peak_cap_cny' if peak else 'deepseek_per_paper_offpeak_cap_cny',policy.get('deepseek_per_paper_cap_cny',float('inf')))
+    # A continuation carries already-paid peak charges. Preserve its originally
+    # allocated peak allowance, never increase above the configured peak cap.
+    carry=policy.get('deepseek_per_paper_peak_cost_carryover_cap_cny',cap)
+    return min(max(cap,carry),policy.get('deepseek_per_paper_peak_cap_cny',max(cap,carry)))
 class Budget:
     def __init__(self,run_dir=None,ledger_dir=None,policy=None):
         self.run=Path(run_dir or os.environ.get('CA_PRODUCTION_RUN',ROOT/'reports/production_risk_fix3_20261125'))

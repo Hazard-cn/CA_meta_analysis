@@ -170,9 +170,9 @@ def validate_result_groups(inv, bundle):
         if not asset.get('target_outcomes') and asset.get('kind')=='table':
             # Definitions/inputs remain available to management joins. Their
             # management levels are not outcome estimands or target means.
-            if asset.get('action')=='extract_table':
-                asset['model_route_before_context_only']=asset['action']
-                asset['action']='exclude'
+            if asset.get('action') in ('extract_table','exclude'):
+                asset.setdefault('model_route_before_context_only',asset['action'])
+                asset['action']='exclude_non_target'
                 asset['reason']='Methods/input context only: no registered target outcome. '+asset.get('reason','')
             asset['result_group_registry_check']='management_context_not_outcome_estimand'
             continue

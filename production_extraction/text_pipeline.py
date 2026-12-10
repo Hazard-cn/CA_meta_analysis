@@ -14,7 +14,7 @@ from evidence_rules import error_definitions,sampling_year_candidates,completene
 from inventory_rules import repair_figure_routes,validate_result_groups,ensure_marginal_comparisons,bind_figure_region_coverage,descriptive_strata,preserve_current_study_table_rows
 from json_instance import decode_instance
 from inventory_rules import enforce_target_registry,enforce_independent_replication,outside_target_reason
-from inventory_integrity import metric_coverage,management_table_join
+from inventory_integrity import metric_coverage,management_table_join,complete_single_site_membership
 
 SITE=obj({'site_id':S,'site_name':S,'arm_ids':SS,'provenance':PROV})
 STRATUM=obj({'stratum_id':S,'stratum_label':S,'provenance':PROV})
@@ -46,6 +46,7 @@ def call(client,pid,phase,prompt,payload,schema,check=None,request_options=None)
     except (ValueError,jsonschema.ValidationError) as e:raise InvalidOutput(str(e).split('\n')[0][:600])
 def compact_sources(b):return [{k:s[k] for k in ('source_id','physical_page','kind','text')} for s in b['sources'] if s['kind'] not in ('archived_v190_table','archived_v190_table_row')]
 def inv_check(d,b):
+    complete_single_site_membership(d)
     enforce_target_registry(d)
     enforce_independent_replication(d)
     validate_management_periods(d)
@@ -290,6 +291,8 @@ Use registry IDs. measurement_basis is observation-specific; select basis_rule_i
                 failure=str(e);payload['prior_validation_error']=failure
                 save(folder/'validation_failures'/(name+'_'+str(attempt)+'.json'),dict(error=failure,depth=depth,error_type=type(e).__name__,scope='single_source_including_hydrate',continue_later_tables=True))
                 if 'truncat' in failure.lower():break
+        if any(x in str(failure) for x in ('Arm not assigned to this site','Unknown/mismatched arm','Metric-domain mismatch')):
+            errors.append({'source':name,'error':failure,'depth':depth,'no_recursive_split':'registry_identity_error_not_source_size'});return []
         if depth>=4:errors.append({'source':name,'error':failure,'depth':depth});return []
         if t:
             parts=split_indices(t,indices)

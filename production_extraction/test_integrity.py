@@ -112,7 +112,9 @@ class Integrity(unittest.TestCase):
         from inventory_rules import validate_result_groups
         inv={'treatment_arms':[],'assets':[{'region_id':'methods','kind':'table','action':'extract_table','target_outcomes':[],'reason':'inputs','reported_arm_groups':[{'arm_id':'unknown','arm_estimand_type':'marginal_mean'}]}]}
         validate_result_groups(inv,{'sources':[]})
-        self.assertEqual(inv['assets'][0]['action'],'exclude')
+        self.assertEqual(inv['assets'][0]['action'],'exclude_non_target')
+        from contracts import ASSET
+        self.assertIn(inv['assets'][0]['action'],ASSET['properties']['action']['enum'])
         self.assertEqual(inv['assets'][0]['result_group_registry_check'],'management_context_not_outcome_estimand')
 
     def test_two_stage_inventory_has_one_bounded_cross_registry_repair(self):
@@ -128,5 +130,21 @@ class Integrity(unittest.TestCase):
         with patch('text_pipeline.inv_check',side_effect=ValueError('still invalid')),patch('text_pipeline.save'),patch('text_pipeline.call',return_value=patch_result) as request:
             with self.assertRaises(ValueError):validate_recovered_inventory(None,'synthetic',{},'prompt',{},d,{'thinking':{'type':'enabled'}})
             self.assertEqual(request.call_count,1)
+
+    def test_new_marginal_arm_joins_only_single_documented_site(self):
+        from inventory_integrity import complete_single_site_membership
+        d={'experiments':[{'experiment_id':'e'}],'treatment_arms':[{'arm_id':x,'experiment_id':'e'} for x in ('a','m')],'site_registry':[{'site_id':'s','arm_ids':['a'],'provenance':[{'quote':'one experiment at site'}]}]}
+        complete_single_site_membership(d)
+        self.assertEqual(d['site_registry'][0]['arm_ids'],['a','m'])
+        d['site_registry']=[{'site_id':'s1','arm_ids':['a'],'provenance':[{}]},{'site_id':'s2','arm_ids':[],'provenance':[{}]}]
+        complete_single_site_membership(d);self.assertEqual(d['site_registry'][0]['arm_ids'],['a'])
+
+    def test_peak_cost_carryover_never_exceeds_original_peak_cap(self):
+        from production_budget import deepseek_paper_cap
+        from datetime import datetime,timezone
+        p={'deepseek_per_paper_offpeak_cap_cny':1.2,'deepseek_per_paper_peak_cap_cny':2.4,'deepseek_per_paper_peak_cost_carryover_cap_cny':2.4}
+        self.assertEqual(deepseek_paper_cap(p,datetime(2026,11,25,18,tzinfo=timezone.utc)),2.4)
+        p['deepseek_per_paper_peak_cost_carryover_cap_cny']=10
+        self.assertEqual(deepseek_paper_cap(p,datetime(2026,11,25,18,tzinfo=timezone.utc)),2.4)
 
 if __name__=='__main__':unittest.main()
