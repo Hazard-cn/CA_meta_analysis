@@ -65,6 +65,7 @@ def validate_nonmean(folder, row, errors, blockers, check_file):
     label = f"nonmean {row.get('result_id')}"
     if row.get('result_type') not in NONMEAN_TYPES or row.get('arm_observation_id') or row.get('reference_result_id') or row.get('relation_id'):
         errors.append(f'{label}: nonmean must have a supported type and no core/duplicate link')
+        if row.get('result_type') not in NONMEAN_TYPES: return
     entries = read_contract(folder, 'nonmean_source_evidence.json', errors)
     selected = [x for x in entries if x.get('result_id') == row.get('result_id')]
     if len(selected) != 1:
@@ -85,6 +86,7 @@ def validate_nonmean(folder, row, errors, blockers, check_file):
     if kind in {'plotted_coordinate', 'curve_point'}:
         mate = [x for x in entries if x.get('result_id') == payload.get('paired_result_id')]
         if (payload.get('axis') not in {'x','y'} or len(mate) != 1
+                or not isinstance(mate[0].get('payload'), dict)
                 or mate[0].get('payload',{}).get('paired_result_id') != row.get('result_id')
                 or mate[0].get('payload',{}).get('axis') == payload.get('axis')
                 or not payload.get('marker_id') or mate[0].get('payload',{}).get('marker_id') != payload.get('marker_id')):

@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 from repair_contracts import NONMEAN_TYPES, unknown_uncertainty_bridge
+from automation_contract import background_crop_role
 import re
 from collections import Counter, defaultdict
 from decimal import Decimal
@@ -416,7 +417,9 @@ def validate_visual_contract(folder, data, sidecars, review, required, errors,
             if point.get("outcome") != panel.get("outcome_family"):
                 errors.append(f"{label}: generic outcome differs from the declared panel outcome_family")
             if core and point.get("crop") != core.get("crop_name"):
-                if not core.get("crop_name", "").strip() and (not point.get("crop", "").strip() or UNKNOWN.search(point.get("crop", ""))):
+                if background_crop_role(folder, pos, point, core, errors):
+                    warnings.append(f"{label}: frozen crop retained as site background; no crop attribution to this observation")
+                elif not core.get("crop_name", "").strip() and (not point.get("crop", "").strip() or UNKNOWN.search(point.get("crop", ""))):
                     blockers.append(f"{label}: crop identity remains unknown; do not infer it from another outcome")
                 else:
                     errors.append(f"{label}: generic crop differs from core crop_name")

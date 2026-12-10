@@ -24,6 +24,7 @@ from dependency_contract import validate_dependency_contract, dependency_review_
 from change_log_contract import validate_change_log
 from runoff_contract import validate_runoff
 from repair_contracts import validate_baselines
+from automation_contract import screening_classification
 
 from evidence_contract import (
     COVERAGE_STATUSES, DESIGN_SETTINGS, METADATA_EXTRA_FIELDS, METADATA_FIELDS, OBS_ENUMS, SCOPE_TYPES,
@@ -1082,6 +1083,14 @@ def validate_paper(folder: Path, schema_dir: Path | None = None) -> dict:
     scope_validation = validate_scope_contract(folder)
     errors.extend(scope_validation["errors"])
     blockers.extend(scope_validation["blockers"])
+    from nonmean_adapter import validate_registry
+    errors.extend(validate_registry(folder))
+    screening = screening_classification(folder, data)
+    errors.extend(screening["errors"])
+    raw_structural_errors = list(dict.fromkeys(errors))
+    if screening.get("excluded"):
+        errors = [error for error in errors if error not in screening["not_applicable_messages"]]
+        warnings.append("Valid excluded observational screening: site_id/measurement_context not fabricated; no experimental extraction claimed")
     errors = list(dict.fromkeys(errors))
     blockers = list(dict.fromkeys(blockers))
     warnings = list(dict.fromkeys(warnings))
@@ -1108,9 +1117,11 @@ def validate_paper(folder: Path, schema_dir: Path | None = None) -> dict:
         "retained_unmapped_observation_ids": sorted(retained_unmapped_ids),
         "visual_counts": visual["counts"],
         "row_counts": {table: len(rows) for table, rows in data.items()},
+        "screening_validation": screening, "raw_structural_errors": raw_structural_errors,
+        "validation_mode": "screening_only" if screening.get("excluded") else "extraction",
         "errors": errors, "blockers": blockers, "warnings": warnings,
         "structure_valid": not errors,
-        "extraction_complete": not errors and not blockers,
+        "extraction_complete": not errors and not blockers and not screening.get("excluded"),
         "source_accuracy_verified": False, "analysis_ready": False,
         "model_review_status": review.get("review_status", "pending"),
         "independent_review_status": review.get("independent_review_status", "pending"),

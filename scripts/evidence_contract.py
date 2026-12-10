@@ -14,7 +14,7 @@ from visual_extraction_contract import VISUAL_HEADERS, VISUAL_CONTRACT_VERSION
 from formula_contract import HEADERS as FORMULA_HEADERS
 
 SCHEMA_VERSION = "2.2"
-RELEASE_VERSION = "2.8.1"
+RELEASE_VERSION = "2.8.2"
 INTEGRITY_CONTRACT_VERSION = "2.5"
 TABLES = ("papers", "experiments", "treatment_arms", "comparisons", "arm_observations")
 PRIMARY_KEYS = dict(zip(TABLES, ("paper_id", "experiment_id", "arm_id", "comparison_id", "arm_observation_id")))
