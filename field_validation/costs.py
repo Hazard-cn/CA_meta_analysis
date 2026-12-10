@@ -3,6 +3,7 @@ import argparse
 import sqlite3
 from collections import defaultdict
 from contextlib import closing
+from datetime import datetime
 from field_extract.export import write_table
 from field_extract.library import REPORT,read_json,save
 from .blind_round import BASE
@@ -16,7 +17,12 @@ def expenses(n):
             records=db.execute("SELECT paper,stage,state,held,spent,elapsed,started FROM calls WHERE started>=?",(since,)).fetchall()
         for pid,s,state,held,spent,elapsed,when in records:
             if pid not in ids:continue
-            if s.startswith("management_evidence_"):role="separate_development"
+            exported=folder/"predictions"/pid/"counts.json"
+            after_export=exported.is_file() and datetime.fromisoformat(when).timestamp()>exported.stat().st_mtime
+            if s.startswith(("management_evidence_","development_")):role="separate_development"
+            elif s.startswith("checked_") and lock.get("engine")!="checked_sources":role="separate_development"
+            elif s.startswith("scoped_") and after_export:role="separate_development"
+            elif s.startswith("scoped_") and lock.get("engine") not in {"scoped_sources","checked_sources"}:role="separate_development"
             elif s.startswith("verified_") and lock.get("engine")!="verified_sources":role="separate_development"
             elif s.startswith("blind_source_reference"):role="blinded_original"
             elif s.startswith("blind_source_comparison"):role="scoring"

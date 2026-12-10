@@ -83,7 +83,7 @@ def snapshot(n):
         sampled_source_checks=len(details),reviewer_dimensions={k:sum(x[k] is True for x in details) for k in
             ("means_and_units","dispersion_and_n","context","direction","contrast_class")},
         reverse_checks=len(reverse),reverse_accepted=sum(x.get("ok") is True for x in reverse))
-    positive_rule=lock.get("engine")=="scoped_sources" or summary["positive_passes"]>=30
+    positive_rule=lock.get("engine") in {"scoped_sources","checked_sources"} or summary["positive_passes"]>=30
     summary["threshold_met"]=len(passing_families)>=50 and positive_rule and not any(
         counts.get(k,0) for k in ("pending","provisional_pass"))
     write_table(folder/"paper_status.csv",rows);save(folder/"status.json",summary)

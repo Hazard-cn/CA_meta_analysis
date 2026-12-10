@@ -72,6 +72,10 @@ def comparison(folder,ids):
             r=read_json(cen);row.update(原文数量依据=str(cen),原文数量范围已清点=r["reference"]["whole_paper_complete"] and not r["missing"])
             for en,zh in zip(KEYS,("目标臂均值","背景均值","主要配对","其他配对")):
                 row[zh+"原文下限"],row[zh+"原文上限"]=r["totals"][en]
+        addendum=folder/"supplement_addenda"/(pid+".json")
+        if addendum.is_file():
+            row["补充材料另核记录"]=str(addendum)
+            row["附件原格另表"]="、".join(path.name for path in sorted(addendum.parent.glob(pid+"_*.csv")))
         if (d/"counts.json").is_file():
             obs=read_csv(d/"arm_observations.csv");queue=read_csv(d/"meta_review_queue.csv")
             observed=sum(x.get("source_scope")=="target" for x in obs)

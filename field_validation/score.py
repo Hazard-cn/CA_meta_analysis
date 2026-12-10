@@ -63,7 +63,7 @@ def prepare(p,ref,d):
     def pair(r):
         item=dict(id=r["observation_id"],t=r["treatment_arm_observation_id"],c=r["control_arm_observation_id"],
           contrast=r["contrast"],in_queue=r["observation_id"] in queue,flags=r["flags"],
-          reason=comparisons[r["comparison_id"]]["comparison_notes"][:350])
+          reason=r["pair_evidence"][:550] if r.get("pair_evidence") else comparisons[r["comparison_id"]]["comparison_notes"][:350])
         item.update({field:r[field] for field in ("estimand","tillage_alone_status","other_intervention_status","analysis_role","analysis_set",
                      "assignment_design","management_evidence","management_limits","numeric_pair_hold") if r.get(field)})
         item.update({k:v for k,v in queued.get(r["observation_id"],{}).items() if k in ("analysis_role","analysis_set") and v})
@@ -82,7 +82,9 @@ def prepare(p,ref,d):
                     overlap(str(check.get("depth"))+str(check.get("period")),o["depth_basis"]+" "+o["season_label"]))
             for o in sorted(hits,key=priority,reverse=True)[:36]:selected[o["arm_observation_id"]]=o
         links=[pair(r) for r in pairs if r["treatment_arm_observation_id"] in selected and r["control_arm_observation_id"] in selected]
-        checks.append(dict(reference=check,possible_obs=[compact(o,OBS) for o in selected.values()],possible_pairs=links))
+        checks.append(dict(reference=check,possible_obs=[compact(o,OBS+("reported_count","reported_count_unit","reported_count_evidence",
+                    "unit_evidence_page","unit_evidence_quote","unit_evidence_basis","first_source_reading","alternative_basis"))
+                    for o in selected.values()],possible_pairs=links))
     rev=sorted(q,key=lambda r:digest(("reverse50:"+r["observation_id"]).encode()))[:2]
     reverse=[dict(pair=pair(r),t=compact(byid[r["treatment_arm_observation_id"]],OBS),
                   c=compact(byid[r["control_arm_observation_id"]],OBS)) for r in rev]

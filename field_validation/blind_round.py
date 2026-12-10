@@ -30,7 +30,7 @@ def freeze_round(number,engine="baseline"):
     for prev in BASE.glob("round*/lock.json"):prior.update(read_json(prev)["ids"])
     known_history=BASE/"历史数量参照/historical_matches.json"
     if known_history.exists():prior.update(read_json(known_history))
-    revised=engine in {"verified_sources","scoped_sources"}
+    revised=engine in {"verified_sources","scoped_sources","checked_sources"}
     if revised:
         identity=lambda p:(p["doi"].strip().casefold(),re.sub(r"[^\w]","",p["title"].casefold()))
         prior_docs=[p for p in docs if p["id"] in prior or p["sha"] in prior]
@@ -62,7 +62,7 @@ def freeze_round(number,engine="baseline"):
              si={p["id"]:[a["sha"] for a in p["si"]] for p in selected if p["si"]},
              extractor={p.name:digest(p.read_bytes()) for p in (ROOT/"field_extract").glob("*.py")},
              prior_exclusion_count=len(prior),manifest_sha=digest(BOOK.read_bytes()))
-    if engine in {"original_pages","verified_sources","scoped_sources"}:
+    if engine in {"original_pages","verified_sources","scoped_sources","checked_sources"}:
         doc["visual_extractor"]={p.name:digest(p.read_bytes()) for p in (ROOT/"field_extract_visual").glob("*.py")}
     if revised:
         doc["verified_extractor"]={p.name:digest(p.read_bytes()) for p in (ROOT/"field_extract_verified").glob("*.py")}
@@ -71,7 +71,7 @@ def freeze_round(number,engine="baseline"):
         doc["rules"]=dict(RULES,blindness="Original-only vision reference and second original-only reference review before comparison. No extraction is shown in either prompt. Extraction and assessment use independent contexts; for some image calls models can belong to the same family. The original reference, correction, observations, source hashes and final adjudication remain visible. Human review is not implied.",
             cost="Maximum cumulative CNY 400 for paid DeepSeek calls. The blind cohort may use peak. Original-image API calls share the existing USD ledger with a maximum of USD 160.11 including unresolved charges. Report production separately from independent assessment.")
         modules=["field_extract_verified","field_extract_visual","field_extract","field_validation"]
-        if engine=="scoped_sources":
+        if engine in {"scoped_sources","checked_sources"}:
             modules.append("field_extract_scoped")
             doc["scoped_extractor"]={p.name:digest(p.read_bytes()) for p in (ROOT/"field_extract_scoped").glob("*.py")}
             doc["reference_protocol"]="scoped_original_v3"
@@ -79,6 +79,10 @@ def freeze_round(number,engine="baseline"):
             doc["rules"]["quantity"]="Assess the original paper's target-source grid, ignoring author restatements as extra observations. v2.8.2 yields per paper and the older 425 paired positions calibrate scale, not a fixed per-paper quota. Compare each source's target-arm density to the frozen original census; unresolved estimates and minor ancillary discrepancies are reported separately. Material omissions, ineligible inclusions or wrong arm assignment preclude acceptance."
             doc["rules"]["estimand"]="Separate the intervention studied from design quality and eligibility for tillage alone. Retaining a genuinely different rotation as a secondary comparison with tillage explicitly excluded is valid. Unresolved numerical or management rows can remain in raw tables; unsupported rows exported as usable indicate an error."
             doc["rules"]["pass"]+=" For this version reverse-sample the forwarded meta_inputs file. Audit whether each sampled original-backed pair is correctly forwarded for its own estimand or held for a documented reason; an empty output cannot pass by suppressing supported pairs."
+        if engine=="checked_sources":
+            modules.append("field_extract_checked")
+            doc["checked_extractor"]={p.name:digest(p.read_bytes()) for p in (ROOT/"field_extract_checked").glob("*.py")}
+            doc["rules"]["measurement_basis"]="Retain printed scale and separate proposed conversions. Check whole-soil versus fraction denominators, reported units and stratum-specific pairing evidence. Distinguish reported replication counts from independent n used for weighting."
         for module in modules:
             dest=out/"locked_code"/module
             dest.mkdir(parents=True,exist_ok=True)
@@ -89,6 +93,6 @@ def freeze_round(number,engine="baseline"):
 
 if __name__=="__main__":
     ap=argparse.ArgumentParser();ap.add_argument("--round",type=int,required=True)
-    ap.add_argument("--engine",choices=["baseline","original_pages","verified_sources","scoped_sources"],default="baseline")
+    ap.add_argument("--engine",choices=["baseline","original_pages","verified_sources","scoped_sources","checked_sources"],default="baseline")
     args=ap.parse_args();v=freeze_round(args.round,args.engine)
     print(len(v["ids"]),"papers locked;",len(v["si"]),"with SI;",v["time_utc"])

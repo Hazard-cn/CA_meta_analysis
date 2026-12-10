@@ -18,7 +18,7 @@ FIFTEEN=ROOT/"reports/paired15_struct_20261207"
 TWENTY=ROOT/"reports/blind_series20_20261206"
 OUT=BASE/"历史数量参照"
 LABELS={"FP01":"籽粒产量","SC01":"SOC浓度","SC02":"SOC储量","SB01":"微生物量碳","GH03":"土壤CO2",
-        "WT01":"土壤含水量","WT02":"土壤贮水量","EC04":"总成本","NT06":"氮利用效率","WT06":"水利用效率"}
+        "WT01":"土壤含水量","WT02":"土壤贮水量","EC04":"总成本","NT06":"氮利用效率","WT06":"水利用效率","WT07":"径流"}
 
 
 def title_key(value):
@@ -33,12 +33,49 @@ def numeric_mean(value):
         return False
 
 
+def check_reviewed_cells(ref_path,previous):
+    references=read_csv(ref_path)
+    mappings={c["id"]:c for c in read_json(OLD/"source_cells.json")}
+    original_pdfs=read_json(OLD/"pdf_paths.json")
+    fields=("paper_id","experiment_id","arm_id","source_pdf_page","table_figure_id","source_row_or_text",
+            "row_context","column_context","outcome_name_reported","crop_name","season_label",
+            "measurement_year","depth_basis","unit_reported")
+    results=[]
+    for pid in sorted({r["paper_id"] for r in references}):
+        old_rows={r["arm_observation_id"]:r for r in previous[pid]["arm_observations"]}
+        folder=REVISED/"revised_papers"/pid
+        current={r["arm_observation_id"]:r for r in read_csv(folder/"arm_observations.csv")}
+        source_sha=read_csv(folder/"papers.csv")[0]["source_pdf_sha256"]
+        if source_sha!=digest(Path(original_pdfs[pid]).read_bytes()):
+            raise ValueError("The earlier and revised papers have different source files: "+pid)
+        for ref in (r for r in references if r["paper_id"]==pid):
+            mapping=mappings[pid+"|"+ref["reference_id"]]["new"]
+            key=mapping.get("id")
+            old,now=old_rows.get(key),current.get(key)
+            changed=[]
+            if not mapping["present"] or not old or not now:
+                status="既有原页映射无独立核心行，或另表保留"
+            else:
+                changed=[k for k in fields if str(old.get(k) or "").strip()!=str(now.get(k) or "").strip()]
+                if changed:status="来源位置、处理背景或单位有变，待重核"
+                elif not numeric_mean(now["mean_value"]) or float(now["mean_value"])!=float(ref["value_reported"]):
+                    status="同位置的数值不同"
+                else:status="原页映射和单位沿用，均值相符"
+            results.append(dict(原文格=ref["reference_id"],论文=pid,物理页=ref["source_pdf_page"],表图=ref["table_figure_id"],
+                处理=ref["arm_or_scope_label"],指标=ref["outcome_reported"],层次=ref["season_label"],原文数值=ref["value_reported"],
+                原单位=ref["unit_reported"],现观测ID=key,现值=now["mean_value"] if now else None,现单位=now["unit_reported"] if now else None,
+                核对=status,变更字段=changed,原读数图=ref["evidence_image"],原读数图指纹=ref["evidence_image_sha256"],原文指纹=source_sha))
+    write_table(OUT/"前五篇435格与v282逐格对照.csv",results)
+    return dict(Counter(r["核对"] for r in results))
+
+
 def build():
     OUT.mkdir(parents=True,exist_ok=True)
     catalog=read_json(BOOK)["papers"]
     docs=read_json(OLD/"datasets.json");papers=read_json(OLD/"report_data.json")["papers"]
     pdfs=read_json(OLD/"pdf_paths.json");historical=[];crosswalk={}
     ref5=ROOT/"data/curated/first5_v280_comparison_source_reference_20261028/source_reference.csv"
+    first5_bindings=check_reviewed_cells(ref5,docs["new"])
     ref4=ROOT/"data/curated/cross_review_source_reference_20261019"
     checks=defaultdict(list)
     for path in [ref5,*sorted(ref4.glob("*.csv"))]:
@@ -136,7 +173,7 @@ def build():
         用户指定v282=dict(论文=len(primary),有观测论文=sum(bool(x["v282处理组观测"]) for x in primary),
             臂观测=sum(x["v282处理组观测"] for x in primary),每篇中位臂观测=statistics.median(x["v282处理组观测"] for x in primary),
             比较定义=sum(x["v282比较定义"] for x in primary),按已映射编码筛出数值行=sum(x["按历史结局编码筛出的数值行"] for x in primary),
-            候选中位数=statistics.median(x["按历史结局编码筛出的数值行"] for x in primary),
+            候选中位数=statistics.median(x["按历史结局编码筛出的数值行"] for x in primary),前五篇435格核对=first5_bindings,
             人工判断组=len(read_json(REVISED/"remaining_human_judgment.json")),材料缺口组=len(read_json(REVISED/"missing_materials.json"))),
         历史50篇=dict(论文=len(existing),贡献均值对论文=sum(bool(x["旧口径双臂均值对"]) for x in existing),均值对=len(pairs),
             其中纯耕作=sum(x["纯耕作"] for x in existing),其中联合干预=sum(x["联合干预"] for x in existing),

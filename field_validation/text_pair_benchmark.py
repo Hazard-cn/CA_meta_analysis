@@ -3,13 +3,13 @@ import argparse
 import importlib.util
 import statistics
 from collections import Counter
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 
 from field_extract.export import write_table
 from field_extract.library import atomic,digest,read_csv,read_json,save
 from field_extract.plan import SCOPE,policy
-from field_extract.provider import complete
+from field_extract.provider import IncompleteAnswer, complete
 from .blind_round import BASE,BOOK
 from .historical_yield import FIFTEEN,HYBRID,OLD,REVISED
 
@@ -111,21 +111,55 @@ def predict(group):
         if not raw.strip():save(destination,dict(status="no_readable_prose",packet_sha=p["packet_sha"]));return
         task=("For this historical named question use ONLY the specifically named outcome and contrast, including "
               "an outcome outside the nine production outcomes where explicitly named. Target: "+p["target"]+"\n") if p.get("target") else ""
-        result=complete(pid,"blind_prose_pair_estimate",prompt,task+raw.decode("utf8"),9000)
+        content=task+raw.decode("utf8")
+        try:
+            result=complete(pid,"blind_prose_pair_estimate",prompt,content,9000)
+        except IncompleteAnswer:
+            # The first paid answer remains in the ledger. Only expand the output
+            # allowance, once, for the identical sealed material and question.
+            result=complete(pid,"blind_prose_pair_estimate",prompt,content,18000)
         lo,point,hi=(result.get(k) for k in ("low","point","high"))
         if (result.get("verdict") not in {"yes","no","uncertain"} or type(lo) is not int or
             type(point) is not int or not 0<=lo<=point or not (hi is None or (type(hi) is int and hi>=point))):
             raise ValueError("Invalid forecast schema for "+pid)
         save(destination,dict(status="predicted",source_sha=p["sha"],packet_sha=p["packet_sha"],prompt_sha=lock["prompt_sha"],result=result))
     with ThreadPoolExecutor(max_workers=4) as pool:
-        list(pool.map(one,(p for p in lock["papers"] if p["group"]==group)))
+        jobs={pool.submit(one,p):p["id"] for p in lock["papers"] if p["group"]==group}
+        errors=[]
+        for job in as_completed(jobs):
+            pid=jobs[job]
+            try:
+                job.result()
+            except Exception as exc:
+                event=dict(paper=pid,error_type=type(exc).__name__,message=str(exc)[:240])
+                save(OUT/"prediction_errors"/pid/(digest(repr(event).encode())+".json"),event)
+                errors.append(pid)
+        if errors:raise RuntimeError("Forecasts unavailable: "+", ".join(sorted(errors)))
+
+
+def named_performance(rows, overrides=None):
+    overrides=overrides or {}
+    available=[r for r in rows if "预测中点" in r]
+    decisions=[r for r in available if r["预测有无"] in ("yes","no")]
+    def reference(r):
+        return overrides.get(int(r["题号"]),r["历史当前核定"])
+    errors=[abs(r["预测中点"]-reference(r)) for r in available]
+    confusion=Counter((r["预测有无"]=="yes",reference(r)>0) for r in decisions)
+    return dict(登记题数=len(rows),实际返回=len(available),已明确判断有无=len(decisions),
+                弃判=len(available)-len(decisions),缺预测=len(rows)-len(available),
+                有无命中=sum((r["预测有无"]=="yes")==bool(reference(r)) for r in decisions),
+                真阳=confusion[True,True],真阴=confusion[False,False],假阳=confusion[True,False],假阴=confusion[False,True],
+                数量完全命中=errors.count(0),平均绝对误差=round(statistics.mean(errors),3) if errors else None,
+                区间覆盖=sum(r["预测下限"]<=reference(r) and (r["预测上限"] is None or reference(r)<=r["预测上限"]) for r in available),
+                开放上限=sum(r["预测上限"] is None for r in available))
 
 
 def score_named():
     rows=[];gold=read_csv(FIFTEEN/"score/逐篇三方计数.csv")
     for g in gold:
         pid="named"+g["case"].zfill(2);out=OUT/"estimates"/(pid+".json")
-        row=dict(题号=g["case"],指定目标=g["goal"],历史当前核定=int(g["gold"]),历史尚待判定=g["pending"])
+        row=dict(题号=g["case"],指定目标=g["goal"],历史当前核定=int(g["gold"]),历史尚待判定=g["pending"],
+                 参考已解决=g["resolved"].lower()=="true",参考依赖规则=g["rule_sensitive"].lower()=="true")
         if out.is_file() and (doc:=read_json(out)).get("status")=="predicted":
             v=doc["result"];count=int(g["gold"]);lo,hi=v["low"],v["high"]
             row.update(预测有无=v["verdict"],预测下限=lo,预测中点=v["point"],预测上限=hi,
@@ -134,6 +168,48 @@ def score_named():
                 区间含参考=lo<=count and (hi is None or count<=hi),预测文件=str(out))
         rows.append(row)
     write_table(OUT/"本轮纯文字具名目标对照.csv",rows)
+    fixed=[r for r in rows if r["参考已解决"] and not r["参考依赖规则"]]
+    save(OUT/"本轮纯文字具名目标评分.json",dict(全体按已核定数=named_performance(rows),
+         仅参考已解决且无规则分歧=named_performance(fixed),
+         第9题允许系统对照1对=named_performance(rows,{9:1}),
+         第11题图题轴名须一致暂计0对=named_performance(rows,{11:0}),
+         评分说明="有无命中只计明确判断。弃判和缺预测另列。数量评价使用每个已返回的中点，包括弃判题。参考已解决子集排除仍有原文或规则疑点的题。"))
+
+
+def compare_whole_papers():
+    history=OUT.parent/"历史数量参照"
+    old_hybrid={r["旧编号"]:r for r in read_csv(history/"历史50篇425对逐篇参照.csv")}
+    old_v282={r["论文"]:r for r in read_csv(history/"v282十五篇主参照.csv")}
+    rows=[]
+    for paper in read_json(OUT/"lock.json")["papers"]:
+        group,pid=paper["group"],paper["id"]
+        if group not in ("v282","hybrid50"):continue
+        row=dict(历史组=group,论文=pid,文献指纹=paper["sha"],全文配对真值="尚未按当前规则穷尽核实")
+        if group=="v282":
+            old=old_v282[pid]
+            row.update(历史处理组观测=old["v282处理组观测"],历史比较定义=old["v282比较定义"],
+                       按旧编码筛出的九类候选观测=old["按历史结局编码筛出的数值行"])
+        else:
+            old=old_hybrid[pid]
+            row.update(旧口径已列两臂均值对=old["旧口径双臂均值对"],其中纯耕作=old["纯耕作"],
+                       其中联合干预=old["联合干预"],旧口径可加权=old["旧口径可加权"])
+        out=OUT/"estimates"/(paper.get("duplicate_of",pid)+".json")
+        if out.is_file() and (forecast:=read_json(out)).get("status")=="predicted":
+            if forecast["source_sha"]!=paper["sha"]:raise ValueError("Mismatched whole-paper source for "+pid)
+            value=forecast["result"]
+            row.update(纯文字预测有无=value["verdict"],预测下限=value["low"],预测中点=value["point"],
+                       预测上限=value["high"],预测文件=str(out))
+        rows.append(row)
+    write_table(OUT/"本轮纯文字整篇与旧库逐篇并列.csv",rows)
+    hybrid=[r for r in rows if r["历史组"]=="hybrid50"]
+    positive=[r for r in hybrid if int(r["旧口径已列两臂均值对"])>0]
+    unreleased=[r for r in hybrid if not int(r["旧口径已列两臂均值对"])]
+    def verdicts(items):
+        return dict(Counter(r.get("纯文字预测有无","未完成预测") for r in items))
+    save(OUT/"本轮纯文字整篇参照摘要.json",dict(v282登记=len(old_v282),v282预测分布=verdicts(
+         [r for r in rows if r["历史组"]=="v282"]),历史50篇有旧配对=len(positive),
+         其中本轮有无预测=verdicts(positive),历史50篇未交付配对=len(unreleased),其中本轮预测=verdicts(unreleased),
+         解释="旧50篇结局范围和管理规则较宽，旧记录未穷尽原文。两组分布用于定位需要查回原表的论文，不计全文预测正确率。"))
 
 
 if __name__=="__main__":
@@ -141,4 +217,7 @@ if __name__=="__main__":
     ap.add_argument("--group",choices=["named15","v282","hybrid50"],default="named15")
     args=ap.parse_args()
     if args.action=="predict":predict(args.group)
-    else:{"history":historical_scores,"prepare":prepare,"score":score_named}[args.action]()
+    elif args.action=="score":
+        score_named()
+        compare_whole_papers()
+    else:{"history":historical_scores,"prepare":prepare}[args.action]()
