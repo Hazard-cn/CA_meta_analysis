@@ -27,8 +27,9 @@ def validate_ack(ack,batch,ready=None):
 def main():
     ap=argparse.ArgumentParser();ap.add_argument('--root',type=Path,required=True);ap.add_argument('--python',required=True)
     ap.add_argument('--orchestration',type=Path,required=True);ap.add_argument('--max-seconds',type=int,default=39600)
-    ap.add_argument('--ack-timeout',type=int,default=1800);ap.add_argument('--max-pending-archives',type=int,default=2);a=ap.parse_args()
+    ap.add_argument('--ack-timeout',type=int,default=1800);ap.add_argument('--max-pending-archives',type=int,default=2);ap.add_argument('--table-workers',type=int,choices=[2,3],default=2);a=ap.parse_args()
     assert a.max_pending_archives in (1,2)
+    os.environ['OCR_TABLE_WORKERS']=str(a.table_workers)
     root=a.root.resolve();bundle=root/'code';sys.path.insert(0,str(bundle))
     from mcp_cloud_worker import extract_safe,verify_files
     plan=read(bundle/'mcp_plan.json');verify_files(bundle,read(bundle/'SHA256SUMS.json'))
@@ -44,7 +45,7 @@ def main():
     def status(kind,**extra):
         save(state,{'status':kind,'completed':[b['id'] for b in plan['batches'] if b['id'] in completed],
             'archive_sha256_by_batch':archived_hashes,
-            'computed_pending_archive':list(pending),'mode':'two_table_shards_async_archive','utc':datetime.now(timezone.utc).isoformat(),**extra})
+            'computed_pending_archive':list(pending),'mode':'parallel_table_shards_async_archive','utc':datetime.now(timezone.utc).isoformat(),**extra})
     def cleanup(ident,ready):
         validate_ack(read(root/'acks'/(ident+'.json')),byid[ident],ready)
         work=root/'work'/ident
@@ -95,7 +96,7 @@ def main():
             verify_files(ops,op_hashes)
             for n in plan['runtime_files']:shutil.copyfile(bundle/n,inp/n)
             save(inp/'SHA256SUMS.json',{p.relative_to(inp).as_posix():sha(p) for p in inp.rglob('*') if p.is_file() and p.name!='SHA256SUMS.json'})
-            env=os.environ.copy();env.update(OCR_WORKDIR=str(work),OCR_MODEL_ROOT='/content/ocr_v190_models',OCR_EXECUTION_TARGET='Colab L4 via MCP, dual table workers',
+            env=os.environ.copy();env.update(OCR_WORKDIR=str(work),OCR_MODEL_ROOT='/content/ocr_v190_models',OCR_EXECUTION_TARGET='Colab L4 via MCP, capacity-tested table workers',
                 OCR_PAPERS='all',OCR_MAX_PIXELS='786432',OCR_MAX_TOKENS='4096',PADDLE_PDX_DISABLE_MODEL_SOURCE_CHECK='True',FLAGS_allocator_strategy='auto_growth',PYTHONUNBUFFERED='1',OCR_ORCHESTRATION_DIR=str(ops))
             log=work/'console.log';running=time.monotonic()
             with log.open('w') as f:
@@ -110,7 +111,8 @@ def main():
             artifacts['console.log']=sha(log)
             receipt={'batch':ident,'source_sha256':b['source_sha256'],'status':'complete' if success else 'failed','artifact_hashes':artifacts,
                 'runtime_hashes':{n:sha(bundle/n) for n in plan['runtime_files']},'orchestration_hashes':op_hashes,
-                'execution_mode':'two_table_shards_async_archive','seconds':time.monotonic()-running,'source_accuracy_verified':False,'analysis_ready':False}
+                'execution_mode':'parallel_table_shards_async_archive','requested_table_workers':a.table_workers,
+                'cuda_loading_environment':{k:os.environ.get(k) for k in ['CUDA_MODULE_LOADING','CUDA_MODULE_DATA_LOADING']},'seconds':time.monotonic()-running,'source_accuracy_verified':False,'analysis_ready':False}
             archive=root/'outbox'/(ident+'.zip');temporary=archive.with_suffix('.partial')
             with zipfile.ZipFile(temporary,'w',zipfile.ZIP_DEFLATED,compresslevel=2,allowZip64=True) as z:
                 for n in artifacts:z.write(work/n,n)

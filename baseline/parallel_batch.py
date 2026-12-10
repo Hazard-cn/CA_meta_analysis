@@ -41,6 +41,8 @@ def require_exact_coverage(expected,records):
 
 def package(work,summary,samples,start):
     out=work/'results';summary.update(worker_wall_seconds=time.perf_counter()-start,finished_at=datetime.now(timezone.utc).isoformat())
+    summary['cuda_loading_environment']={k:os.environ.get(k) for k in ['CUDA_MODULE_LOADING','CUDA_MODULE_DATA_LOADING']}
+    summary['requested_table_workers']=int(os.environ.get('OCR_TABLE_WORKERS','2'))
     save(out/'summary.json',summary);save(out/'gpu_samples.json',samples)
     code=out/'execution_code';code.mkdir(exist_ok=True)
     for p in (work/'input').glob('*.py'):shutil.copyfile(p,code/p.name)
@@ -59,9 +61,10 @@ def package(work,summary,samples,start):
 def main():
     work=Path(os.environ['OCR_WORKDIR']);inp=work/'input';out=work/'results';out.mkdir(exist_ok=True)
     model_root=Path(os.environ['OCR_MODEL_ROOT']);max_pixels=int(os.environ.get('OCR_MAX_PIXELS','786432'));max_tokens=int(os.environ.get('OCR_MAX_TOKENS','4096'))
+    requested_workers=int(os.environ.get('OCR_TABLE_WORKERS','2'));assert requested_workers in (2,3)
     start=time.perf_counter();samples=[];stop=threading.Event();children=[];logs=[];attempt=None
     summary={'version':'1.9.0-dev','status':'started','tables':[],'source_accuracy_verified':False,'analysis_ready':False,
-             'orchestration_version':'mcp-dual-v1','automatic_gpu_retry_budget':0}
+             'orchestration_version':'mcp-capacity-v5','automatic_gpu_retry_budget':0}
     def sample():
         while not stop.is_set():
             try:
@@ -97,10 +100,10 @@ def main():
         if len(tasks)<2:
             # The frozen worker handles zero/one table without an unnecessary replica.
             with (work/'single_fallback.log').open('w') as log:subprocess.run([sys.executable,str(inp/'run_local.py')],check=True,stdout=log,stderr=subprocess.STDOUT)
-            summary=read(out/'summary.json');summary.update(orchestration_version='mcp-dual-v1',workers_used=1 if tasks else 0,
+            summary=read(out/'summary.json');summary.update(orchestration_version='mcp-capacity-v5',workers_used=1 if tasks else 0,
                 scan_wall_seconds=scan_seconds,shared_layout_scan=True,prediction_time_semantics='sum of per-call latency; one worker')
         else:
-            groups=split_tasks(tasks);attempt=work/('parallel_attempt_'+uuid.uuid4().hex[:12]);attempt.mkdir()
+            groups=split_tasks(tasks,min(requested_workers,len(tasks)));attempt=work/('parallel_attempt_'+uuid.uuid4().hex[:12]);attempt.mkdir()
             save(attempt/'assignment.json',{'tasks':groups,'policy':'largest crop area first, balanced disjoint table shards','code_fingerprint':fp})
             phase_start=time.perf_counter()
             for i,group in enumerate(groups):
@@ -119,14 +122,26 @@ def main():
                     'papers':[{'paper':c,'targets':sum(x['paper']==c for x in group)} for c in sorted(codes)]})
                 env=os.environ.copy();env.update(OCR_WORKDIR=str(sw),OCR_PAPERS='all',OCR_EXECUTION_TARGET='Colab L4 via MCP, disjoint table shard '+str(i))
                 log=(sw/'console.log').open('w');logs.append(log)
-                children.append(subprocess.Popen([sys.executable,'-u',str(si/'run_local.py')],env=env,stdout=log,stderr=subprocess.STDOUT))
+                if len(groups)>=2:
+                    ready=sw/'model_ready.json';go=attempt/'models_loaded.go'
+                    command=[sys.executable,'-u',str(Path(os.environ['OCR_ORCHESTRATION_DIR'])/'worker_init_gate.py'),
+                        '--script',str(si/'run_local.py'),'--ready',str(ready),'--go',str(go)]
+                else:command=[sys.executable,'-u',str(si/'run_local.py')]
+                children.append(subprocess.Popen(command,env=env,stdout=log,stderr=subprocess.STDOUT))
+                if len(groups)>=2:
+                    deadline=time.monotonic()+180
+                    while not ready.exists():
+                        if any(p.poll() is not None for p in children):raise RuntimeError('model init gate worker exited before readiness')
+                        if time.monotonic()>deadline:raise TimeoutError('model init gate readiness exceeded 180 seconds')
+                        time.sleep(.1)
+            if len(groups)>=2:(attempt/'models_loaded.go').write_text('all model constructors complete; allow unchanged inference')
             while any(p.poll() is None for p in children):
                 if any(p.poll() not in (None,0) for p in children):raise RuntimeError('table shard failed; all shard artifacts retained')
                 time.sleep(1)
             assert all(p.returncode==0 for p in children)
             for log in logs:log.close()
             phase_seconds=time.perf_counter()-phase_start
-            shard_summaries=[read(attempt/('worker_'+str(i))/'results/summary.json') for i in range(2)]
+            shard_summaries=[read(attempt/('worker_'+str(i))/'results/summary.json') for i in range(len(groups))]
             records=[r for s in shard_summaries for r in s['tables']]
             expected={(t['paper'],t['region']) for t in tasks};require_exact_coverage(expected,records)
             taskmap={(t['paper'],t['region']):t for t in tasks}
@@ -134,6 +149,7 @@ def main():
             for i,s in enumerate(shard_summaries):
                 assert s['status']=='complete' and s['code_fingerprint']==fp and s['max_pixels']==max_pixels and s['max_new_tokens']==max_tokens
                 sw=attempt/('worker_'+str(i));shutil.copyfile(sw/'results.zip',metadata/('worker_'+str(i)+'_results.zip'))
+                if (sw/'model_ready.json').exists():shutil.copyfile(sw/'model_ready.json',metadata/('worker_'+str(i)+'_model_ready.json'))
                 shutil.copyfile(sw/'console.log',metadata/('worker_'+str(i)+'_console.log'))
                 for r in s['tables']:
                     src=sw/'results'/r['paper']/r['region'];dst=out/r['paper']/r['region']
@@ -148,8 +164,8 @@ def main():
                 'vl_model_load_seconds':sum(s.get('vl_model_load_seconds',0) for s in shard_summaries),
                 'model_load_seconds_aggregation':'sum across workers; may overlap',
                 'prediction_time_semantics':'sum of per-call latency across workers; calls overlap',
-                'parallel_workers_wall_seconds':phase_seconds,'workers_used':2,'orchestration_version':'mcp-dual-v1',
-                'shared_layout_scan':True,'execution_target':'Colab L4 via MCP, two disjoint table workers',
+                'parallel_workers_wall_seconds':phase_seconds,'workers_used':len(groups),'orchestration_version':'mcp-capacity-v5',
+                'shared_layout_scan':True,'staggered_model_initialization':len(groups)>=2,'execution_target':'Colab L4 via MCP, disjoint table workers',
                 'shard_worker_wall_seconds':[s['worker_wall_seconds'] for s in shard_summaries],
                 'worker_precisions':[s['precision'] for s in shard_summaries]}
             detection=[]

@@ -6,11 +6,11 @@ No runtime is deleted by this program.
 from pathlib import Path
 import argparse,sys,time,json,requests
 sys.path.insert(0,str(Path(__file__).resolve().parent/'baseline'))
-from mcp_file_bridge import Transport
+from prefetch_bridge import RefreshSafeTransport
 from guard_core import verify_checkpoint,atomic_json,sha,cache_key
 
 
-class CheckpointTransport(Transport):
+class CheckpointTransport(RefreshSafeTransport):
     def request(self,*args,**kwargs):
         kwargs.setdefault('transport_attempts',2)
         kwargs.setdefault('transport_timeout',(15,45))
