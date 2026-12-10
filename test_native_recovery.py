@@ -98,3 +98,26 @@ def test_interior_header_changes_schema_and_blocks_global_repair():
 def test_spanning_row_label_is_not_counted_as_one_physical_column():
     raw,g=fixture();raw=raw.replace('<td>Alpha</td>','<td colspan="2">Alpha</td>')
     assert not recover_native_cells(raw,g)[1]
+
+def test_repeated_year_subheaders_cannot_be_treated_as_numeric_body_rows():
+    raw,g=fixture()
+    for c in g['cells']:
+        if c['row'] in [0,2] and c['column']>0:c['html']=c['text']='2013-14' if c['column']%2 else '2014-15'
+    fixed,changes,audit=recover_native_cells(raw,g)
+    assert fixed==raw and not changes
+    assert 'repeated_year_header_panels_require_separate_binding' in audit['abstentions']
+
+def test_full_width_caption_cannot_be_duplicated_into_header_paths():
+    from native_recovery import _header_paths
+    g={'columns':4,'cells':[{'row':0,'column':0,'colspan':4,'text':'Effect of systems in 2013 and 2014','html':'Effect of systems in 2013 and 2014'},
+      {'row':1,'column':0,'colspan':1,'text':'Treatment','html':'Treatment'},{'row':1,'column':1,'colspan':3,'text':'Yield','html':'Yield'}]}
+    header,paths,reason=_header_paths(g,2)
+    assert header is None and not paths and reason=='full_width_caption_not_a_column_header_tier'
+
+def test_dense_statistical_rows_keep_column_binding():
+    from native_recovery import _footer_annotations
+    raw,g=fixture();soup=BeautifulSoup(raw,'html.parser');table=soup.table
+    g['cells']=[{'row':3,'column':i,'text':x,'html':x} for i,x in enumerate(['SE','1','2','3','4'])]
+    audit={'abstentions':[]};changes=[]
+    _footer_annotations(soup,table,g,[({'row':2,'label':'gamma'},None)],audit,changes)
+    assert not changes and 'dense_statistical_grid_preserves_existing_columns' in audit['abstentions']

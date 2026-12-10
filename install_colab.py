@@ -6,7 +6,7 @@ import os,subprocess,sys,json,time
 def main():
     if sys.platform!='linux':raise RuntimeError('Colab Linux installer only')
     root=Path('/content/ocr_v170_bootstrap');root.mkdir(exist_ok=True)
-    venv=Path('/content/ocr_v180_env');env=os.environ.copy();env['PYTHONPATH']=str(root)
+    venv=Path('/content/ocr_v181_env');env=os.environ.copy();env['PYTHONPATH']=str(root)
     def run(command,custom=None):
         print('Installing step',command[:4],flush=True)
         subprocess.run(command,check=True,env=custom)

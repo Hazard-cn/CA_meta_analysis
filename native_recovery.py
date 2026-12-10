@@ -68,6 +68,15 @@ def recover_native_cells(raw,g):
     soup=BeautifulSoup(raw,'html.parser');tables=soup.find_all('table')
     if len(tables)!=1:return raw,[],audit
     table=tables[0];source=_source_rows(g);ocr=_physical_rows(table)
+    # Repeated year subheaders can be classified as dense numeric body rows.
+    # They require panel-specific binding, not a global header/footer rewrite.
+    year_row_ids=set()
+    for ri in {c['row'] for c in g['cells']}:
+        data=[c['text'] for c in g['cells'] if c['row']==ri and c['column']>0 and c['text']]
+        yearlike=lambda t:bool(re.fullmatch(r'(?:19|20)\d{2}(?:\s*[-–—/]\s*(?:\d{2}|(?:19|20)\d{2}))?',t.strip()))
+        if len(data)>=3 and sum(yearlike(t) for t in data)>=.8*len(data):year_row_ids.add(ri)
+    if len(year_row_ids)>=2:
+        audit['abstentions'].append('repeated_year_header_panels_require_separate_binding');return raw,[],audit
     sc=Counter(r['label'] for r in source);oc=Counter(r['label'] for r in ocr)
     lookup={r['label']:r for r in ocr if oc[r['label']]==1 and r['safe']}
     pairs=[(s,lookup[s['label']]) for s in source if sc[s['label']]==1 and s['label'] in lookup]
@@ -139,6 +148,8 @@ def _header_paths(g,first_data):
     for c in g['cells']:
         if c['row']<first_data and c['text']:rows.setdefault(c['row'],[]).append(copy.deepcopy(c))
     if len(rows)<2:return None,[],'not_multilevel_header'
+    if any(len(cs)==1 and cs[0]['colspan']>=width for cs in rows.values()):
+        return None,[],'full_width_caption_not_a_column_header_tier'
     tiers=[]
     for ri,cs in sorted(rows.items()):
         cs.sort(key=lambda c:c['column'])
@@ -176,6 +187,12 @@ def _footer_annotations(soup,table,g,pairs,audit,changes):
     for c in tail:
         if c.get('invalid_glyphs') or c.get('rare_symbol_font'):return
         lines.setdefault(c['row'],[]).append(c)
+    # Dense SE/LSD grids retain their existing column binding. A source-note
+    # representation is reserved for sparse statistical prose.
+    if any(sum(bool(c['text']) and c['column']>0 for c in cs)>=max(3,.5*(g['columns']-1)) for cs in lines.values()):
+        audit['abstentions'].append('dense_statistical_grid_preserves_existing_columns');return
+    if any(re.search('[¼½¾]',c['text']) for c in tail):
+        audit['abstentions'].append('ambiguous_fraction_glyph_in_statistical_prose');return
     notes=[]
     for ri,cs in sorted(lines.items()):
         ordered=sorted(cs,key=lambda c:c.get('glyph_bbox',[0])[0])
