@@ -1,0 +1,65 @@
+"""Single request per screening stage; no silent retry or provider fallback."""
+from __future__ import annotations
+
+import json
+import time
+import requests
+from credentials import read_key, redact
+
+ENDPOINT = "https://api.deepseek.com/chat/completions"
+
+
+class ProviderError(RuntimeError):
+    def __init__(self, message, audit=None):
+        super().__init__(message)
+        self.audit = audit or {}
+
+
+def make_payload(config, system, content):
+    p = config["provider"]
+    if p["endpoint"] != ENDPOINT or p["model"] != "deepseek-flash":
+        raise ValueError("本版仅允许 DeepSeek 官方 Flash 接口")
+    if p["reasoning_effort"] != "xhigh" or p["thinking"] != {"type": "enabled"}:
+        raise ValueError("本版筛选必须使用已授权的 xhigh + thinking enabled")
+    return {"model": p["model"], "messages": [{"role": "system", "content": system},
+            {"role": "user", "content": content}], "thinking": p["thinking"],
+            "reasoning_effort": p["reasoning_effort"], "max_tokens": p["max_tokens"],
+            "response_format": {"type": "json_object"}, "stream": False}
+
+
+class DeepSeekClient:
+    def __init__(self, config, api_key=None):
+        self.config = config
+        self.key = api_key or read_key()
+
+    def complete(self, system, content):
+        payload = make_payload(self.config, system, content)
+        start = time.monotonic()
+        audit = {"request_model": payload["model"], "requested_effort": "xhigh",
+                 "documented_effective_effort": "high", "thinking": "enabled",
+                 "usage_available": False, "automatic_retries": 0}
+        try:
+            with requests.Session() as session:
+                # No account/provider proxy inheritance and no redirect of credentials.
+                session.trust_env = False
+                response = session.post(ENDPOINT, json=payload,
+                    headers={"Authorization": "Bearer " + self.key},
+                    timeout=(25, self.config["provider"]["timeout_seconds"]), allow_redirects=False)
+            audit["http_status"] = response.status_code
+            if response.status_code != 200:
+                raise ProviderError(f"DeepSeek HTTP {response.status_code}; 请检查账户、限流或网络", audit)
+            body = response.json()
+            audit.update(response_id=body.get("id"), response_model=body.get("model"),
+                         usage=body.get("usage", {}), usage_available=isinstance(body.get("usage"), dict))
+            choice = body["choices"][0]
+            audit["finish_reason"] = choice.get("finish_reason")
+            if choice.get("finish_reason") != "stop":
+                raise ProviderError("模型输出未完整结束；不把截断结果当作筛选决定", audit)
+            # Deliberately omit reasoning_content and authentication from artifacts.
+            return choice["message"]["content"], audit
+        except ProviderError:
+            raise
+        except Exception as exc:
+            raise ProviderError("DeepSeek 请求/响应失败：" + redact(type(exc).__name__), audit) from None
+        finally:
+            audit["duration_seconds"] = round(time.monotonic() - start, 3)

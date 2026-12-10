@@ -1,0 +1,324 @@
+"""CA screening v2: prepare -> title/abstract -> full text -> optional extraction handoff."""
+from __future__ import annotations
+
+import argparse
+from collections import Counter, defaultdict
+from concurrent.futures import ThreadPoolExecutor, as_completed
+from datetime import datetime, timezone
+import csv
+import hashlib
+import json
+import os
+from pathlib import Path
+import statistics
+import sys
+import time
+
+from credentials import redact
+from decisions import validate_decision, route
+from deepseek_client import DeepSeekClient, ProviderError
+from sources import (inventory, sample_rows, metadata, fulltext, audit_packet,
+                     request_content, sha256)
+
+PACKAGE = Path(__file__).resolve().parent
+
+
+def utc():
+    return datetime.now(timezone.utc).isoformat()
+
+
+def read(path):
+    return json.loads(Path(path).read_text(encoding="utf-8-sig"))
+
+
+def write_new(path, value):
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open("x", encoding="utf-8") as f:
+        json.dump(value, f, ensure_ascii=False, indent=2)
+        f.write("\n")
+
+
+def csv_new(path, rows, fields):
+    with Path(path).open("x", encoding="utf-8-sig", newline="") as f:
+        w = csv.DictWriter(f, fieldnames=fields, extrasaction="ignore")
+        w.writeheader()
+        w.writerows(rows)
+
+
+def output_guard(output, inputs):
+    output = Path(output).resolve()
+    for source in inputs:
+        source = Path(source).resolve()
+        if output == source or source in output.parents or output in source.parents:
+            raise ValueError("输出路径与来源/脚本重叠")
+    parts = [x.casefold() for x in output.parts]
+    if any((a, b) in {("materials", "user_provided"), ("data", "raw")} for a, b in zip(parts, parts[1:])):
+        raise ValueError("禁止向原始来源目录写入")
+    return output
+
+
+def package_hashes():
+    paths = [*PACKAGE.glob("*.py"), PACKAGE / "config.json", PACKAGE / "prompts/screening.md",
+             PACKAGE / "legacy_manifest.json", PACKAGE / "frozen_analysis_scope.json"]
+    return {p.relative_to(PACKAGE).as_posix(): sha256(p) for p in paths}
+
+
+def prepare(pdf_dir, output_dir, sample_size=100, seed=20261109):
+    config = read(PACKAGE / "config.json")
+    output = output_guard(output_dir, [pdf_dir, PACKAGE, config["extraction_release"]])
+    rows = inventory(pdf_dir)
+    selected, quotas = sample_rows(rows, sample_size or len(rows), seed)
+    output.mkdir(parents=True, exist_ok=False)
+    csv_new(output / "inventory.csv", rows, ["paper_id", "relative_path", "stratum", "bytes", "pdf_path"])
+    originals = {}
+    for index, row in enumerate(selected, 1):
+        row["pdf_sha256"] = sha256(row["pdf_path"])
+        row["duplicate_of"] = originals.get(row["pdf_sha256"], "")
+        originals.setdefault(row["pdf_sha256"], row["paper_id"])
+        folder = output / "papers" / row["paper_id"]
+        try:
+            packet = metadata(row)
+            row["metadata_error"] = ""
+        except Exception as exc:
+            packet = {"paper_id": row["paper_id"], "stage": "title_abstract", "sources": [],
+                      "complete": False, "limitations": [type(exc).__name__], "images": []}
+            row["metadata_error"] = type(exc).__name__
+        row["title"] = next((x["text"] for x in packet["sources"] if x["source_id"] == "title"), "")
+        write_new(folder / "metadata.json", packet)
+        row["metadata_sha256"] = sha256(folder / "metadata.json")
+        if index % 10 == 0:
+            print(f"prepared {index}/{len(selected)}", flush=True)
+    manifest = {"format": "ca_screening_run_v2", "created_utc": utc(), "config": config,
+                "source_root": str(Path(pdf_dir).resolve()), "library_pdf_count": len(rows),
+                "sampling": {"method": "proportional_stratified_without_replacement", "seed": seed,
+                             "strata_population": dict(Counter(r["stratum"] for r in rows)), "strata_sample": quotas},
+                "sample_size": len(selected), "sample_unique_sha256": len(originals), "papers": selected,
+                "package_sha256": package_hashes(), "source_accuracy_verified": False, "analysis_ready": False}
+    write_new(output / "run_manifest.json", manifest)
+    csv_new(output / "sample.csv", selected, ["paper_id", "relative_path", "stratum", "bytes", "pdf_path",
+            "pdf_sha256", "duplicate_of", "title", "metadata_error"])
+    return output
+
+
+def verify_run(folder):
+    manifest = read(folder / "run_manifest.json")
+    if manifest.get("format") != "ca_screening_run_v2":
+        raise ValueError("不是 v2 筛选运行目录")
+    if package_hashes() != manifest["package_sha256"]:
+        raise ValueError("脚本或规则已变化；请新建运行目录，不能混用版本续跑")
+    for row in manifest["papers"]:
+        if sha256(row["pdf_path"]) != row["pdf_sha256"]:
+            raise ValueError("来源 PDF 已变化：" + row["paper_id"])
+        if sha256(folder / "papers" / row["paper_id"] / "metadata.json") != row["metadata_sha256"]:
+            raise ValueError("冻结的题摘要材料已变化：" + row["paper_id"])
+    return manifest
+
+
+def latest(folder, paper_id, stage):
+    attempts = sorted((folder / "papers" / paper_id / stage).glob("attempt_*"))
+    if not attempts:
+        return None
+    path = attempts[-1] / "result.json"
+    return read(path) if path.is_file() else {"status": "interrupted_unknown_usage", "attempt": str(attempts[-1])}
+
+
+def one_stage(folder, row, packet, client, system, retry_failed=False):
+    stage, pid = packet["stage"], row["paper_id"]
+    previous = latest(folder, pid, stage)
+    if previous and (previous["status"] == "complete" or not retry_failed):
+        return previous
+    root = folder / "papers" / pid / stage
+    attempt = root / f"attempt_{len(list(root.glob('attempt_*'))) + 1:03d}"
+    attempt.mkdir(parents=True, exist_ok=False)
+    write_new(attempt / "source_packet.json", audit_packet(packet))
+    write_new(attempt / "started.json", {"started_utc": utc(), "paper_id": pid, "stage": stage,
+              "pdf_sha256": row["pdf_sha256"], "source_packet_sha256": sha256(attempt / "source_packet.json")})
+    audit = {}
+    try:
+        if not packet["sources"] and not packet["images"]:
+            result = {"status": "complete", "decision": {"paper_id": pid, "stage": stage,
+                "decision": "uncertain", "primary_reason": "", "study_type": "unclear",
+                "rationale": "来源不可读取，保留待处理", "evidence": [], "uncertainties": packet["limitations"],
+                "automatic_flags": ["source_unavailable"], "source_accuracy_verified": False, "analysis_ready": False},
+                "audit": {"model_calls": 0, "usage_available": True}, "completed_utc": utc()}
+        else:
+            raw, audit = client.complete(system, request_content(packet))
+            write_new(attempt / "model_content.json", {"content": redact(raw)})
+            decision = validate_decision(raw, packet)
+            result = {"status": "complete", "decision": decision, "audit": audit, "completed_utc": utc()}
+    except Exception as exc:
+        result = {"status": "error", "error": redact(str(exc)),
+                  "audit": getattr(exc, "audit", audit), "completed_utc": utc()}
+    write_new(attempt / "result.json", result)
+    return result
+
+
+def stage_wave(folder, rows_packets, client, system, workers, retry_failed):
+    with ThreadPoolExecutor(max_workers=workers) as pool:
+        futures = {pool.submit(one_stage, folder, row, packet, client, system, retry_failed): row["paper_id"]
+                   for row, packet in rows_packets}
+        for index, future in enumerate(as_completed(futures), 1):
+            value = future.result()
+            label = value.get("decision", {}).get("decision", value["status"])
+            print(f"{index}/{len(futures)} {futures[future]} {label}", flush=True)
+
+
+def run(folder, workers=6, retry_failed=False, client=None):
+    folder = Path(folder).resolve()
+    manifest = verify_run(folder)
+    config = manifest["config"]
+    client = client or DeepSeekClient(config)
+    system = (PACKAGE / "prompts/screening.md").read_text(encoding="utf-8")
+    system += "\n冻结的目标范围配置：\n" + (PACKAGE / "frozen_analysis_scope.json").read_text(encoding="utf-8")
+    # Exclusive run lock prevents double billing by simultaneous resume commands.
+    lock = folder / "running.lock"
+    fd = os.open(lock, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+    os.write(fd, str(os.getpid()).encode())
+    os.close(fd)
+    start = time.monotonic()
+    started = utc()
+    try:
+        unique = [r for r in manifest["papers"] if not r["duplicate_of"]]
+        ta_packets = [(r, read(folder / "papers" / r["paper_id"] / "metadata.json")) for r in unique]
+        print(f"title_abstract stage: {len(ta_packets)} papers; workers={workers}", flush=True)
+        stage_wave(folder, ta_packets, client, system, workers, retry_failed)
+        ft_packets = []
+        for r in unique:
+            ta = latest(folder, r["paper_id"], "title_abstract")
+            if not ta or ta["status"] != "complete" or ta["decision"]["decision"] == "exclude":
+                continue
+            prior = latest(folder, r["paper_id"], "full_text")
+            if prior and (prior["status"] == "complete" or not retry_failed):
+                continue
+            try:
+                packet = fulltext(r, config)
+            except Exception as exc:
+                packet = {"paper_id": r["paper_id"], "stage": "full_text", "complete": False,
+                          "sources": [], "images": [], "limitations": [type(exc).__name__]}
+            ft_packets.append((r, packet))
+        print(f"full_text stage: {len(ft_packets)} papers", flush=True)
+        stage_wave(folder, ft_packets, client, system, workers, retry_failed)
+        verify_run(folder)
+        session_dir = folder / "sessions" / datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S%f")
+        write_new(session_dir / "session.json", {"started_utc": started, "finished_utc": utc(),
+                  "wall_seconds": round(time.monotonic() - start, 3), "workers": workers})
+        return summarize(folder)
+    finally:
+        lock.unlink(missing_ok=True)
+
+
+def summarize(folder):
+    folder = Path(folder)
+    manifest = read(folder / "run_manifest.json")
+    records, usage_records = [], []
+    for row in manifest["papers"]:
+        ta = latest(folder, row["paper_id"], "title_abstract")
+        ft = latest(folder, row["paper_id"], "full_text")
+        td = ta.get("decision") if ta else None
+        fd = ft.get("decision") if ft else None
+        state = "duplicate_pdf_in_sample" if row["duplicate_of"] else route(td, fd)
+        if not row["duplicate_of"] and ((ta and ta["status"] != "complete") or (ft and ft["status"] != "complete")):
+            state = "pending_retry"
+        decision = fd or td or {}
+        records.append({**row, "title_abstract_decision": td.get("decision", "") if td else "",
+            "title_abstract_primary_reason": td.get("primary_reason", "") if td else "",
+            "full_text_decision": fd.get("decision", "") if fd else "",
+            "full_text_primary_reason": fd.get("primary_reason", "") if fd else "",
+            "study_type": decision.get("study_type", "unclear"), "screening_status": state,
+            "rationale": decision.get("rationale", ""), "uncertainties": json.dumps(decision.get("uncertainties", []), ensure_ascii=False),
+            "source_accuracy_verified": False, "analysis_ready": False})
+    for path in sorted((folder / "papers").glob("*/*/attempt_*/result.json")):
+        result = read(path)
+        if result.get("audit", {}).get("model_calls") == 0:
+            continue
+        audit = result.get("audit", {})
+        usage_records.append({"paper_id": path.parents[2].name, "stage": path.parents[1].name,
+                              "attempt": path.parent.name, "status": result["status"], **audit})
+    totals = Counter()
+    for item in usage_records:
+        u = item.get("usage", {})
+        for key in ("prompt_tokens", "completion_tokens", "total_tokens", "prompt_cache_hit_tokens", "prompt_cache_miss_tokens"):
+            if isinstance(u.get(key), (int, float)):
+                totals[key] += u[key]
+        reasoning = u.get("completion_tokens_details", {}).get("reasoning_tokens")
+        if isinstance(reasoning, (int, float)):
+            totals["reasoning_tokens"] += reasoning
+    durations = [x["duration_seconds"] for x in usage_records if "duration_seconds" in x]
+    sessions = [read(p) for p in (folder / "sessions").glob("*/session.json")]
+    statuses = Counter(r["screening_status"] for r in records)
+    retained = [r for r in records if r["screening_status"].startswith("retained")]
+    summary = {"version": manifest["config"]["version"], "generated_utc": utc(),
+        "library_pdf_count": manifest["library_pdf_count"], "sample_size": len(records),
+        "sample_unique_pdf_count": manifest["sample_unique_sha256"], "sampling": manifest["sampling"],
+        "statuses": dict(statuses), "retained_by_study_type": dict(Counter(r["study_type"] for r in retained)),
+        "title_abstract_decisions": dict(Counter(r["title_abstract_decision"] or "not_run" for r in records)),
+        "full_text_decisions": dict(Counter(r["full_text_decision"] or "not_run" for r in records)),
+        "model_requests": len(usage_records), "usage_missing_requests": sum(not r.get("usage_available") for r in usage_records),
+        "token_usage": dict(totals), "request_seconds_sum": round(sum(durations), 3),
+        "request_seconds_median": round(statistics.median(durations), 3) if durations else None,
+        "wall_seconds": round(sum(s["wall_seconds"] for s in sessions), 3),
+        "source_accuracy_verified": False, "analysis_ready": False,
+        "interpretation": "100篇速度与用量试跑；自动筛选保留数不是最终meta纳入数；survey单列；未逐篇人工认证。"}
+    stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S%f")
+    target = folder / "summaries" / stamp
+    target.mkdir(parents=True, exist_ok=False)
+    write_new(target / "summary.json", summary)
+    write_new(target / "usage.json", usage_records)
+    fields = ["paper_id", "relative_path", "title", "stratum", "pdf_path", "pdf_sha256", "duplicate_of",
+              "title_abstract_decision", "title_abstract_primary_reason", "full_text_decision", "full_text_primary_reason",
+              "study_type", "screening_status", "rationale", "uncertainties", "source_accuracy_verified", "analysis_ready"]
+    csv_new(target / "screening.csv", records, fields)
+    write_new(target / "extraction_queue.json", {"records": [r for r in retained if r["study_type"] != "survey"],
+              "survey_records": [r for r in retained if r["study_type"] == "survey"],
+              "note": "survey保留但不自动送入旧版仅干预试验提取；旧比较/分级规则不变。"})
+    with (target / "运行摘要.md").open("x", encoding="utf-8") as f:
+        f.write(f"# 筛选 v2 试跑\n\n范围：{len(records)} / {manifest['library_pdf_count']} 份 PDF。\n\n")
+        f.write(f"筛选状态：{json.dumps(dict(statuses), ensure_ascii=False)}。\n\n")
+        f.write(f"保留类型：{json.dumps(summary['retained_by_study_type'], ensure_ascii=False)}。\n\n")
+        f.write(f"模型请求 {len(usage_records)} 次，运行墙钟 {summary['wall_seconds']} 秒。\n\n")
+        f.write(f"Token：{json.dumps(dict(totals), ensure_ascii=False)}。\n\n")
+        f.write("deepseek-flash，requested xhigh；官方实际映射 high。费用须结合实际计费档位或账户账单，不能将 token 数当成金额。\n\n")
+        f.write(summary["interpretation"] + "\n")
+    print(json.dumps({"summary": str(target), **summary}, ensure_ascii=False), flush=True)
+    return target
+
+
+def main():
+    p = argparse.ArgumentParser(description=__doc__)
+    sub = p.add_subparsers(dest="command", required=True)
+    prep = sub.add_parser("prepare", help="只读清点、分层抽样及题摘要准备，不调用模型")
+    prep.add_argument("--pdf-dir", required=True, type=Path)
+    prep.add_argument("--output-dir", required=True, type=Path)
+    prep.add_argument("--sample-size", type=int, default=100, help="0 表示全库；默认仅100篇")
+    prep.add_argument("--seed", type=int, default=20261109)
+    execute = sub.add_parser("run", help="实际两阶段筛选；未设置费用上限")
+    execute.add_argument("--run-dir", required=True, type=Path)
+    execute.add_argument("--workers", type=int, default=6)
+    execute.add_argument("--retry-failed", action="store_true", help="显式重试失败或中断阶段，可能再次计费")
+    execute.add_argument("--prepare-extraction", action="store_true", help="筛选后衔接原v3.1提取准备，不执行提取模型")
+    execute.add_argument("--extraction-output", type=Path)
+    report = sub.add_parser("summary")
+    report.add_argument("--run-dir", required=True, type=Path)
+    args = p.parse_args()
+    if args.command == "prepare":
+        print(prepare(args.pdf_dir, args.output_dir, args.sample_size, args.seed))
+    elif args.command == "run":
+        if not 1 <= args.workers <= 16:
+            p.error("workers must be between 1 and 16")
+        if args.prepare_extraction and not args.extraction_output:
+            p.error("--prepare-extraction requires --extraction-output")
+        summary = run(args.run_dir, args.workers, args.retry_failed)
+        if args.prepare_extraction:
+            from extraction_bridge import prepare_extraction
+            prepare_extraction(args.run_dir, args.extraction_output, summary)
+    else:
+        summarize(args.run_dir)
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except Exception as exc:
+        print(redact(f"{type(exc).__name__}: {exc}"), file=sys.stderr)
+        raise SystemExit(1)
