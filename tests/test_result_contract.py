@@ -45,7 +45,7 @@ class ResultContractTests(unittest.TestCase):
 
     def activate(self):
         review = json.loads((self.paper / "paper_review.json").read_text())
-        review.update(release_version="2.3.0", review_contract_version="2.3",
+        review.update(release_version="2.3.1", review_contract_version="2.3",
                       source_result_ledger_complete=True, source_result_inventory_complete=True)
         (self.paper / "paper_review.json").write_text(json.dumps(review), encoding="utf-8")
         core, ev = self.rows("arm_observations")[0], self.rows("observation_evidence")[0]
@@ -121,7 +121,7 @@ class ResultContractTests(unittest.TestCase):
         for key in ("release_version", "review_contract_version"):
             review.pop(key)
         (self.paper / "paper_review.json").write_text(json.dumps(review))
-        (self.paper / "task_paths.json").write_text(json.dumps({"release_version": "2.3.0", "review_contract_version": "2.3"}))
+        (self.paper / "task_paths.json").write_text(json.dumps({"release_version": "2.3.1", "review_contract_version": "2.3"}))
         self.assertTrue(any("new v2.3 run" in x for x in self.report()["errors"]))
 
     def test_false_review_declaration_blocks_completion(self):
@@ -367,6 +367,68 @@ class ResultContractTests(unittest.TestCase):
         self.edit("source_result_ledger", "disposition", "pending")
         self.assertFalse(self.report()["extraction_complete"])
         self.assertTrue(any("numeric result remains pending" in x for x in self.report()["blockers"]))
+
+    def test_explicit_unknown_method_spellings_never_establish_duplicate_identity(self):
+        self.duplicate()
+        aliases = ["unknown", "not_reported", "not reported", "not explicitly reported", "not-clearly-reported",
+                   "unreported", "not available", "not specified", "not known", "not provided", "not stated",
+                   "not determined", "undetermined", "NR", "N/R", "N.R.", "NA", "N/A", "N.A.",
+                   "未报告", "未说明", "未提供", "未记载", "未知", "不明", "未決", "未决", "method_unspecified"]
+        for alias in aliases:
+            with self.subTest(alias=alias):
+                self.edit("arm_observations", "measurement_method", alias)
+                for index in (0, 1):
+                    self.edit("source_result_ledger", "measurement_method", alias, index)
+                errors, blockers, accepted = self.contract_only()
+                self.assertEqual(errors, [])
+                self.assertEqual(accepted, set())
+                self.assertTrue(any("unknown measurement_method" in x for x in blockers), blockers)
+
+    def test_core_blank_method_and_explicit_unknown_ledger_is_valid_draft(self):
+        self.edit("arm_observations", "measurement_method", "")
+        self.edit("source_result_ledger", "measurement_method", "not explicitly reported")
+        r = self.report()
+        self.assertEqual(r["errors"], [])
+        self.assertTrue(r["structure_valid"])
+        self.assertFalse(r["extraction_complete"])
+        self.assertTrue(any("measurement_method identity is explicitly unknown" in x for x in r["blockers"]))
+
+    def test_core_unknown_method_and_blank_ledger_does_not_force_fabrication(self):
+        self.edit("arm_observations", "measurement_method", "NR")
+        self.edit("source_result_ledger", "measurement_method", "")
+        r = self.report()
+        self.assertEqual(r["errors"], [])
+        self.assertTrue(any("measurement_method identity missing" in x for x in r["blockers"]))
+
+    def test_unknown_primary_method_alone_remains_incomplete(self):
+        self.edit("arm_observations", "measurement_method", "unknown")
+        self.edit("source_result_ledger", "measurement_method", "unknown")
+        r = self.report()
+        self.assertEqual(r["errors"], [])
+        self.assertFalse(r["extraction_complete"])
+
+    def test_known_method_disagreement_is_still_structure_error(self):
+        self.edit("source_result_ledger", "measurement_method", "independent quadrat harvest")
+        self.assertTrue(any("primary measurement basis/method" in x for x in self.report()["errors"]))
+
+    def test_unknown_method_cannot_hide_a_known_method_conflict(self):
+        self.edit("source_result_ledger", "measurement_method", "not reported")
+        self.assertTrue(any("primary measurement basis/method" in x for x in self.report()["errors"]))
+
+    def test_justified_not_applicable_is_not_an_unknown_wildcard(self):
+        self.duplicate()
+        # The fixture records depth as explicitly not applicable to grain harvest.
+        r = self.report()
+        self.assertTrue(r["extraction_complete"], r)
+
+    def test_range_without_reported_point_value_remains_valid_pending_draft(self):
+        self.edit("source_result_ledger", "value_raw", "between 5 and 7")
+        self.edit("source_result_ledger", "value_reported", "")
+        self.edit("source_result_ledger", "disposition", "pending")
+        r = self.report()
+        self.assertEqual(r["errors"], [])
+        self.assertFalse(r["extraction_complete"])
+        self.assertTrue(any("numeric result remains pending" in x for x in r["blockers"]))
 
 
 if __name__ == "__main__":

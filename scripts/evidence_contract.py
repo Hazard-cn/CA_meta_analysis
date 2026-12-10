@@ -12,7 +12,7 @@ from pathlib import Path
 from source_result_contract import RESULT_HEADERS, REVIEW_CONTRACT_VERSION
 
 SCHEMA_VERSION = "2.2"
-RELEASE_VERSION = "2.3.0"
+RELEASE_VERSION = "2.3.1"
 TABLES = ("papers", "experiments", "treatment_arms", "comparisons", "arm_observations")
 PRIMARY_KEYS = dict(zip(TABLES, ("paper_id", "experiment_id", "arm_id", "comparison_id", "arm_observation_id")))
 SIDECAR_HEADERS = {

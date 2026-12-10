@@ -42,7 +42,7 @@ class PipelineTests(unittest.TestCase):
             csv_write(paper / "source_inventory.csv", header, inventory)
             review_path = paper / "paper_review.json"
             review = json.loads(review_path.read_text(encoding="utf-8"))
-            review.update(release_version="2.3.0", review_contract_version="2.3",
+            review.update(release_version="2.3.1", review_contract_version="2.3",
                           source_result_ledger_complete=True, source_result_inventory_complete=True)
             review_path.write_text(json.dumps(review), encoding="utf-8")
             core_header, core_rows, _ = read_csv(paper / "arm_observations.csv")

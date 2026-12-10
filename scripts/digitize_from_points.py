@@ -19,7 +19,7 @@ import uuid
 from path_safety import new_directory
 from graph_precision import compute_precision_records, PRECISION_FIELDS
 
-VERSION = "2.3.0"
+VERSION = "2.3.1"
 POINT_FIELDS = "panel_id,series_id,year,reader_id,x,mean_y,upper_y,lower_y,mean_status,error_status,error_bar_type,notes".split(",")
 VALUE_FIELDS = "point_id,panel_id,series_id,year,crop,outcome,unit,mean_value,sd_value,mean_status,sd_status,first_mean,second_mean,first_sd,second_sd,mean_lower_bound,mean_upper_bound,sd_lower_bound,sd_upper_bound,mean_tolerance,sd_tolerance,source_pdf_page,table_figure_id,error_bar_type,first_reader,independent_reader,notes".split(",")
 

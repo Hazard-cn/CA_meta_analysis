@@ -19,7 +19,14 @@ RESULT_HEADERS = {
 RESULT_TYPES = {"mean", "composition_ratio", "relative_contrast"}
 DISPOSITIONS = {"core", "duplicate", "pending"}
 IDENTITY_FIELDS = ("definition_id", "measurement_basis", "measurement_method", "treatment_scope_id", "time_basis", "depth_basis", "statistic_level", "denominator", "result_type")
-UNKNOWN = re.compile(r"\b(?:unknown|unclear|not_reported|unspecified|unresolved|pending)\b|未知|不明|未报告|未決|未决", re.I)
+# Explicit missing-identity spellings, not a natural-language inference engine.
+# Underscores are separators here (e.g. endpoint_unspecified), and unqualified
+# NR/NA variants are unknown; justified `not_applicable: ...` remains distinct.
+UNKNOWN = re.compile(
+    r"(?<![A-Za-z0-9])(?:unknown|unclear|unspecified|unresolved|pending|unreported|undetermined|"
+    r"not(?:[\s_-]+(?:explicitly|clearly))?[\s_-]+(?:reported|specified|available|known|provided|stated|determined))(?![A-Za-z0-9])"
+    r"|^\s*(?:n[./]?r\.?|n[./]?a\.?)\s*$"
+    r"|未知|不明|未报告|未说明|未提供|未记载|未決|未决", re.I)
 APPROXIMATE = re.compile(r"\b(?:about|approximately|approx|circa)\b|[~≈]|约", re.I)
 
 
@@ -175,6 +182,8 @@ def validate_result_contract(folder, data, sidecars, review, required, errors, b
         for field in IDENTITY_FIELDS:
             if not row.get(field, "").strip():
                 blockers.append(f"{label}: {field} identity missing; use explicit not_applicable only with source justification")
+            elif UNKNOWN.search(row[field]):
+                blockers.append(f"{label}: {field} identity is explicitly unknown; retain the source limitation, do not fill it by inference")
         if row.get("result_type") == "relative_contrast" and UNKNOWN.search(row.get("time_basis", "")):
             blockers.append(f"{label}: relative contrast needs an explicit known comparison time/baseline; never invent a second arm")
         reviewed(row, label)
@@ -193,7 +202,12 @@ def validate_result_contract(folder, data, sidecars, review, required, errors, b
                 errors.append(f"{label}: inventory must explicitly link the result's AO")
             if disposition == "core":
                 core_results[oid].append(rid)
-                if row.get("measurement_basis") != evidence.get("measurement_basis") or row.get("measurement_method") != core.get("measurement_method"):
+                ledger_method = row.get("measurement_method", "").strip()
+                core_method = core.get("measurement_method", "").strip()
+                method_matches = ledger_method == core_method or (
+                    (not ledger_method or UNKNOWN.search(ledger_method))
+                    and (not core_method or UNKNOWN.search(core_method)))
+                if row.get("measurement_basis") != evidence.get("measurement_basis") or not method_matches:
                     errors.append(f"{label}: primary measurement basis/method must match the core evidence")
                 if row.get("reference_result_id") or row.get("relation_id"):
                     errors.append(f"{label}: core result must not masquerade as a duplicate")

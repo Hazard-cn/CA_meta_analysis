@@ -188,14 +188,14 @@ def scope_index(rows, indexes):
 
 
 def result_type_index(rows, indexes):
-    """Explicit sidecar is complete; None preserves the legacy Python API only.
+    """Require complete explicit classification for Python and CLI callers.
 
-    The v2.3 CLI always supplies this sidecar and never assumes unclassified
-    ratios are arm means. A non-mean value remains a source observation, but
-    cannot enter this version's pairing or arm-level SD/n derivation.
+    Missing classification must never turn a ratio into an arm mean. A
+    non-mean value remains a source observation, but cannot enter pairing or
+    arm-level SD/n derivation. Older Python calls fail with an actionable error.
     """
     if rows is None:
-        return {}
+        raise ValueError("observation_result_types is required for all Python and CLI calls; implicit mean classification is disabled")
     result = unique_index(rows, "arm_observation_id", "observation_result_types")
     if set(result) != set(indexes["arm_observations"]):
         raise ValueError("observation_result_types must classify every core observation exactly once; no orphan IDs")
@@ -314,8 +314,8 @@ def prepare(row, ev, meta, indexes):
     pid, eid, aid = row.get("paper_id"), row.get("experiment_id"), row.get("arm_id")
     experiment, arm = indexes["experiments"].get(eid), indexes["treatment_arms"].get(aid)
     scope = indexes.get("arm_scopes", {}).get(aid)
-    result_record = indexes.get("observation_result_types", {}).get(row["arm_observation_id"])
-    result_type = result_record["result_type"] if result_record else "mean"
+    result_record = indexes["observation_result_types"][row["arm_observation_id"]]
+    result_type = result_record["result_type"]
     if result_record:
         if (result_record.get("review_status") != "reviewed" or not result_record.get("reviewer") or
                 not result_record.get("definition") or not result_record.get("source_locator")):

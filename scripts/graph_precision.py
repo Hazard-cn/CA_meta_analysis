@@ -11,7 +11,7 @@ import math
 from pathlib import Path
 import re
 
-RULE_VERSION = "2.3.0"
+RULE_VERSION = "2.3.1"
 BOUNDS_INTERPRETATION = "pixel_reading_sensitivity_not_statistical_ci"
 FLAGS = frozenset({"mean_unresolved", "mean_low_pixel_precision", "sd_unresolved",
                   "sd_low_pixel_precision", "sd_bounds_include_zero", "sd_cap_grid_overlap",

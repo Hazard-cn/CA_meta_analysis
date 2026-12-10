@@ -98,6 +98,16 @@ def mean_result_types(tables):
                  review_status='reviewed', reviewer='test-reviewer') for row in tables['arm_observations']]
 
 
+def classified_data(data):
+    """Explicit mean labels for synthetic positive fixtures, never production inference."""
+    if len(data) == 5:
+        return data
+    if len(data) not in {3, 4}:
+        raise ValueError('Synthetic fixture needs core, evidence and metadata')
+    base = (*data, []) if len(data) == 3 else tuple(data)
+    return (*base, mean_result_types(data[0]))
+
+
 def scope_fixture():
     tables, evidence, metadata = fixture()
     scopes = []
@@ -118,7 +128,7 @@ def scope_fixture():
 
 class PairingTests(unittest.TestCase):
     def pair(self, data=None):
-        return builder.build_pairs(*(data or fixture()))
+        return builder.build_pairs(*classified_data(data or fixture()))
 
     def assert_unselected(self, rows):
         for row in rows:
@@ -168,7 +178,7 @@ class PairingTests(unittest.TestCase):
 
     def test_metadata_missing_never_matches(self):
         data = fixture()
-        rows, _ = builder.build_pairs(data[0], data[1])
+        rows, _ = builder.build_pairs(data[0], data[1], result_type_rows=mean_result_types(data[0]))
         self.assertEqual(rows[0]['pairing_status'], 'requires_evidence_review')
         self.assert_unselected(rows)
 
@@ -507,6 +517,27 @@ class PairingTests(unittest.TestCase):
         types = mean_result_types(tables); types[0]['result_type'] = 'unknown'
         with self.assertRaises(ValueError): builder.build_pairs(tables, evidence, metadata, [], types)
 
+    def test_all_python_entrypoints_reject_omitted_or_none_result_types_before_derivation(self):
+        data = fixture()
+        # The same source is a ratio even when a legacy caller omits the new
+        # classification argument; it must never receive an implicit mean label.
+        for row in data[0]['arm_observations']:
+            row.update(outcome_id='ESTABLISHMENT', outcome_metric='plants_per_seed',
+                       unit_reported='proportion', unit_standard='proportion', mean_value='0.6')
+        for row in data[1]:
+            row.update(definition_id='plants_per_seed', uncertainty_unit='proportion')
+        for row in data[2]:
+            if row['field'] == 'definition_id':
+                row.update(normalized_value='plants_per_seed', reported_value='plants_per_seed',
+                           definition='plants established / seeds planted')
+        before = json.dumps(data, sort_keys=True)
+        for api in (builder.build_pairs, builder.prepare_inputs, builder.pairing_exclusions):
+            for supplied in ({}, {'result_type_rows': None}):
+                with self.subTest(api=api.__name__, explicit_none=bool(supplied)):
+                    with self.assertRaisesRegex(ValueError, 'required.*implicit mean classification is disabled'):
+                        api(*data, **supplied)
+        self.assertEqual(json.dumps(data, sort_keys=True), before)
+
     def test_classified_means_still_use_exact_reviewed_pairing(self):
         data = fixture()
         rows, _ = builder.build_pairs(*data, [], mean_result_types(data[0]))
@@ -526,7 +557,7 @@ class PairingTests(unittest.TestCase):
 
     def test_scope_observations_resolve_fk_without_fabricated_treatment_arms(self):
         data = scope_fixture()
-        indexes, by_arm = builder.prepare_inputs(*data)
+        indexes, by_arm = builder.prepare_inputs(*classified_data(data))
         self.assertEqual(set(indexes['treatment_arms']), {'T1', 'C1'})
         self.assertEqual(set(indexes['arm_scopes']), {'P1-SCOPE-1', 'P1-SCOPE-2'})
         for items in by_arm.values():
@@ -534,7 +565,7 @@ class PairingTests(unittest.TestCase):
             self.assertEqual(items[0]['values'], {})
         rows, audit = self.pair(data)
         self.assertEqual((rows, audit), ([], []))
-        exclusions = builder.pairing_exclusions(*data)
+        exclusions = builder.pairing_exclusions(*classified_data(data))
         self.assertEqual({r['arm_observation_id'] for r in exclusions}, {'OT1', 'OC1'})
         self.assertTrue(all(r['pairing_status'] == 'excluded_aggregate_scope' for r in exclusions))
         self.assertEqual(json.loads(exclusions[0]['comparison_ids']), [])
@@ -566,7 +597,7 @@ class PairingTests(unittest.TestCase):
                 rows, _ = self.pair(data)
                 self.assertFalse(any(r['pairing_status'] == 'matched' for r in rows))
                 self.assert_unselected(rows)
-                exclusions = builder.pairing_exclusions(*data)
+                exclusions = builder.pairing_exclusions(*classified_data(data))
                 self.assertEqual(len(exclusions), 2)
                 self.assertTrue(all('explicit arm_scopes reference' in r['reason'] for r in exclusions))
 
@@ -596,7 +627,7 @@ class PairingTests(unittest.TestCase):
     def test_scope_evidence_level_and_dependency_mismatch_is_explicit(self):
         data = scope_fixture()
         data[1][0].update(statistic_level='arm_mean', dependency_group_id='OTHER_GROUP')
-        exclusions = builder.pairing_exclusions(*data)
+        exclusions = builder.pairing_exclusions(*classified_data(data))
         row = next(row for row in exclusions if row['arm_observation_id'] == 'OT1')
         self.assertIn('scope/evidence statistic_level mismatch', row['reason'])
         self.assertIn('scope/evidence dependency_group_id mismatch', row['reason'])
@@ -604,7 +635,7 @@ class PairingTests(unittest.TestCase):
     def test_scope_observation_in_wrong_experiment_is_not_accepted(self):
         data = scope_fixture()
         data[0]['arm_observations'][0]['experiment_id'] = 'E2'
-        exclusions = builder.pairing_exclusions(*data)
+        exclusions = builder.pairing_exclusions(*classified_data(data))
         row = next(row for row in exclusions if row['arm_observation_id'] == 'OT1')
         self.assertIn('observation arm relationship invalid', row['reason'])
 
