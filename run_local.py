@@ -1,4 +1,4 @@
-"""Bounded local ten-paper pass. Raw predictions and source identities persist."""
+"""Portable bounded batch worker. Raw predictions and source identities persist."""
 import os
 os.environ.setdefault('PADDLE_PDX_DISABLE_MODEL_SOURCE_CHECK','True')
 from pathlib import Path
@@ -7,7 +7,8 @@ import hashlib,json,time,subprocess,sys,traceback,zipfile,threading,shutil
 W=Path(os.environ.get('OCR_WORKDIR',str(Path(__file__).resolve().parents[1])))
 INPUT=W/'input';OUT=W/'results'
 MODEL_ROOT=Path(os.environ['OCR_MODEL_ROOT'])
-MAX_PIXELS=int(os.environ.get('OCR_MAX_PIXELS','1284505'))
+MAX_PIXELS=int(os.environ.get('OCR_MAX_PIXELS','786432'))
+MAX_TOKENS=int(os.environ.get('OCR_MAX_TOKENS','4096'))
 sys.path.insert(0,str(INPUT))
 from gpu_runtime import configure_gpu_dlls
 configure_gpu_dlls()
@@ -20,7 +21,7 @@ def digest(p):return hashlib.sha256(Path(p).read_bytes()).hexdigest()
 
 def main():
     OUT.mkdir(exist_ok=True);start=time.perf_counter();events=[];samples=[];stop=threading.Event()
-    summary={'version':'1.6.0','status':'started','role':'frozen_new_paper_evaluation','tables':events,
+    summary={'version':'1.7.0-dev','status':'started','role':'bounded_manifest_batch','tables':events,
              'source_accuracy_verified':False,'analysis_ready':False,'full_corpus_run':False,
              'automatic_gpu_retry_budget':0,'policy':'one_first_pass_per_region; evidence-bound CPU edits; unresolved items queued'}
     def sample():
@@ -32,11 +33,13 @@ def main():
     threading.Thread(target=sample,daemon=True).start()
     try:
         manifest=json.loads((INPUT/'sample_manifest.json').read_text(encoding='utf-8'))
-        assert len(manifest['selected'])==manifest['max_papers']==10 and not manifest['allow_full_corpus']
+        assert 0<len(manifest['selected'])<=manifest['max_papers']<=20
+        assert len({r['sha256'] for r in manifest['selected']})==len(manifest['selected'])
+        summary.update(full_corpus_run=bool(manifest.get('allow_full_corpus')),bounded_batch_run=True)
         requested=os.environ.get('OCR_PAPERS','all')
         if requested!='all':
             codes=set(requested.split(','));assert codes and codes.issubset({r['code'] for r in manifest['selected']})
-            manifest={**manifest,'selected':[r for r in manifest['selected'] if r['code'] in codes],'parent_sample_size':10}
+            manifest={**manifest,'selected':[r for r in manifest['selected'] if r['code'] in codes],'parent_sample_size':len(manifest['selected'])}
         summary['requested_papers']=[r['code'] for r in manifest['selected']]
         sums=json.loads((INPUT/'SHA256SUMS.json').read_text())
         assert all(digest(INPUT/n)==h for n,h in sums.items()),'input hash mismatch'
@@ -46,9 +49,9 @@ def main():
             papers.append({'code':r['code'],'pdf':str(p),'sha256':r['sha256'],'paper_id':r['paper_id']})
         save(OUT/'sample_manifest.json',manifest)
         fingerprint=hashlib.sha256(json.dumps({p.name:digest(p) for p in sorted(INPUT.glob('*.py'))},sort_keys=True).encode()).hexdigest()
-        fingerprint=hashlib.sha256((fingerprint+str(MAX_PIXELS)+str(MODEL_ROOT)).encode()).hexdigest()
+        fingerprint=hashlib.sha256((fingerprint+str(MAX_PIXELS)+str(MAX_TOKENS)+str(MODEL_ROOT)).encode()).hexdigest()
         summary['code_fingerprint']=fingerprint
-        summary.update(execution_target='local',max_pixels=MAX_PIXELS)
+        summary.update(execution_target=os.environ.get('OCR_EXECUTION_TARGET','local'),max_pixels=MAX_PIXELS,max_new_tokens=MAX_TOKENS)
         gpu=subprocess.check_output(['nvidia-smi','--query-gpu=name,memory.total','--format=csv,noheader'],text=True,creationflags=getattr(subprocess,'CREATE_NO_WINDOW',0)).strip();assert 'NVIDIA' in gpu
         import importlib.metadata as md
         versions={p:md.version(p) for p in ['paddleocr','paddlex','paddlepaddle-gpu','pymupdf']}
@@ -79,9 +82,8 @@ def main():
         cfg.update(batch_size=1,use_queues=False,use_layout_detection=False,use_chart_recognition=False,use_seal_recognition=False,use_ocr_for_image_block=False,markdown_ignore_labels=[])
         cfg['SubModules']['VLRecognition'].update(batch_size=1,model_dir=str(MODEL_ROOT/'PaddleOCR-VL-1.6_infer'))
         (OUT/'effective_pipeline.yaml').write_text(yaml.safe_dump(cfg,sort_keys=False))
-        t=time.perf_counter()
-        model=PaddleOCRVL(pipeline_version='v1.6',device='gpu:0',use_doc_orientation_classify=False,use_doc_unwarping=False,use_layout_detection=False,use_chart_recognition=False,use_queues=False,paddlex_config=cfg)
-        summary.update(vl_model_load_seconds=time.perf_counter()-t,precision=model_precision(model))
+        model=None
+        summary.update(vl_model_load_seconds=0,precision={'observed':False,'reason':'model not loaded until first uncached region'})
         for source in papers:
             pdir=OUT/source['code'];targets=json.loads((pdir/'targets.json').read_text())
             assert targets['source_sha256']==source['sha256']
@@ -98,8 +100,12 @@ def main():
                         if raw_path.exists() and cached.get('input_sha256')==image_hash and cached.get('code_fingerprint')==fingerprint and cached.get('output_sha256')==digest(raw_path):
                             raw=raw_path.read_text(encoding='utf-8');rec['cached_call']=cached
                         else:
+                            if model is None:
+                                loaded=time.perf_counter()
+                                model=PaddleOCRVL(pipeline_version='v1.6',device='gpu:0',use_doc_orientation_classify=False,use_doc_unwarping=False,use_layout_detection=False,use_chart_recognition=False,use_queues=False,paddlex_config=cfg)
+                                summary.update(vl_model_load_seconds=time.perf_counter()-loaded,precision=model_precision(model))
                             ts=time.perf_counter()
-                            result=list(model.predict(str(image),use_layout_detection=False,prompt_label='table',use_chart_recognition=False,max_pixels=MAX_PIXELS,max_new_tokens=4096))[0]
+                            result=list(model.predict(str(image),use_layout_detection=False,prompt_label='table',use_chart_recognition=False,max_pixels=MAX_PIXELS,max_new_tokens=MAX_TOKENS))[0]
                             paddle.device.synchronize();seconds=time.perf_counter()-ts
                             result.save_to_json(str(base/'raw_result.json'))
                             data=json.loads((base/'raw_result.json').read_text());raw='\n'.join(b['block_content'] for b in data['parsing_res_list'])
@@ -110,6 +116,9 @@ def main():
                         page=doc[item['pdf_page']-1]
                         r=process_region(raw,page,item['source_bbox_points'],item['orientation']['rotation_clockwise'],image=Image.open(image),source_sha256=source['sha256'])
                         candidate=r.pop('candidate');(dest/'candidate_table.html').write_text(candidate,encoding='utf-8')
+                        from table_shape_guard import table_shape_guard
+                        save(dest/'table_shape_guard.json',{'raw_alerts':table_shape_guard(raw),'candidate_alerts':table_shape_guard(candidate),
+                                                           'source_accuracy_verified':False,'automatic_edit':False})
                         save(dest/'diagnostics.json',r);save(dest/'geometry.json',r['validation']['geometry']);save(dest/'changes.json',r['changes'])
                         try:panels=save_panels(candidate,dest);parse_error=None
                         except ValueError as exc:panels=[];parse_error=str(exc)
@@ -124,7 +133,7 @@ def main():
                     rec['wall_seconds']=time.perf_counter()-t;events.append(rec);save(dest/'record.json',rec);save(OUT/'summary.json',summary)
                     print('REGION_DONE',source['code'],item['id'],rec['status'],round(rec['wall_seconds'],1),flush=True)
                     if rec['status']=='failed':raise RuntimeError('Stop local run after region failure; preserve all evidence')
-                    paddle.device.cuda.empty_cache()
+                    if model is not None:paddle.device.cuda.empty_cache()
             save(pdir/'paper_complete.json',{'regions':len(targets['targets']),'source_sha256':source['sha256'],'source_accuracy_verified':False})
         summary.update(status='complete' if all(e['status']=='processed' for e in events) else 'partial_failure',papers_processed=len(papers))
     except Exception:

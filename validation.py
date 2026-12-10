@@ -8,7 +8,7 @@ from geometry import infer,collect_glyphs,make_rows
 from audit import check,parse,canonical
 from output_checks import output_checks
 
-VERSION='1.6.0'
+VERSION='1.7.0-dev'
 
 def raster_structure(image):
     """Describe visible rulings / text bands without claiming text recognition."""
@@ -26,12 +26,8 @@ def raster_structure(image):
             'text_accuracy_verified':False,'evidence_role':'layout_only'}
 
 def numeric_inventory(text):
-    """A coverage alarm, not a positional or semantic accuracy certificate."""
-    text=BeautifulSoup(text,'html.parser').get_text(' ')
-    for a,b in [(r'\pm','±'),(r'\leq','≤'),(r'\geq','≥'),(r'\le','≤'),(r'\ge','≥'),('−','-'),('–','-'),('·','.')]:text=text.replace(a,b)
-    text=re.sub(r'\\[a-zA-Z]+',' ',text)
-    pattern=r'(?<![\d.])(?:<=|>=|[<>≤≥=~±])?\s*[+-]?\s*(?:\d+\.\d+|\.\d+|\d+)(?:[eE][+-]?\d+)?(?![\d.])'
-    return Counter(re.sub(r'\s+','',m).replace('<=','≤').replace('>=','≥') for m in re.findall(pattern,text))
+    from numeric_tokens import numeric_inventory as inventory
+    return inventory(text)
 
 def validate(raw,page,bbox,clockwise=0,image=None,geometry=None):
     g=geometry if geometry is not None else infer(page,bbox,clockwise)
@@ -61,6 +57,8 @@ def validate(raw,page,bbox,clockwise=0,image=None,geometry=None):
     else:
         out['validation_route']='native_coverage_and_pixel_layout_review'
     if headers:out['capability_limits']+=headers
+    if not g.get('geometry_reliable'):
+        out['capability_limits'].append('row_column_binding_not_verified_even_if_numeric_inventory_matches')
     if reasons:out['capability_limits']+=sorted(reasons)
     out['panel_count']=len(panels)
     out['panel_shapes']=[{k:parse(s)[k] for k in ['rows','columns']} for s in panels]

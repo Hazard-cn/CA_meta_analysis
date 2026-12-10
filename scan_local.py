@@ -24,5 +24,7 @@ def main():
         path=out/source['code']/'targets.json';m=json.loads(path.read_text(encoding='utf-8'))
         m['local_scan_fingerprint']=config['code_fingerprint'];path.write_text(json.dumps(m,ensure_ascii=False,indent=2),encoding='utf-8')
         rec.update(targets=len(m['targets']),pages=len(m['pages']))
+        from region_review import enrich_manifest
+        enrich_manifest(path, source['pdf'])
     (out/'scan_summary.json').write_text(json.dumps({'papers':records,'newly_scanned_papers':len(todo)},indent=2),encoding='utf-8')
 if __name__=='__main__':main()
