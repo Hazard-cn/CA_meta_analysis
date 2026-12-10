@@ -58,6 +58,23 @@ def _lcs(a,b):
         prev=cur
     return prev[-1]
 
+def _grid_widths(table):
+    occupied={};widths=[]
+    for ri,tr in enumerate(table.find_all('tr')):
+        ci=0
+        for cell in tr.find_all(['td','th'],recursive=False):
+            while (ri,ci) in occupied:ci+=1
+            rs=int(cell.get('rowspan',1));cs=int(cell.get('colspan',1))
+            if not(1<=rs<=1000 and 1<=cs<=1000):return None
+            for dr in range(rs):
+                for dc in range(cs):
+                    if (ri+dr,ci+dc) in occupied:return None
+                    occupied[ri+dr,ci+dc]=True
+            ci+=cs
+        slots=[c for r,c in occupied if r==ri]
+        widths.append(max(slots)+1 if slots else 0)
+    return widths
+
 def recover_native_cells(raw,g):
     audit={'applied':False,'method':'visible_native_glyphs_with_monotonic_unique_row_labels','source_accuracy_verified':False,
            'analysis_ready':False,'row_bindings':[],'abstentions':[],'header_paths':[],'source_annotations':[]}
@@ -140,6 +157,14 @@ def recover_native_cells(raw,g):
             audit['header_paths']=paths
             _footer_annotations(soup,table,g,pairs,audit,changes)
         else:audit['abstentions'].append({'reason':'header_rebuild_abstained','detail':reason,'vocabulary_support':shared})
+    width_changes=[c for c in changes if c['change_kind']=='native_anchored_row_recovery' and len(c['old'])!=len(c['new'])]
+    if width_changes:
+        final_widths=_grid_widths(table)
+        if not final_widths or any(w!=width for w in final_widths):
+            audit['abstentions'].append({'reason':'global_grid_width_unsafe_after_native_recovery',
+                'expected_source_width':width,'candidate_row_widths':final_widths,'rolled_back_changes':len(changes)})
+            audit.update(applied=False,header_paths=[],source_annotations=[])
+            return raw,[],audit
     audit['applied']=bool(changes)
     return (str(soup) if changes else raw),changes,audit
 

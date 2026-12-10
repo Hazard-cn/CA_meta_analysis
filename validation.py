@@ -8,7 +8,7 @@ from geometry import infer,collect_glyphs,make_rows
 from audit import check,parse,canonical
 from output_checks import output_checks
 
-VERSION='1.8.1-dev'
+VERSION='1.8.2-dev'
 
 def raster_structure(image):
     """Describe visible rulings / text bands without claiming text recognition."""

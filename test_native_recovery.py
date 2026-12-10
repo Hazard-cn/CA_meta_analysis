@@ -121,3 +121,11 @@ def test_dense_statistical_rows_keep_column_binding():
     audit={'abstentions':[]};changes=[]
     _footer_annotations(soup,table,g,[({'row':2,'label':'gamma'},None)],audit,changes)
     assert not changes and 'dense_statistical_grid_preserves_existing_columns' in audit['abstentions']
+
+def test_body_spacer_removal_cannot_shift_values_under_unchanged_wider_header():
+    raw,g=fixture()
+    raw=raw.replace('<td>Alpha</td>','<td>Alpha</td><td></td>').replace('<td>Beta</td>','<td>Beta</td><td></td>').replace('<td>Gamma</td>','<td>Gamma</td><td></td>')
+    raw=raw.replace('<table>','<table><tr><td>Characteristic</td><td>Tillage</td><td>A</td><td>B</td><td>C</td><td>D</td></tr>')
+    fixed,changes,audit=recover_native_cells(raw,g)
+    assert fixed==raw and not changes
+    assert any(isinstance(x,dict) and x.get('reason')=='global_grid_width_unsafe_after_native_recovery' for x in audit['abstentions'])
