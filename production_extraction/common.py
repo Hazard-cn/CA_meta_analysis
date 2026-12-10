@@ -4,7 +4,8 @@ from datetime import datetime,timezone,timedelta
 import hashlib,json,math,os,sqlite3,sys,time,uuid,threading
 from contextlib import contextmanager
 ROOT=Path(__file__).resolve().parents[2]
-OUT=ROOT/'reports/production_blind25_20261124'
+BASE=ROOT/'reports/production_blind25_20261124'
+OUT=ROOT/'reports/production_repair25_20261124'
 STAGE1=ROOT/'reports/unified_screening_2789_20261123'
 ARCHIVE=Path('D:/CA_meta_analysis/reports/OCR完整结果_2758篇_20261114')
 UP=STAGE1/'upstream_v2_3_2'
@@ -37,8 +38,9 @@ class BudgetStop(RuntimeError):pass
 _budget_init_lock=threading.Lock()
 _budget_initialized=set()
 class Budget:
-    def __init__(self,path=None,cap=80):
-        self.path=Path(path or OUT/'api_budget.sqlite');self.path.parent.mkdir(parents=True,exist_ok=True);self.cap=round(cap*1e6)
+    def __init__(self,path=None,cap=15,usd_cap=1):
+        self.path=Path(path or OUT/'api_budget.sqlite');self.path.parent.mkdir(parents=True,exist_ok=True);self.cap=round(cap*1e6);self.usd_cap=usd_cap
+        if path is None:assert cap<=15 and usd_cap<=1
         with _budget_init_lock:
             if str(self.path) not in _budget_initialized:
                 with self.connect() as c:
@@ -56,9 +58,11 @@ class Budget:
         amount=math.ceil(amount*1e6)
         with self.connect() as c:
             c.execute('BEGIN IMMEDIATE')
-            if c.execute("SELECT count(*) FROM requests WHERE state='unknown'").fetchone()[0]:raise BudgetStop('Unknown usage stops new calls')
             total=c.execute("SELECT coalesce(sum(CASE WHEN state='settled' THEN cost ELSE reserved END),0) FROM requests").fetchone()[0]
-            if total+amount>self.cap:raise BudgetStop('80 CNY hard cap, including in-flight worst-case reservations')
+            if total+amount>self.cap:raise BudgetStop('15 CNY hard cap including reservations and unknown charges')
+            if provider=='openai':
+                usd=c.execute("SELECT coalesce(sum(CASE WHEN state='settled' THEN usd ELSE reserved/8000000.0 END),0) FROM requests WHERE provider='openai'").fetchone()[0]
+                if usd+amount/1e6/FX_BUDGET>self.usd_cap:raise BudgetStop('1 USD OpenAI hard cap including reservations and unknown charges')
             c.execute('INSERT INTO requests VALUES (?,?,?,?,?,?,?,?,?,?,?,?)',(key,provider,phase,paper,'reserved',amount,None,None,None,utc(),None,None))
     def settle(self,key,audit,actual_cny=None,usd=None):
         charge=(usd*FX_BUDGET if usd is not None else actual_cny)
@@ -71,7 +75,7 @@ class Budget:
         with self.connect() as c:c.row_factory=sqlite3.Row;return [dict(x) for x in c.execute('SELECT * FROM requests ORDER BY started')]
     def totals(self):
         rows=self.records()
-        return {'requests':len(rows),'actual_cny':sum(x['actual_cny'] or 0 for x in rows),'openai_usd':sum(x['usd'] or 0 for x in rows),'budget_charge_cny':sum(x['cost'] or 0 for x in rows)/1e6,'reserved_cny':sum(x['reserved'] for x in rows if x['state']!='settled')/1e6,'unknown_requests':sum(x['state']=='unknown' for x in rows),'inflight':sum(x['state']=='reserved' for x in rows),'hard_cap_cny':self.cap/1e6}
+        return {'requests':len(rows),'actual_cny':sum(x['actual_cny'] or 0 for x in rows),'openai_usd':sum(x['usd'] or 0 for x in rows),'openai_usd_upper':sum(x['usd'] if x['state']=='settled' else x['reserved']/1e6/FX_BUDGET for x in rows if x['provider']=='openai'),'budget_charge_cny':sum(x['cost'] or 0 for x in rows)/1e6,'reserved_cny':sum(x['reserved'] for x in rows if x['state']!='settled')/1e6,'unknown_requests':sum(x['state']=='unknown' for x in rows),'inflight':sum(x['state']=='reserved' for x in rows),'hard_cap_cny':self.cap/1e6,'openai_hard_cap_usd':self.usd_cap}
 def peak(t):
     t=t.astimezone(timezone(timedelta(hours=8)));return t.weekday()<5 and (9<=t.hour<12 or 14<=t.hour<18)
 def ds_cost(a):
@@ -89,6 +93,7 @@ def ds_client(max_tokens=32768):
     conf=read(STAGE1/'run_manifest.json')['config'];conf['provider'].update(max_tokens=max_tokens,timeout_seconds=1200,cache_partition='ca_production_extraction_stage2_v1')
     return DeepSeekClient(conf,api_key=read_key(DS_KEY))
 def ds_call(client,paper,phase,system,content,max_tokens=32768):
+    assert paper in read(OUT/'task_scope.json')['text_retest_ids'],'Only the three authorized text papers may incur DeepSeek cost'
     body=packed(content);sig=hashtext(system+'\n'+body);folder=OUT/'requests'/paper/phase;folder.mkdir(parents=True,exist_ok=True)
     result=folder/'response.json'
     if result.exists():
