@@ -5,6 +5,7 @@ import re,time
 import fitz
 from bs4 import BeautifulSoup
 from common import *
+from region_text import repair_table_regions
 
 def resolve_asset(base,path):
     name=str(path).replace('\\','/').split('/')[-1]
@@ -32,7 +33,10 @@ def table_guard(html,native,folder):
 
 def prepare_one(r):
     start=time.monotonic();pid=r['paper_id'];out=OUT/'papers'/pid;out.mkdir(parents=True,exist_ok=True)
-    if (out/'source_bundle.json').exists():return read(out/'source_bundle.json')
+    if (out/'source_bundle.json').exists():
+        bundle = read(out/'source_bundle.json')
+        repair_table_regions(bundle)
+        return bundle
     assert sha256(r['pdf_path'])==r['pdf_sha256']
     folder=ARCHIVE/'papers'/pid
     if not folder.exists():raise RuntimeError('Missing archive: use bounded v1.9.0-dev supplement, never a replacement OCR engine')
@@ -79,6 +83,7 @@ def prepare_one(r):
             assets.append(asset)
     bundle={'paper_id':pid,'pdf_path':r['pdf_path'],'pdf_sha256':r['pdf_sha256'],'sources':sources,'assets':assets,'source_gaps':native['limitations'],'artifact_hashes':hashes,'stage1_read_only_hints':{k:r['decision'].get(k) for k in ['study_design_class','study_crops','tillage_definitions','target_outcomes','rationale','evidence']},'stage2_ingress':r['stage2_ingress'],'preparation_seconds':time.monotonic()-start,'ocr_rerun':False,'source_accuracy_verified':False}
     bundle['archive_pdf_equivalence']=equivalence
+    repair_table_regions(bundle)
     save(out/'source_bundle.json',bundle);return bundle
 
 def fallback_archived_body(sources,folder,pdf_sha,hashes):

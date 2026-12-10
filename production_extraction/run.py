@@ -268,7 +268,8 @@ def run_wave(key=None):
                     check_stage(prior)
                     record(pid, 'reused_complete_vision')
                     continue
-                if (folder/'production_done.json').exists() and read(folder/'production_done.json').get('status') == 'complete' and not policy.get('resume_vision_only'):
+                if ((folder/'production_done.json').exists() and read(folder/'production_done.json').get('status') == 'complete'
+                        and not vision_only and not text_pipeline.cached_table_gaps(folder)):
                     record(pid, 'reused_complete')
                     continue
                 if vision_only:

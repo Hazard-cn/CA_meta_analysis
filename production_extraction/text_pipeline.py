@@ -19,6 +19,7 @@ from inventory_integrity import metric_coverage,management_table_join,complete_s
 from registry_scope import SCOPE_PROMPT,validate_marginal_semantics,validate_metric_depth_coverage
 from inventory_policy import structural_check,semantic_check,warning,issue,attach_warnings,safe_normalize,FatalInventoryStructure
 from schema_sanitize import sanitize
+from region_text import repair_table_regions
 
 SITE=obj({'site_id':S,'site_name':S,'arm_ids':SS,'provenance':PROV})
 STRATUM=obj({'stratum_id':S,'stratum_label':S,'provenance':PROV})
@@ -98,6 +99,89 @@ def inv_check(d,b):
                 event['unsupported_model_year']=event['year'];event['year']=None
                 d['source_limitations'].append('high_priority: unsupported year in '+event['event_id'])
                 warning(d,'sampling_year_not_located','Unsupported registry sampling year retained as unknown','experiment',e['experiment_id'],details={'event_id':event['event_id']})
+def table_route_gaps(inv, bundle):
+    routes = {a['region_id']: a for a in inv.get('assets', [])}
+    for source in bundle.get('assets', []):
+        if source.get('kind') != 'table':
+            continue
+        route = routes.get(source['region_id'])
+        if not route:
+            yield source, 'missing'
+        elif (route.get('kind') != 'table' or route.get('physical_page') != source['physical_page']
+              or route.get('action') in ('unresolved', 'read_figure')):
+            yield source, 'unresolved or inconsistent table route'
+
+
+def recover_table_routes(client, pid, inv, bundle):
+    """Recover only omitted tables, including omissions in a cached inventory."""
+    missing = [a for a, reason in table_route_gaps(inv, bundle) if reason == 'missing']
+    if not missing:
+        return inv
+    registry = {key: inv[key] for key in ('experiments', 'treatment_arms', 'metric_registry')}
+    arm_experiments = {a['arm_id']: a['experiment_id'] for a in inv['treatment_arms']}
+    prompt = PROMPT + """
+Only classify the supplied omitted table. Return one asset with the exact original
+region_id, physical_page and kind. Use the frozen registry IDs. Route target results
+to extract_table, distinguish methods, duplicates and non-target tables with evidence.
+If the registry cannot represent a result, return unresolved. No observation values."""
+    for source in missing:
+        rid = source['region_id']
+        try:
+            packet = render_packet(prepare_table(bundle, source))
+            payload = {'registry': registry, 'sources': compact_sources(bundle),
+                       'asset': {'region_id': rid, 'physical_page': source['physical_page'],
+                                 'kind': 'table', 'expanded_table': packet}}
+            route = call(client, pid, 'inventory_table_route_' + hashtext(rid)[:16],
+                         prompt, payload, INV['properties']['assets']['items'],
+                         request_options={'max_tokens': 16384})
+            if (route['region_id'] != rid or route['kind'] != 'table'
+                    or route['physical_page'] != source['physical_page']
+                    or route['action'] in ('read_figure', 'unresolved')):
+                raise InvalidOutput('Unresolved or mismatched table route')  # raise-class: input_integrity
+            if route['action'] == 'extract_table':
+                registered = {m['outcome_domain'] for m in inv['metric_registry']}
+                if not route['target_outcomes'] or not set(route['target_outcomes']) <= registered:
+                    raise InvalidOutput('Target table requires missing outcome registry entries')  # raise-class: input_integrity
+            if any(arm_experiments.get(g['arm_id']) not in route['experiment_ids']
+                   for g in route['reported_arm_groups']):
+                raise InvalidOutput('Invalid experiment for table group')  # raise-class: input_integrity
+            # Validate in isolation so a rejected response cannot mutate existing records.
+            candidate = copy.deepcopy(inv)
+            candidate['assets'].append(route)
+            structural_check(candidate, bundle)
+            candidate['inventory_warnings'] = []
+            candidate['assets'] = [route]
+            validate_result_groups(candidate, bundle, strict=False)
+            preserve_current_study_table_rows(candidate, bundle)
+            inv['assets'].append(route)
+            for note in candidate['inventory_warnings']:
+                if note not in inv.setdefault('inventory_warnings', []):
+                    inv['inventory_warnings'].append(note)
+        except (ValueError, KeyError, IndexError, TransportFailure) as exc:  # except-class: technical
+            warning(inv, 'source_regions_without_route', str(exc), 'asset', rid)
+    pending = {a['region_id'] for a, _ in table_route_gaps(inv, bundle)}
+    inv['inventory_warnings'] = [
+        note for note in inv.get('inventory_warnings', [])
+        if note['code'] not in ('source_regions_without_route', 'asset_route_coverage_incomplete')
+        or note.get('entity_id') in pending]
+    structural_check(inv, bundle)
+    return inv
+
+
+def table_route_errors(inv, bundle):
+    return [{'source': a['region_id'], 'stage': 'inventory_table_route', 'error': reason}
+            for a, reason in table_route_gaps(inv, bundle)]
+
+
+def cached_table_gaps(folder):
+    bundle = folder/'source_bundle.json'
+    inventory_path = folder/'inventory.json'
+    if not inventory_path.exists():
+        inventory_path = folder/'inventory_raw.json'
+    return (bundle.exists() and inventory_path.exists()
+            and bool(table_route_errors(read(inventory_path), read(bundle))))
+
+
 def inventory(client,pid,b):
     assets=[]
     for a in b['assets']:
@@ -121,7 +205,8 @@ def inventory(client,pid,b):
     prompt+='\n'+SCOPE_PROMPT
     prompt+='\nInventory semantic cautions are downstream scoped audit notes, not reasons to discard target sources. Keep local observation coordinates separate from method narratives. A measurement_basis explanation may mention an ESM correction layer without binding all measurements to that layer. Report the original visible group label; disambiguation belongs in experiment/site/year/panel context. Repeated labels in different experiments or year panels are legal. Unknown numeric/boolean fields must be null, never an empty string. Preserve every explicitly reported WUE denominator (including irrigation alone and irrigation plus rainfall); grain numerator alone never implies an evapotranspiration denominator.'
     prompt+='\nRecord actual tillage implementation chronology in each arm definition and exact Methods provenance. Planned later plowing must not be treated as already applied at baseline, pre-tillage sampling, or the start of an event while fields were still fallow. Preserve arm-specific sampling/implementation dates and order, not just assigned tillage labels.'
-    return inventory_with_recovery(client,pid,b,prompt,payload)
+    inv = inventory_with_recovery(client,pid,b,prompt,payload)
+    return recover_table_routes(client, pid, inv, b)
 
 def inventory_stage(client,pid,phase,prompt,payload,schema,options):
     local=copy.deepcopy(payload);opts=copy.deepcopy(options)
@@ -289,10 +374,11 @@ def hydrate(row,inv,b,region,kind,index):
 def values(client,pid,inv,b):
     schema=observation_schema(inv);folder=OUT/'papers'/pid
     context={'arms':inv['treatment_arms'],'experiments':inv['experiments'],'site_registry':inv['site_registry'],'stratum_registry':inv['stratum_registry'],'metric_registry':inv['metric_registry'],'measurement_basis_rules':inv.get('measurement_basis_rules',[]),'inventory_warnings':inv.get('inventory_warnings',[])}
-    splits=[];errors=[]
+    splits=[];errors=table_route_errors(inv, b)
+    invalid_routes = {e['source'] for e in errors}
     plans=[('body','text',compact_sources(b),None,None)]
     for a in inv['assets']:
-        if a['action']!='extract_table':continue
+        if a['action']!='extract_table' or a['region_id'] in invalid_routes:continue
         asset=next(x for x in b['assets'] if x['region_id']==a['region_id'])
         try:t=prepare_table(b,asset,a)
         except (ValueError,KeyError,IndexError) as exc:  # except-class: technical
@@ -374,16 +460,21 @@ Use registry IDs. measurement_basis is observation-specific; select basis_rule_i
     save(folder/'text_observations.json',rows);save(folder/'split_audit.json',splits);return rows,errors,splits
 def one(client,paper):
     pid=paper['paper_id'];folder=OUT/'papers'/pid;start=time.monotonic()
-    if (folder/'text_done.json').exists():return read(folder/'text_done.json')
+    if (folder/'text_done.json').exists() and not cached_table_gaps(folder):
+        return read(folder/'text_done.json')
     b=read(folder/'source_bundle.json')
     try:
-        inv=read(folder/'inventory_raw.json') if (folder/'inventory_raw.json').exists() else inventory(client,pid,b);save(folder/'inventory_raw.json',inv)
+        repair_table_regions(b)
+        raw_path = folder/'inventory_raw.json'
+        cached = raw_path if raw_path.exists() else folder/'inventory.json'
+        inv = recover_table_routes(client, pid, read(cached), b) if cached.exists() else inventory(client,pid,b)
+        save(raw_path,inv)
         save(folder/'inventory_warnings.json',inv.get('inventory_warnings',[]))
         for group in ('experiments','treatment_arms','comparisons','assets','site_registry','stratum_registry','metric_registry','measurement_basis_rules'):
             for r in inv[group]:bind_provenance(r,b,{a['arm_id']:a for a in inv['treatment_arms']})
         bind_provenance(inv['paper'],b);save(folder/'inventory.json',inv)
         if inv['admission_confirmed'] and inv['treatment_arms'] and inv['metric_registry']:rows,errors,splits=values(client,pid,inv,b)
-        else:rows=[];errors=[];splits=[];save(folder/'text_observations.json',[])
+        else:rows=[];errors=table_route_errors(inv, b);splits=[];save(folder/'text_observations.json',[])
         result={'paper_id':pid,'status':'complete' if not errors else 'partial','observations':len(rows),'errors':errors,'actual_failure_splits':len(splits),'admission_confirmed':inv['admission_confirmed'],'admission_reason':inv['admission_reason'],'seconds':time.monotonic()-start,'original_figure_regions':sum(a['kind']=='figure' for a in b['assets']),'target_regions':sum(a['action']=='read_figure' for a in inv['assets'])}
     except Exception as e:result={'paper_id':pid,'status':'error','error':type(e).__name__+': '+str(e)[:600],'seconds':time.monotonic()-start}  # except-class: technical
     save(folder/'text_done.json',result);return result
