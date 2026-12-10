@@ -3,6 +3,8 @@ from __future__ import annotations
 
 import json
 import time
+import threading
+from datetime import datetime, timezone
 import requests
 from credentials import read_key, redact
 
@@ -19,32 +21,51 @@ def make_payload(config, system, content):
     p = config["provider"]
     if p["endpoint"] != ENDPOINT or p["model"] != "deepseek-flash":
         raise ValueError("本版仅允许 DeepSeek 官方 Flash 接口")
-    if p["reasoning_effort"] != "xhigh" or p["thinking"] != {"type": "enabled"}:
-        raise ValueError("本版筛选必须使用已授权的 xhigh + thinking enabled")
-    return {"model": p["model"], "messages": [{"role": "system", "content": system},
+    if p["reasoning_effort"] not in {"high", "max"} or p["thinking"] != {"type": "enabled"}:
+        raise ValueError("本版筛选支持已授权的 high/max + thinking enabled")
+    payload = {"model": p["model"], "messages": [{"role": "system", "content": system},
             {"role": "user", "content": content}], "thinking": p["thinking"],
             "reasoning_effort": p["reasoning_effort"], "max_tokens": p["max_tokens"],
             "response_format": {"type": "json_object"}, "stream": False}
+    if p.get("cache_partition"):
+        payload["user_id"] = p["cache_partition"]
+    return payload
 
 
 class DeepSeekClient:
     def __init__(self, config, api_key=None):
         self.config = config
         self.key = api_key or read_key()
+        self.local = threading.local()
+        self.sessions = []
+        self.session_lock = threading.Lock()
+
+    def session(self):
+        if not hasattr(self.local, "session"):
+            session = requests.Session()
+            session.trust_env = False
+            self.local.session = session
+            with self.session_lock:
+                self.sessions.append(session)
+        return self.local.session
+
+    def close(self):
+        for session in self.sessions:
+            session.close()
 
     def complete(self, system, content):
         payload = make_payload(self.config, system, content)
         start = time.monotonic()
-        audit = {"request_model": payload["model"], "requested_effort": "xhigh",
-                 "documented_effective_effort": "high", "thinking": "enabled",
+        audit = {"request_model": payload["model"], "requested_effort": payload["reasoning_effort"],
+                 "documented_effective_effort": payload["reasoning_effort"], "thinking": "enabled",
+                 "cache_partition": payload.get("user_id", ""),
+                 "request_started_utc": datetime.now(timezone.utc).isoformat(),
                  "usage_available": False, "automatic_retries": 0}
         try:
-            with requests.Session() as session:
-                # No account/provider proxy inheritance and no redirect of credentials.
-                session.trust_env = False
-                response = session.post(ENDPOINT, json=payload,
-                    headers={"Authorization": "Bearer " + self.key},
-                    timeout=(25, self.config["provider"]["timeout_seconds"]), allow_redirects=False)
+            # Each worker owns its connection pool. Never share mutable sessions across threads.
+            response = self.session().post(ENDPOINT, json=payload,
+                headers={"Authorization": "Bearer " + self.key},
+                timeout=(25, self.config["provider"]["timeout_seconds"]), allow_redirects=False)
             audit["http_status"] = response.status_code
             if response.status_code != 200:
                 raise ProviderError(f"DeepSeek HTTP {response.status_code}; 请检查账户、限流或网络", audit)
@@ -63,3 +84,4 @@ class DeepSeekClient:
             raise ProviderError("DeepSeek 请求/响应失败：" + redact(type(exc).__name__), audit) from None
         finally:
             audit["duration_seconds"] = round(time.monotonic() - start, 3)
+            audit["request_completed_utc"] = datetime.now(timezone.utc).isoformat()

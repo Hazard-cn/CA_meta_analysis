@@ -1,4 +1,4 @@
-"""CA screening v2.2: provisional first-round retention and model-led full-text screening."""
+"""CA screening v2.3: immediate terminal exclusions and pipelined two-round screening."""
 from __future__ import annotations
 
 import argparse
@@ -118,11 +118,18 @@ def verify_run(folder):
     return manifest
 
 
-def prepare_same_sample(baseline_dir, output_dir):
+def prepare_same_sample(baseline_dir, output_dir, effort=None, cache_partition=None):
     """Keep PDF identities; rebuild bounded abstracts without reusing old decisions."""
     baseline_dir = Path(baseline_dir).resolve()
     old = read(baseline_dir / 'run_manifest.json')
     config = read(PACKAGE / 'config.json')
+    if effort is not None:
+        if effort not in {'high', 'max'}:
+            raise ValueError('effort must be high or max')
+        config['provider']['reasoning_effort'] = effort
+        config['provider']['documented_effective_effort'] = effort
+    if cache_partition:
+        config['provider']['cache_partition'] = cache_partition
     output = output_guard(output_dir, [baseline_dir, old['source_root'], PACKAGE, config['extraction_release']])
     for row in old['papers']:
         if sha256(row['pdf_path']) != row['pdf_sha256']:
@@ -148,7 +155,7 @@ def prepare_same_sample(baseline_dir, output_dir):
     manifest = {**old, 'created_utc': utc(), 'config': config, 'papers': selected,
                 'package_sha256': package_hashes(), 'baseline_run': str(baseline_dir),
                 'baseline_manifest_sha256': sha256(baseline_dir / 'run_manifest.json'),
-                'comparison_design': 'identical_PDFs; v2.2_bounded_metadata_rebuilt; no_prior_decisions_reused'}
+                'comparison_design': 'identical_PDFs; v2.3_layout_metadata_rebuilt; no_prior_decisions_reused'}
     write_new(output / 'run_manifest.json', manifest)
     shutil.copyfile(baseline_dir / 'inventory.csv', output / 'inventory.csv')
     csv_new(output / 'sample.csv', selected, ['paper_id', 'relative_path', 'stratum', 'bytes', 'pdf_path',
@@ -189,7 +196,7 @@ def one_stage(folder, row, packet, client, system, retry_failed=False):
                 "automatic_flags": ["source_unavailable"], "source_accuracy_verified": False, "analysis_ready": False},
                 "audit": {"model_calls": 0, "usage_available": True}, "completed_utc": utc()}
         else:
-            raw, audit = client.complete(system + stage_instruction(stage), request_content(packet))
+            raw, audit = client.complete(system, request_content(packet))
             write_new(attempt / "model_content.json", {"content": redact(raw)})
             decision = validate_decision(raw, packet)
             result = {"status": "complete", "decision": decision, "audit": audit, "completed_utc": utc()}
@@ -210,7 +217,7 @@ def stage_wave(folder, rows_packets, client, system, workers, retry_failed):
             print(f"{index}/{len(futures)} {futures[future]} {label}", flush=True)
 
 
-def run(folder, workers=6, retry_failed=False, client=None, through_stage=None):
+def run(folder, workers=12, retry_failed=False, client=None, through_stage=None):
     folder = Path(folder).resolve()
     manifest = verify_run(folder)
     config = manifest["config"]
@@ -229,31 +236,42 @@ def run(folder, workers=6, retry_failed=False, client=None, through_stage=None):
     started = utc()
     try:
         unique = [r for r in manifest["papers"] if not r["duplicate_of"]]
-        ta_packets = [(r, read(folder / "papers" / r["paper_id"] / "metadata.json")) for r in unique]
-        print(f"title_abstract stage: {len(ta_packets)} papers; workers={workers}", flush=True)
-        stage_wave(folder, ta_packets, client, system, workers, retry_failed)
-        ft_packets = []
-        for r in unique if through_stage == 'full_text' else []:
-            ta = latest(folder, r["paper_id"], "title_abstract")
-            if not ta or ta["status"] != "complete" or ta["decision"]["decision"] == "exclude":
-                continue
-            prior = latest(folder, r["paper_id"], "full_text")
-            if prior and (prior["status"] == "complete" or not retry_failed):
-                continue
+        ta_packets = {r['paper_id']: read(folder / 'papers' / r['paper_id'] / 'metadata.json') for r in unique}
+        # These are real first-round requests, counted once, never dummy cache calls.
+        warmup = [r for r in unique if latest(folder, r['paper_id'], 'title_abstract') is None]
+        warmup = warmup[:config.get('scheduler', {}).get('prefix_warmup_real_requests', 2)]
+        if warmup:
+            print(f"prefix warmup: {len(warmup)} real initial requests", flush=True)
+            stage_wave(folder, [(r, ta_packets[r['paper_id']]) for r in warmup], client,
+                       system, min(workers, len(warmup)), retry_failed)
+
+        def process_paper(row):
+            ta = one_stage(folder, row, ta_packets[row['paper_id']], client, system, retry_failed)
+            if ta['status'] != 'complete' or ta['decision']['decision'] == 'exclude' or through_stage == 'title_abstract':
+                return ta
+            prior = latest(folder, row['paper_id'], 'full_text')
+            if prior and (prior['status'] == 'complete' or not retry_failed):
+                return prior
             try:
-                packet = fulltext(r, config)
+                packet = fulltext(row, config)
             except Exception as exc:
-                packet = {"paper_id": r["paper_id"], "stage": "full_text", "complete": False,
-                          "sources": [], "images": [], "limitations": [type(exc).__name__]}
-            ft_packets.append((r, packet))
-        if through_stage == 'full_text':
-            print(f"full_text stage: {len(ft_packets)} papers", flush=True)
-            stage_wave(folder, ft_packets, client, system, workers, retry_failed)
+                packet = {'paper_id': row['paper_id'], 'stage': 'full_text', 'complete': False,
+                          'sources': [], 'images': [], 'limitations': [type(exc).__name__]}
+            return one_stage(folder, row, packet, client, system, retry_failed)
+
+        print(f"pipeline: {len(unique)} papers; workers={workers}", flush=True)
+        with ThreadPoolExecutor(max_workers=workers) as pool:
+            futures = {pool.submit(process_paper, row): row['paper_id'] for row in unique}
+            for index, future in enumerate(as_completed(futures), 1):
+                value = future.result()
+                print(f"{index}/{len(futures)} {futures[future]} "
+                      f"{value.get('decision', {}).get('decision', value['status'])}", flush=True)
         verify_run(folder)
         session_dir = folder / "sessions" / datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S%f")
         write_new(session_dir / "session.json", {"started_utc": started, "finished_utc": utc(),
                   "wall_seconds": round(time.monotonic() - start, 3), "workers": workers,
-                  "through_stage": through_stage})
+                  "through_stage": through_stage, "scheduler": "per_paper_pipeline",
+                  "warmup_real_requests": len(warmup)})
         return summarize(folder, through_stage)
     finally:
         lock.unlink(missing_ok=True)
@@ -379,9 +397,11 @@ def main():
     same = sub.add_parser('prepare-same-sample', help='从既有试跑冻结同一批PDF与题摘要，模型判断全部重新生成')
     same.add_argument('--baseline-run', required=True, type=Path)
     same.add_argument('--output-dir', required=True, type=Path)
+    same.add_argument('--effort', choices=['high', 'max'], default='high')
+    same.add_argument('--cache-partition', default=None)
     execute = sub.add_parser("run", help="实际两阶段筛选；未设置费用上限")
     execute.add_argument("--run-dir", required=True, type=Path)
-    execute.add_argument("--workers", type=int, default=6)
+    execute.add_argument("--workers", type=int, default=12)
     execute.add_argument("--retry-failed", action="store_true", help="显式重试失败或中断阶段，可能再次计费")
     execute.add_argument('--through-stage', choices=['title_abstract', 'full_text'],
                          help='默认完成两轮；title_abstract只做第一轮并保留所有待定')
@@ -393,7 +413,7 @@ def main():
     if args.command == "prepare":
         print(prepare(args.pdf_dir, args.output_dir, args.sample_size, args.seed))
     elif args.command == 'prepare-same-sample':
-        print(prepare_same_sample(args.baseline_run, args.output_dir))
+        print(prepare_same_sample(args.baseline_run, args.output_dir, args.effort, args.cache_partition))
     elif args.command == "run":
         if not 1 <= args.workers <= 16:
             p.error("workers must be between 1 and 16")

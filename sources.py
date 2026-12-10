@@ -75,7 +75,64 @@ def bounded_abstract(text):
     if not stop or stop.start() > 12000:
         return '', 'abstract_end_not_confirmed'
     abstract = normal(tail[:stop.start()])
+    if re.search(r'(?i)article\s+history\s*:|received\s+in\s+revised\s+form', abstract):
+        return '', 'publication_history_is_not_abstract'
     return (abstract, '') if abstract else ('', 'abstract_empty')
+
+
+def layout_abstract(doc):
+    """Locate the abstract column in page geometry, excluding adjacent article history.
+
+    Every selected line is bounded by a heading and an observed end marker.
+    Ambiguous/unbounded layouts remain missing rather than borrowing body text.
+    """
+    for page_index in range(min(2, len(doc))):
+        page = doc[page_index]
+        lines, blocks = [], []
+        for block in page.get_text('dict')['blocks']:
+            if 'lines' not in block:
+                continue
+            block_lines = []
+            for line in block['lines']:
+                text = ''.join(s['text'] for s in line['spans'])
+                item = {'text': text, 'bbox': line['bbox']}
+                lines.append(item); block_lines.append(text)
+            blocks.append({'text': '\n'.join(block_lines), 'bbox': block['bbox']})
+        for heading in lines:
+            match = ABSTRACT_START.match(heading['text'])
+            if not match:
+                continue
+            hx, hy, _, hbottom = heading['bbox']
+            candidates = [b for b in blocks if b['bbox'][1] >= hy - 3
+                and b['bbox'][0] <= hx + 12 and b['bbox'][2] >= hx + 20
+                and len(normal(b['text'])) >= 100
+                and not re.search(r'(?i)article\s+history|received\s+in\s+revised', b['text'])]
+            if not candidates:
+                continue
+            block = min(candidates, key=lambda b: b['bbox'][1])
+            left, _, right, _ = block['bbox']
+            endings = [l['bbox'][1] for l in lines
+                if l['bbox'][1] > hbottom and ABSTRACT_END.match(l['text'])
+                and (left - 12 <= l['bbox'][0] <= right
+                     or re.match(r'(?i)^\s*(?:\d+[.\s]+)?introduction\b', l['text']))]
+            if not endings:
+                continue
+            end = min(endings)
+            picked = [l for l in lines if l['bbox'][1] >= hy - 1 and l['bbox'][3] <= end + 1
+                      and l['bbox'][0] >= left - 8 and l['bbox'][2] <= right + 15
+                      and not ABSTRACT_END.match(l['text'])]
+            picked.sort(key=lambda l: (round(l['bbox'][1], 1), l['bbox'][0]))
+            raw = '\n'.join(l['text'] for l in picked)
+            raw = ABSTRACT_START.sub('', raw, count=1)
+            value = normal(raw)
+            if len(value) < 100 or re.search(r'(?i)article\s+history|received\s+in\s+revised', value):
+                continue
+            if text_quality(value)['suspect']:
+                continue
+            return value, {'physical_page': page_index + 1,
+                           'bbox': [round(left, 2), round(hy, 2), round(right, 2), round(end, 2)],
+                           'method': 'heading_column_end_marker'}
+    return '', {}
 
 
 def inventory(root):
@@ -136,8 +193,11 @@ def metadata(row):
                             if not re.search(r"journal|www\.|https?://|contents|elsevier|springer|wiley", raw, re.I):
                                 title_parts.append((size, line["bbox"][1], raw))
         page_count = len(doc)
+        located_abstract, abstract_location = layout_abstract(doc)
     text = "\n".join(full)
     abstract, boundary_problem = bounded_abstract(text)
+    if located_abstract:
+        abstract, boundary_problem = located_abstract, ''
     if title_parts:
         largest = max(x[0] for x in title_parts)
         title = normal(" ".join(x[2] for x in sorted(title_parts, key=lambda x: x[1]) if x[0] >= largest * .93))
@@ -152,7 +212,8 @@ def metadata(row):
         units.append({'source_id': 'publication_metadata', 'text': publication, 'physical_pages': [1],
                       'allowed_use': 'publication_type_only'})
     return check_metadata_quality({"paper_id": row["paper_id"], "stage": "title_abstract", "sources": units,
-            "complete": bool(title and abstract), "metadata_method": "bounded_abstract_native_block_order_unreviewed",
+            "complete": bool(title and abstract), "metadata_method": "layout_abstract_with_validated_native_fallback",
+            "abstract_location": abstract_location,
             "abstract_boundary_confirmed": bool(abstract),
             "filename_hint": re.sub(r"^\d{4}\s+", "", p.stem), "pdf_page_count": page_count,
             "limitations": ([boundary_problem] if boundary_problem else []) + ([] if title else ['title_not_located']), "images": []})
@@ -208,7 +269,17 @@ def audit_packet(packet):
 
 
 def request_content(packet):
-    content = [{"type": "text", "text": json.dumps(audit_packet(packet), ensure_ascii=False)}]
+    # Quality diagnostics/hashes stay in the local audit packet. The model receives
+    # source text, exact page IDs, permitted use and genuine coverage limitations.
+    source_keys = ('source_id', 'text', 'physical_page', 'physical_pages', 'text_usable', 'allowed_use')
+    slim = {'paper_id': packet['paper_id'], 'stage': packet['stage'],
+            'sources': [{k: s[k] for k in source_keys if k in s} for s in packet['sources']],
+            'complete': packet['complete'], 'limitations': packet.get('limitations', [])}
+    for key in ('abstract_boundary_confirmed', 'filename_hint', 'pdf_page_count'):
+        if key in packet: slim[key] = packet[key]
+    from reasons import stage_instruction
+    slim['stage_instruction'] = stage_instruction(packet['stage'])
+    content = [{"type": "text", "text": json.dumps(slim, ensure_ascii=False, separators=(',', ':'))}]
     for im in packet["images"]:
         content.append({"type": "text", "text": f"来源 {im['source_id']}，物理页 {im['physical_page']}"})
         content.append({"type": "image_url", "image_url": {"url": im["data_url"], "detail": "high"}})

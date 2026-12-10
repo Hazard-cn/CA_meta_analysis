@@ -135,7 +135,7 @@ def test_packet_sources_fulltext_limit_and_scan(tmp_path):
 def test_api_payload_uses_exact_requested_provider_effort():
     config = app.read(app.PACKAGE / "config.json")
     p = make_payload(config, "system", [{"type": "text", "text": "JSON"}])
-    assert p["model"] == "deepseek-flash" and p["reasoning_effort"] == "xhigh"
+    assert p["model"] == "deepseek-flash" and p["reasoning_effort"] == "high"
     assert p["thinking"] == {"type": "enabled"}
     assert "temperature" not in p and "api_key" not in json.dumps(p)
     config["provider"]["endpoint"] = "https://example.com"

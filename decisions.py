@@ -15,14 +15,16 @@ def available_evidence(item, packet, reason):
         return False
     text = any(s['source_id'] == sid and s.get('text_usable', True) and s.get('text', '').strip()
                for s in packet['sources'])
-    image = any(s['source_id'] == sid for s in packet.get('images', []))
+    page = next((s.get('physical_page') for s in packet['sources'] if s['source_id'] == sid), None)
+    image = any(s['source_id'] == sid or (page is not None and s.get('physical_page') == page
+                and packet['stage'] == 'full_text') for s in packet.get('images', []))
     return text or image
 
 
 def model_assessment_supported(obj, evidence, packet, reason):
     """Accept explicit source-based synthesis; quote matching is a separate audit."""
     return (obj.get('decision_basis') in {'explicit_disqualifier', 'scope_synthesis'}
-            and obj.get('eligible_subcomparison') == 'absent'
+            and (obj.get('eligible_subcomparison') == 'absent' or reason in {'TA08', 'E13'})
             and isinstance(obj.get('scope_explanation'), str) and bool(obj['scope_explanation'].strip())
             and any(available_evidence(e, packet, reason)
                     and isinstance(e.get('support_explanation'), str) and bool(e['support_explanation'].strip())
@@ -68,6 +70,15 @@ def validate_decision(raw, packet):
     obj = json.loads(raw) if isinstance(raw, str) else raw
     if not isinstance(obj, dict):
         raise ValueError('screening_response_not_object')
+    # Compact responses express the scientific explanation once. Expand only for
+    # compatibility with existing audit/export fields; do not invent new evidence.
+    obj = dict(obj)
+    if obj.get('schema') == 'compact-v23':
+        obj['scope_explanation'] = obj.get('rationale', '')
+        obj['evidence'] = [dict(e, role='decisive', supports_reason=True,
+                              support_explanation=obj.get('rationale', ''))
+                           if isinstance(e, dict) else e for e in obj.get('evidence', [])]
+        obj['explanation_storage'] = 'rationale_reused_locally_not_separate_model_claims'
     for key in ('paper_id', 'stage', 'decision', 'primary_reason', 'study_type', 'rationale', 'evidence', 'uncertainties'):
         if key not in obj:
             raise ValueError('screening_missing_' + key)
@@ -118,9 +129,9 @@ def validate_decision(raw, packet):
             blockers.append('other_reason_requires_explained_scope')
         if obj.get('decision_basis') == 'insufficient_information':
             blockers.append('information_gap_is_not_exclusion')
-        if obj.get('eligible_subcomparison') in {'present', 'unclear'}:
+        if reason not in {'TA08', 'E13'} and obj.get('eligible_subcomparison') in {'present', 'unclear'}:
             blockers.append('eligible_subcomparison_not_ruled_out')
-        if packet['stage'] == 'title_abstract':
+        if packet['stage'] == 'title_abstract' and reason != 'TA08':
             assessment = obj.get('initial_assessment', {})
             if not isinstance(assessment, dict):
                 assessment = {}
@@ -131,6 +142,8 @@ def validate_decision(raw, packet):
                 blockers.append('comparison_unclear_not_confirmed_absent')
             if reason == 'TA05' and assessment.get('target_outcome_scope') != 'clearly_outside':
                 blockers.append('outcome_not_confirmed_outside_scope')
+            if packet.get('abstract_boundary_confirmed') is False:
+                blockers.append('abstract_not_located_for_scientific_exclusion')
         if not packet['complete']:
             # A positive disqualifier can remain decisive despite unrelated missing pages.
             # Negative scope synthesis cannot claim to have inspected missing material.
