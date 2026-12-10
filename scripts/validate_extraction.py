@@ -970,7 +970,8 @@ def validate_paper(folder: Path, schema_dir: Path | None = None) -> dict:
                                  and entry.get("record_id") == oid
                                  and entry.get("field") == "significance_letter"]
         if oid in evmap:
-            numerical = validate_numeric_contract(row, evmap.get(oid, {}),
+            from v32_numeric_validation import validate as validate_numeric_source
+            numerical = validate_numeric_source(folder,row, evmap.get(oid, {}),
                                                   conversion_evidence=conversion_evidence,
                                                   significance_evidence=significance_evidence)
             errors.extend(f"{oid}: {issue}" for issue in numerical["errors"])

@@ -27,8 +27,11 @@ def source_cell(packet, line_id, index):
     return {"line": line_id, "index": index, "page": line["page"], **line["cells"][index]}
 
 
-def parsed(raw, unit):
-    result = parse_printed_number(raw, unit)
+def parsed(raw, unit, number_format=None):
+    if number_format:
+        from v32_ocr_numbers import parse
+        result=parse(raw,unit,number_format)
+    else:result = parse_printed_number(raw, unit)
     if result["status"] != "parsed" or result["approximate"]:
         raise ValueError("SD/SE binding requires a finite, unambiguous source number: " + str(raw))
     if result["percent"] and unit != "%":
@@ -36,7 +39,7 @@ def parsed(raw, unit):
     return result
 
 
-def read_binding(packet, policy, binding, mean_source, unit, check_evidence):
+def read_binding(packet, policy, binding, mean_source, unit, check_evidence, number_format=None):
     """Return source-backed numbers and provenance; reject values supplied in a plan."""
     if policy != POLICY:
         if binding is not None:
@@ -65,7 +68,7 @@ def read_binding(packet, policy, binding, mean_source, unit, check_evidence):
     if mean_source is None:
         raise ValueError("SD/SE values require a frozen table source cell; narrative uncertainty needs a separate route")
     mean = source_cell(packet, mean_source["line"], mean_source["index"])
-    m = parsed(mean["raw"], unit)
+    m = parsed(mean["raw"], unit,number_format)
     error = mean if mode == "same_cell" else source_cell(packet, binding.get("line"), binding.get("index"))
     if mean.get("origin", "native_pdf") != error.get("origin", "native_pdf"):
         raise ValueError("Mean and SD/SE must use the same source provider; use native fallback for the table")
@@ -78,7 +81,7 @@ def read_binding(packet, policy, binding, mean_source, unit, check_evidence):
             raise ValueError("separate_cell must differ from the mean cell")
         if m["uncertainty"] is not None:
             raise ValueError("Separate uncertainty conflicts with the error already printed beside the mean")
-        e = parsed(error["raw"], unit)
+        e = parsed(error["raw"], unit,number_format)
         if e["uncertainty"] is not None or e["mean"] < 0:
             raise ValueError("Separate SD/SE must be one nonnegative source number")
         value = e["mean"]

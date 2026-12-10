@@ -109,6 +109,11 @@ def install_stage(folder, build, destination, entry, semantic_review=None, audit
                       "Model source review and local expansion are not independent human certification.",
                       "Full formal contracts remain enforced; genuine source limits and unresolved interface holds are retained.",
                       "Source conflicts are not counted as extraction defects."])
+    provenance = build / "v32_provenance.json"
+    if provenance.exists():
+        new_route = load(provenance)
+        review.update(pipeline_version=new_route["version"],
+                      reviewer="codex_model_semantic_review" if complete else "deepseek_flash_v32")
     save(destination / "paper_review.json", review, False)
     save(destination / "stage_lineage.json", {
         "source_preparation": str(folder), "materialization": str(build),

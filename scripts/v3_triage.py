@@ -223,6 +223,9 @@ def triage(folder: Path, report: dict, config: dict | None = None) -> dict:
     config = config or v3_scope.load_config()
     data = load_delivery(folder)
     obs = data["arm_observations"]
+    from v32_record_semantics import triage_policies
+    mapping_holds,record_identities=triage_policies(folder,obs)
+    data['v32_pairing_dimensions']={oid:r.get('pairing_dimensions',{}) for oid,r in record_identities.items()}
     experiments = {r.get("experiment_id", ""): r for r in data["experiments"]}
     result_types = {r["arm_observation_id"]: r.get("result_type", "") for r in data["observation_result_types"]}
     scopes = {r["scope_id"]: r for r in data["arm_scopes"]}
@@ -281,12 +284,30 @@ def triage(folder: Path, report: dict, config: dict | None = None) -> dict:
     for row in obs:
         oid = row["arm_observation_id"]
         info = v3_scope.classify(row, config)
+        if oid in mapping_holds:
+            hold=mapping_holds[oid];family=hold['target_family']
+            if family not in config['families']:raise ValueError('Unknown held target family')
+            info={**info,'outcome_id':'','source':'conditional','rule_id':'v32_source_mapping_hold','condition':hold['reason'],
+                  'note':hold['reason'],'family':family,'tier':config['families'][family]['tier'],'scope':'in_scope'}
         statistic = result_types.get(oid, "")
         if re.search(r"_S\d+$", row.get("arm_id", "")):
             scope_type = scopes.get(row["arm_id"], {}).get("scope_type", "scope")
             statistic = scope_type if statistic == "mean" else statistic
         n_value, n_basis = derive_n(row, experiments, policy)
+        semantic=record_identities.get(oid,{}).get('source_semantics',{})
+        if semantic.get('n_policy')=='withhold' or semantic.get('statistic_level')=='pooled_across_years':n_value,n_basis='','source_withheld'
+        if semantic.get('statistic_level')=='pooled_across_years' and statistic=='mean':statistic='pooled_across_years'
         classified[oid] = {**info, "statistic": statistic or "mean", "n": n_value, "n_basis": n_basis}
+    for oid,hold in mapping_holds.items():
+        message=oid+': '+hold['reason']
+        retain_problem(message,'blockers','source_mapping_pending',oid,targets={oid},impact_scope='linked_records')
+        add_root('source_mapping_pending','ontology','grade_c',message,oid)
+    for oid,record in record_identities.items():
+        reason=record.get('source_semantics',{}).get('analysis_hold')
+        if reason:
+            message=oid+': '+reason
+            retain_problem(message,'blockers','source_statistic_pending',oid,targets={oid},impact_scope='linked_records')
+            add_root('source_statistic_pending','record','grade_c',message,oid)
 
     # --- validator messages -> root causes --------------------------------
     paper_notes = []
@@ -448,6 +469,8 @@ def triage(folder: Path, report: dict, config: dict | None = None) -> dict:
             c_reasons[oid].add("depth_missing")
         if info["outcome_id"] and (row.get("mean_value") or "").strip():
             ok = v3_scope.plausible(info["outcome_id"], row.get("unit_reported", ""), row["mean_value"], config)
+            if record_identities.get(oid,{}).get('source_semantics',{}).get('aggregation')=='cumulative':
+                ok=None;b_flags[oid].add('cumulative_range_not_configured')
             if ok is False:
                 c_reasons[oid].add("implausible_value")
         if info["family"] and info["outcome_id"] and not v3_scope.metric_allowed(info["family"], row.get("outcome_metric", ""), config):
@@ -663,7 +686,8 @@ def build_pairs(rows, data, config):
     for row in rows:
         if row["v3_scope"] != "in_scope" or row["arm_id"] not in units:
             continue
-        buckets[tuple(row.get(f, "") for f in key_fields) + (row.get("experiment_id", ""),)].append(row)
+        dimensions=data.get('v32_pairing_dimensions',{}).get(row['arm_observation_id'],{})
+        buckets[tuple(row.get(f, "") for f in key_fields) + (row.get("experiment_id", ""),json.dumps(dimensions,sort_keys=True))].append(row)
     pairs = []
     for members in buckets.values():
         for i, a in enumerate(members):

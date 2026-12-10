@@ -44,17 +44,19 @@ def dependency_ids(rows):
     return changes
 
 
-def missing_metadata(rows,facts,rules,check_evidence,allowed_reasons):
+def missing_metadata(rows,facts,rules,check_evidence,allowed_reasons,extra_fields=(),combine_existing_reasons=False):
     """Expand rules only onto blank fields and selected source facts.
 
     match supports outcome_keys, tables, record_kinds, or explicit all_observations.
     Selection is an authoring decision and is retained with every generated link.
     """
+    permitted={'measurement_start_date','measurement_end_date','soil_depth_top_cm','soil_depth_bottom_cm','depth_basis'}
+    if set(extra_fields)-permitted:raise ValueError('Unsupported optional blank metadata field')
     indexed={r['arm_observation_id']:r for r in rows}
     evidence=[];links=[];seen=set();generated_reasons=defaultdict(set)
     for index,rule in enumerate(rules):
         field=rule.get('field');match=rule.get('match',{})
-        if field not in ('measurement_year','years_since_adoption'):
+        if field not in ('measurement_year','years_since_adoption',*extra_fields):
             raise ValueError('Blank metadata rule supports timing fields only')
         if not match or set(match)-{'outcome_keys','tables','record_kinds','all_observations'}:
             raise ValueError('Missing metadata scope must be explicit')
@@ -73,7 +75,8 @@ def missing_metadata(rows,facts,rules,check_evidence,allowed_reasons):
             if key in seen:raise ValueError('Overlapping missing metadata rules: '+str(key))
             seen.add(key)
             if row.get('missing_reason') and not generated_reasons[key[0]] and row['missing_reason']!=reason:
-                raise ValueError('Different missing reason policies need source adjudication')
+                if not combine_existing_reasons:raise ValueError('Different missing reason policies need source adjudication')
+                generated_reasons[key[0]].add(row['missing_reason'])
             generated_reasons[key[0]].add(reason)
             row['missing_reason']=reason if len(generated_reasons[key[0]])==1 else 'unclear'
             evidence.append({'table':'arm_observations','record_id':key[0],'field':field,
@@ -82,5 +85,6 @@ def missing_metadata(rows,facts,rules,check_evidence,allowed_reasons):
                              'source_locator':source['locator'],'evidence_image':f'source/pages/page_{page:04d}.png',
                              'review_status':'reviewed','reviewer':'codex_model_semantic_review'})
             links.append({'record_id':key[0],'field':field,'rule_index':index,'match':match,
-                          'value_remains_blank':True,'reason_code':reason})
+                          'value_remains_blank':True,'reason_code':reason,
+                          **({'retained_reason_codes':sorted(generated_reasons[key[0]])} if combine_existing_reasons else {})})
     return evidence,links

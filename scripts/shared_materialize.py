@@ -86,15 +86,25 @@ def check_source_evidence(paper, evidence):
         raise ValueError("Evidence page image absent")
     if not evidence.get("locator") or not evidence.get("quote"):
         raise ValueError("Evidence locator and original quote or labelled paraphrase required")
+    from v32_body_sources import validate_union
+    if validate_union(evidence):
+        for fragment in evidence['evidence_set']:
+            check_source_evidence(paper,fragment)
+        return page
     if external_evidence(paper, evidence):
+        return page
+    from v32_body_sources import validate as validate_body_evidence
+    if validate_body_evidence(paper,evidence):
         return page
     if evidence.get("exact_quote") is True:
         body = (Path(paper) / f"source/text/page_{page:04d}.txt").read_text(encoding="utf-8-sig")
         if normalize(str(evidence["quote"])) not in normalize(body):
-            raise ValueError(f"Exact quote not found on page {page}")
+            from v32_source_evidence import exact_quote_in_v32_pdf
+            if not exact_quote_in_v32_pdf(paper, page, str(evidence["quote"])):
+                raise ValueError(f"Exact quote not found on page {page}")
     return page
 
-def apply_review(plan, review, paper):
+def apply_review(plan, review, paper, validate_fields=True):
     """Preconditioned JSON-pointer edits; every scientific edit cites a source."""
     if review.get("input_plan_sha256") != fingerprint(plan):
         raise ValueError("Review is for a different initial semantic plan")
@@ -131,7 +141,7 @@ def apply_review(plan, review, paper):
             target[key] = p["value"]
         logs.append({"path": path, "old_value": old, "new_value": p.get("value"),
                      "operation": p["op"], "reason": p["reason"], "evidence": p["evidence"]})
-    validate_plan_fields(result)
+    if validate_fields:validate_plan_fields(result)
     return result, logs
 
 def review_targets(plan):
@@ -221,13 +231,19 @@ def expand_statistics(paper, plan):
                     raise ValueError("Covered/missing external cell cannot supply a statistic")
                 compound = (labeled_statistic_components(raw)
                             if line["cells"][index].get("origin") == "external_table" else None)
-                if raw.lower() != "ns" and NUMERIC.fullmatch(raw) is None and not compound:
-                    raise ValueError("Statistics must retain a source numeric/significance expression or ns")
+                # A standalone star is a printed significance marker, never a
+                # numeric result, SD or inferred p-value. Preserve it verbatim.
+                marker_only = bool(re.fullmatch(r"\s*\$?\s*\*{1,3}\s*\$?\s*[a-z]?\s*", raw))
+                opaque_comparison = (line['cells'][index].get('origin')=='external_table' and
+                    bool(re.search(r'\bLSD\s*[:=]\s*[+-]?(?:\d+(?:\.\d*)?|\.\d+)',raw,re.IGNORECASE)))
+                if raw.lower() != "ns" and NUMERIC.fullmatch(raw) is None and not compound and not marker_only and not opaque_comparison:
+                    raise ValueError("Statistics must retain a source numeric/significance expression or ns: " +
+                                     canonical({"group": i, "line": row["line"], "index": index, "raw": raw}))
                 item = {
                     "source_table": group["table"], "source_pdf_page": str(line["page"]),
                     "row": row.get("label", line["text"]),
-                    "comparison": col.get("comparison", row.get("comparison", group.get("comparison", ""))),
-                    "outcome": col.get("outcome", row.get("outcome", group.get("outcome", ""))),
+                    "comparison": col.get("comparison") or row.get("comparison") or group.get("comparison", ""),
+                    "outcome": col.get("outcome") or row.get("outcome") or group.get("outcome", ""),
                     "raw": raw, "statistic_type": col.get("statistic_type", group.get("statistic_type", "comparison_statistic")),
                     "source_line": row["line"], "source_cell_index": str(index),
                     "evidence_image": f"source/pages/page_{line['page']:04d}.png",
@@ -238,10 +254,13 @@ def expand_statistics(paper, plan):
                 }
                 if not item["comparison"] or not item["outcome"]:
                     raise ValueError("Statistic comparison and outcome scope must be explicit")
+                if opaque_comparison and not compound:
+                    item['note'] += ' Compound comparison cell retained verbatim and uninterpreted; no numeric components, p thresholds, SD/SE or scope inferred.'
                 output.append(item)
                 counts[group["table"]] = counts.get(group["table"], 0) + 1
     expected = plan.get("statistics_expected_counts")
-    if not isinstance(expected, dict) or counts != expected:
+    if (not isinstance(expected, dict) or any(type(n) is not int or n < 0 for n in expected.values()) or
+            counts != {name:n for name,n in expected.items() if n != 0}):
         raise ValueError("Statistics coverage must match separately source-counted per-table expectations: " +
                          canonical({"actual": counts, "expected": expected}))
     unused = set(overrides) - seen
@@ -290,7 +309,8 @@ def expand_management(paper, plan, output):
                                for k, v in rule.get("selector", {}).items()):
                         continue
                     pd = dict(zip(PERIOD, period))
-                    if not all(k in pd and matches(pd[k], v) for k, v in rule.get("period", {}).items()):
+                    from v32_record_semantics import year_matches
+                    if not all(k in pd and (year_matches(pd[k],v) if plan.get('v32_semantic_compilation') and k=='measurement_year' else matches(pd[k], v)) for k, v in rule.get("period", {}).items()):
                         continue
                     candidates.append((len(rule.get("selector", {})) + len(rule.get("period", {})), i, rule))
                 if not candidates:
@@ -392,6 +412,11 @@ def expand_nonmeans(paper, plan, output):
             "depth_basis": depth, "statistic_level": "reported nonmean",
             "disposition": "nonmean", "review_status": "reviewed",
             "reviewer": "codex_source_semantic_plan", "notes": "Typed source expression, never a treatment mean."}
+        if plan.get('v32_semantic_compilation'):
+            from v32_record_semantics import resolve,time_identity
+            semantic=resolve(plan,oid,item.get('table','Results text'),None,item.get('contexts',[]),fields,
+                             lambda e:check_source_evidence(paper,e),kind)
+            row['time_basis']=time_identity(fields,semantic,item.get('time_basis') or 'not reported explicitly')
         ledger.append(row)
         payloads.append({"result_id": rid, "result_type": kind, "source_locator": item["locator"],
                          "evidence_image": image, "review_status": "reviewed",
@@ -466,8 +491,19 @@ def augment(paper, plan, output, review=None):
     reasons = set(schema[("arm_observations", "missing_reason")]["allowed_values_or_range"].split("|")) - {""}
     generated, missing_links = missing_metadata(
         observations, facts, plan.get("missing_metadata_rules", []),
-        lambda e: check_source_evidence(paper, e), reasons)
+        lambda e: check_source_evidence(paper, e), reasons, plan.get('missing_metadata_fields',[]),bool(plan.get('v32_semantic_compilation')))
     mheaders, existing_metadata = read_csv(output / "metadata_evidence.csv")
+    reason_sync=[]
+    if plan.get('v32_semantic_compilation'):
+        indexed={r['arm_observation_id']:r for r in observations};touched={x['record_id'] for x in missing_links}
+        for record in existing_metadata:
+            if record['table']=='arm_observations' and record['field']=='missing_reason' and record['record_id'] in touched:
+                actual=indexed[record['record_id']]['missing_reason']
+                if record['normalized_value']!=actual:
+                    reason_sync.append({'record_id':record['record_id'],'old_value':record['normalized_value'],'new_value':actual,
+                        'original_evidence':dict(record),'reason':'Several field-specific missing states coexist; original unscoped reason retained, no missing value filled'})
+                    record['normalized_value']=actual
+                    record['definition']+='; Local combined missing-state label; individual reasons retained in local_field_sync_log.'
     existing_keys = {(x["table"], x["record_id"], x["field"]) for x in existing_metadata}
     if any((x["table"], x["record_id"], x["field"]) in existing_keys for x in generated):
         raise ValueError("Missing metadata expansion would overwrite existing evidence")
@@ -476,6 +512,7 @@ def augment(paper, plan, output, review=None):
     write_json(output / "local_field_sync_log.json", {
         "dependency_identifiers": dependency_changes,
         "missing_metadata_links": missing_links,
+        **({'combined_missing_reason_sync':reason_sync} if plan.get('v32_semantic_compilation') else {}),
         "source_rules_sha256": fingerprint(plan.get("missing_metadata_rules", [])),
         "scientific_values_imputed": False, "comparison_eligibility_approved": False})
     by_cell = {(r["line"], c["index"]): f"table_groups/{i}"
@@ -543,6 +580,9 @@ def build(paper, plan_path, output, review_path=None):
     write_json(effective, plan)
     result = materialize(paper, effective, output)
     result["shared_extension"] = augment(paper, plan, output, review)
+    if plan.get('v32_semantic_compilation'):
+        from v32_record_semantics import formulas
+        result['v32_formula_rows']=formulas(paper,plan,output)
     # Extension sidecars and metadata rules add rows after the base compiler.
     # The delivery manifest must describe the actual emitted files.
     result["row_counts"] = {p.stem: len(read_csv(p)[1]) for p in output.glob("*.csv")}

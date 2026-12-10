@@ -184,8 +184,8 @@ def validate_result_contract(folder, data, sidecars, review, required, errors, b
             blockers.append(f"{label}: unresolved numeric value cannot complete a result disposition")
         if APPROXIMATE.search(row.get("value_raw", "")) and row.get("approximate") != "yes":
             errors.append(f"{label}: approximate source qualifier was lost")
-        numeric_issues = validate_printed_value(
-            row.get("value_raw"), row.get("value_reported"), row.get("unit_reported"),
+        from v32_numeric_validation import printed as validate_ocr_printed
+        numeric_issues = validate_ocr_printed(folder,row,obs.get(oid),
             raw_is_printed=source is not None and source.get("source_kind") in PRINTED_SOURCE_KINDS and row.get("result_type") not in NONMEAN_TYPES,
             approximate=row.get("approximate"), label=label + ".value_raw")
         errors.extend(numeric_issues["errors"])
@@ -224,7 +224,8 @@ def validate_result_contract(folder, data, sidecars, review, required, errors, b
                                          if item.get("table") == "arm_observations"
                                          and item.get("record_id") == oid
                                          and item.get("field") == "significance_letter"]
-                numeric_issues = validate_numeric_contract(core, evidence, ledger=row, conversion_evidence=conversion_evidence,
+                from v32_numeric_validation import validate as validate_numeric_source
+                numeric_issues = validate_numeric_source(folder,core, evidence, ledger=row, conversion_evidence=conversion_evidence,
                                                           significance_evidence=significance_evidence)
                 errors.extend(f"{label}: {issue}" for issue in numeric_issues["errors"])
                 blockers.extend(f"{label}: {issue}" for issue in numeric_issues["blockers"])
