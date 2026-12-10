@@ -184,6 +184,27 @@ def prepare(pdfdir, output, papers, config=None, paddle_tables=None, paddle_revi
     return batch
 
 
+def prepare_current_ocr(ocr_results, paper_manifest, output, papers=(), accept_user_ready=False):
+    """Convert selected existing OCR, then use the unchanged external-table route."""
+    from v3_import_current_ocr import import_results
+    if output is None:
+        raise ValueError("Current OCR preparation requires a new output directory")
+    output = Path(output).resolve()
+    if output.exists():
+        raise FileExistsError(output)
+    imported = output / "ocr_import"
+    summary = import_results(ocr_results, paper_manifest, imported, accept_user_ready, papers)
+    batch = prepare(imported / "pdfs", output / "batch", summary["selected_extraction_ids"],
+                    external_tables=imported / "external_packages")
+    record = load(batch / "batch_preparation.json")
+    record["current_ocr_input"] = {"format": summary["format"], "totals": summary["totals"],
+        "import_summary": str(imported / "import_summary.json"),
+        "import_summary_sha256": sha256(imported / "import_summary.json"),
+        "mapping_sha256": summary["mapping_sha256"]}
+    save(batch / "batch_preparation.json", record, False)
+    return batch
+
+
 # --------------------------------------------------------------------------
 # Execution
 # --------------------------------------------------------------------------
@@ -324,13 +345,28 @@ def main():
     parser.add_argument("--paddle-tables", type=Path, help="existing table-only PaddleOCR snapshot; never runs OCR")
     parser.add_argument("--paddle-reviewed", type=Path, help="optional reviewed_outputs overlay with provenance manifest")
     parser.add_argument("--external-tables", type=Path, help="user-accepted external compiler packages, root/<paper_id>/external_tables.json")
+    parser.add_argument("--ocr-results", type=Path, help="current OCR catalog directory; convert only manifest-selected papers")
+    parser.add_argument("--paper-manifest", type=Path, help="explicit original-ID / A#### / PDF-SHA256 mapping for --ocr-results")
+    parser.add_argument("--accept-user-ready", action="store_true", help="record existing user authorization to reuse table transcription/layout")
     parser.add_argument("--execute", action="store_true")
     args = parser.parse_args()
     if args.prepared_dir and (args.paddle_tables or args.paddle_reviewed or args.external_tables):
         parser.error("Frozen prepared inputs cannot be changed; prepare a new output directory")
-    batch = args.prepared_dir or prepare(args.pdf_dir, args.output_dir, args.paper_ids,
-                                        paddle_tables=args.paddle_tables, paddle_reviewed=args.paddle_reviewed,
-                                        external_tables=args.external_tables)
+    if args.ocr_results:
+        if args.prepared_dir or args.pdf_dir or args.paddle_tables or args.paddle_reviewed or args.external_tables:
+            parser.error("Current OCR catalog route cannot be mixed with other input routes")
+        if not args.paper_manifest or not args.output_dir or not args.accept_user_ready:
+            parser.error("--ocr-results requires --paper-manifest, --output-dir and --accept-user-ready")
+        batch = prepare_current_ocr(args.ocr_results, args.paper_manifest, args.output_dir,
+                                    args.paper_ids, args.accept_user_ready)
+        totals = load(batch / "batch_preparation.json")["current_ocr_input"]["totals"]
+        print(json.dumps({"current_ocr_input": totals}, ensure_ascii=False))
+    else:
+        if args.paper_manifest or args.accept_user_ready:
+            parser.error("--paper-manifest and --accept-user-ready require --ocr-results")
+        batch = args.prepared_dir or prepare(args.pdf_dir, args.output_dir, args.paper_ids,
+                                            paddle_tables=args.paddle_tables, paddle_reviewed=args.paddle_reviewed,
+                                            external_tables=args.external_tables)
     if args.execute:
         raise SystemExit(execute(batch))
     print(batch)
