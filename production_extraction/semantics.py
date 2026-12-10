@@ -121,10 +121,15 @@ def metric_key(row):
     if domain=='SOC' and unit in ('g/kg','mg/kg','g/g','%'):return 'soil_organic_carbon_concentration','soil_mass'
     if domain=='MBC':return 'microbial_biomass_carbon_concentration','soil_mass'
     if domain=='WUE':
+        # Numerator alone cannot establish the water denominator. Preserve
+        # explicit irrigation and combined inputs before the generic ET path.
+        if re.search(r'water[ _-]*productivity[ _-]*irrigation|irrigation[ _-]*(?:water[ _-]*)?productivity|(?:/|divided by|per)\s*\(?\s*(?:total\s+)?irrigation',text):
+            combined=bool(re.search(r'rainfall|precipitation',text))
+            return ('water_productivity_irrigation_plus_rainfall','grain / (irrigation + rainfall)') if combined else ('water_productivity_irrigation','grain / irrigation')
         if re.search(r'transpiration_efficiency|transpiration efficiency|\bTEg\b',text,re.I):return 'transpiration_efficiency_grain','grain / transpiration'
         if re.search(r'precipitation_use_efficiency|precipitation.use.efficiency|\bPUE\b|harvest.to.harvest',text,re.I):return 'precipitation_use_efficiency_grain',('grain / harvest-to-harvest water use' if re.search(r'harvest.to.harvest',text,re.I) else 'grain / precipitation')
         if re.search(r'biomass|\bWUEb\b|wue_et_biomass',text,re.I):return 'wue_et_biomass','biomass / evapotranspiration'
-        if re.search(r'grain|\bWUEg\b|wue_et_grain',text,re.I):return 'wue_et_grain','grain / evapotranspiration'
+        if re.search(r'evapotranspiration|\bWUEg\b|wue_et_grain',text,re.I):return 'wue_et_grain','grain / evapotranspiration'
     if domain=='SWC':
         if re.search(r'plant[ _-]+available|\bpasw\b|water_above_permanent_wilting',text):return 'plant_available_soil_water_storage','water_above_permanent_wilting_point'
         if 'wfps' in text or 'filled pore' in text:return 'water_filled_pore_space','pore_volume'

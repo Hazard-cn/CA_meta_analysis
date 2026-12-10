@@ -1,6 +1,7 @@
 """Source-derived table coverage and methods joins; no paper/treatment lookup."""
 import copy,re,unicodedata
 from table_context import prepare_table
+from inventory_policy import issue
 
 def complete_single_site_membership(inv):
     """A single documented experiment/site includes its newly added arms.
@@ -23,7 +24,7 @@ def clean(value):
     s=unicodedata.normalize('NFKC',str(value or '')).replace('−','-').replace('–','-').replace('—','-')
     return re.sub(r'\s+',' ',re.sub(r'\$\s*\^\{[^}]+\}\s*\$','',s)).strip()
 
-def metric_coverage(inv,bundle):
+def metric_coverage(inv,bundle,strict=True):
     originals={a['region_id']:a for a in bundle.get('assets',[])}
     for asset in inv.get('assets',[]):
         if asset['kind']!='table' or asset['action']!='extract_table' or 'SOC' not in asset.get('target_outcomes',[]):continue
@@ -50,7 +51,9 @@ def metric_coverage(inv,bundle):
                 eligible.append(component)
             missing=[x for x in eligible if clean(x).casefold() not in present]
             if missing:notes.append(denominator+' missing exact component labels '+', '.join(missing))
-        if notes:raise ValueError('Metric registry incomplete for '+asset['region_id']+': '+'; '.join(notes))
+        if notes:
+            issue(inv,strict,'component_metric_coverage_incomplete','Metric registry incomplete for '+asset['region_id']+': '+'; '.join(notes),'asset',asset['region_id'])
+            continue
         asset['component_metric_coverage']=dict(expected_denominators=sorted(set(expected)),component_labels=components,verified_against_expanded_headers=True)
 
 def grid(table):

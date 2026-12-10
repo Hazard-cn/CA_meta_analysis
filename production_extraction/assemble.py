@@ -5,6 +5,7 @@ from gate import deduplicate,build_pairs,unit_info
 from semantics import normalize_row,normalize_unit,validate_locations
 from provenance import bind_provenance
 from evidence_rules import completeness_warnings,error_definitions,planning_identity_warnings
+from inventory_policy import safe_normalize,attach_warnings
 
 DEST=OUT/'delivery'
 def csv_write(path,rows):
@@ -44,7 +45,7 @@ def figure_rows(pid,inv,b):
             if actual:
                 if normalize_unit(actual)!=normalize_unit(item['unit_reported']):row['quality_flags'].append('ambiguous_unit_between_planning_and_reading')
                 row['unit_reported']=actual
-            row=normalize_row(row,inv);validate_locations([row],inv);bind_provenance(row,b);rows.append(row)
+            row=safe_normalize(row,inv);bind_provenance(row,b);rows.append(row)
     return rows
 
 def scope_guard(row):
@@ -54,6 +55,14 @@ def scope_guard(row):
         row.setdefault('quality_flags',[]).append('ambiguous_target_yield_non_grain_or_seed')
     if row['outcome_domain']=='Yield' and row.get('measurement_basis') in ('economic_price_equivalent','relative_change_percent'):
         row.setdefault('quality_flags',[]).append('ambiguous_target_yield_non_absolute_grain')
+    if row['outcome_domain']=='SWC':
+        local=' '.join(str(row.get(k,'')) for k in ('column_context','outcome_name_reported','timepoint_within_year')).lower()
+        if re.search(r'\bsaturated\b|at saturation|saturated[ _-]+water',local):
+            row['measurement_scope']='saturation_reference_condition'
+            row.setdefault('quality_flags',[]).append('ambiguous_reference_condition_not_field_water_mean')
+        if re.search(r'water[ _-]+absorb|absorbed[ _-]+water',local):
+            row['measurement_scope']='water_absorption_change_or_process'
+            row.setdefault('quality_flags',[]).append('ambiguous_water_absorption_not_absolute_soil_water_mean')
     return row
 
 CORE=('papers','experiments','treatment_arms','comparisons','observations')
@@ -72,7 +81,7 @@ def assemble_one(paper,final=True):
         warnings=completeness_warnings(inv,rows,b);save(folder/'completeness_warnings.json',warnings)
         if warnings:text={**text,'status':'partial','errors':text.get('errors',[])+warnings}
         for i,r in enumerate(rows):
-            r=normalize_row(r,inv);r=scope_guard(r);validate_locations([r],inv)
+            r=safe_normalize(r,inv);r=scope_guard(r)
             bind_provenance(r,b)
             arm=next(a for a in inv['treatment_arms'] if a['arm_id']==r['arm_id'])
             crops=' '.join(arm['management'].get('crop_sequence',[])).lower()

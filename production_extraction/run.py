@@ -70,15 +70,15 @@ def run(key=None):
 
 def main():
     if not sys.stdin.isatty():raise RuntimeError('Interactive secure local key input required')
-    ctypes.windll.kernel32.SetConsoleTitleW('CA 三篇工程修复续跑 | 原总计 ¥5 / OpenAI $0.60')
+    policy=read(OUT/'run_policy.json')
+    ctypes.windll.kernel32.SetConsoleTitleW('CA 架构降脆复跑 | 临时凭据')
     warnings.simplefilter('error',getpass.GetPassWarning);status('waiting_for_local_key')
-    print('仅复跑已批准的三篇，完成后停止。其余波次冻结。新增总额不超过5元，OpenAI不超过0.60美元。',flush=True)
+    print('仅运行清单内已批准样本，完成后停止。人民币上限：'+str(policy['combined_cap_cny'])+'；OpenAI美元上限：'+str(policy['wave_openai_cap_usd']),flush=True)
     print('仅使用已有密钥，输入不回显、不保存、不写日志。空回车取消。',flush=True)
     key=getpass.getpass('请输入已有 OpenAI API 密钥并按回车：').strip()
     if not key:status('cancelled');return
     try:
         run(key)
-        while not (OUT/'RELEASE_SECURE_SESSION').exists():time.sleep(2)
     except Exception as exc:status('stopped',error_type=type(exc).__name__,detail=str(exc)[:400] if isinstance(exc,(ValueError,RuntimeError,AssertionError)) else '')
     finally:key=None
 if __name__=='__main__':main()

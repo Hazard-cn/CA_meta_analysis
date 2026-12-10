@@ -38,7 +38,10 @@ def numeric_located(r):
     return False
 
 def mean_issues(r):
-    issues=[]
+    issues=list(r.get('inventory_mean_blockers',[]))
+    if r.get('local_validation_errors'):issues.append('local_observation_validation_unresolved')
+    top,bottom=r.get('soil_depth_top_cm'),r.get('soil_depth_bottom_cm')
+    if (top is None)!=(bottom is None) or (top is not None and bottom is not None and (not finite(top) or not finite(bottom) or not 0<=top<bottom)):issues.append('invalid_local_observation_depth')
     if r.get('outcome_domain') in ('SOC','MBC') and r.get('is_change_score') is False and finite(r.get('mean_value')):
         from semantics import normalize_unit
         u=normalize_unit(r.get('unit_reported','')).replace(' aggregate','')
@@ -239,7 +242,7 @@ def build_pairs(pid,inv,rows):
                 if a.get('tillage_category') not in ('no_till','reduced_noninversion') or b.get('tillage_category')!='conventional_inversion':errors.append('tillage_contrast_not_confirmed')
                 if not all(x.get('core_evidence_located',x.get('source_evidence_located')) for x in (a,b,comp,exp)):errors.append('design_or_treatment_source_not_located')
                 tn,te=independent_n(t,a,exp);cn,ce=independent_n(c,b,exp);tsd,ts=sd_value(t,tn);csd,cs=sd_value(c,cn)
-                weight=[x for x in [te,ce,ts,cs] if x]
+                weight=[x for x in [te,ce,ts,cs] if x]+list(t.get('inventory_weighted_blockers',[]))+list(c.get('inventory_weighted_blockers',[]))
                 if comp.get('paired_design') is True or exp.get('design_type')=='paired_observational':weight.append('paired_covariance_unavailable')
                 mc,diff,unknown=management_class(a['management'],b['management'],comp)
                 factor=unit_info(t['unit_reported'])[1];cfactor=unit_info(c['unit_reported'])[1]

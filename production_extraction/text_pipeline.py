@@ -16,6 +16,8 @@ from json_instance import decode_instance
 from inventory_rules import enforce_target_registry,enforce_independent_replication,outside_target_reason
 from inventory_integrity import metric_coverage,management_table_join,complete_single_site_membership
 from registry_scope import SCOPE_PROMPT,validate_marginal_semantics,validate_metric_depth_coverage
+from inventory_policy import structural_check,semantic_check,warning,issue,attach_warnings,safe_normalize,FatalInventoryStructure
+from schema_sanitize import sanitize
 
 SITE=obj({'site_id':S,'site_name':S,'arm_ids':SS,'provenance':PROV})
 STRATUM=obj({'stratum_id':S,'stratum_label':S,'provenance':PROV})
@@ -40,39 +42,37 @@ def call(client,pid,phase,prompt,payload,schema,check=None,request_options=None)
         if reason in ('length','max_tokens','max_output_tokens'):raise OutputTruncated('Provider output truncated: '+reason)
         raise TransportFailure('Provider request failed; do not split source for a transport failure')
     try:
-        d,syntax_repair=decode_instance(r['content'],schema)
-        if syntax_repair:save(OUT/'papers'/pid/'syntax_repairs'/(phase+'.json'),{**syntax_repair,'raw_content_sha256':hashtext(r['content']),'original_receipt_preserved':True})
+        d,syntax_repair=decode_instance(r['content'],schema,sanitize_input=True)
+        if syntax_repair:
+            location='sanitized_fields' if syntax_repair.get('rule')=='schema_driven_representation_cleanup' else 'syntax_repairs'
+            save(OUT/'papers'/pid/location/(phase+'.json'),{**syntax_repair,'raw_content_sha256':hashtext(r['content']),'original_receipt_preserved':True})
         if check:check(d)
         return d
     except (ValueError,jsonschema.ValidationError) as e:raise InvalidOutput(str(e).split('\n')[0][:600])
 def compact_sources(b):return [{k:s[k] for k in ('source_id','physical_page','kind','text')} for s in b['sources'] if s['kind'] not in ('archived_v190_table','archived_v190_table_row')]
 def inv_check(d,b):
-    complete_single_site_membership(d)
-    enforce_target_registry(d)
-    enforce_independent_replication(d)
-    validate_management_periods(d)
-    bind_figure_region_coverage(d,b)
-    repair_figure_routes(d,b)
-    preserve_current_study_table_rows(d,b)
-    validate_marginal_semantics(d)
-    validate_result_groups(d,b)
-    ensure_marginal_comparisons(d)
-    descriptive_strata(d)
-    normalize_independent_design(d)
-    metric_coverage(d,b)
-    validate_metric_depth_coverage(d,b)
-    management_table_join(d,b)
+    structural_check(d,b)
+    for fn in (complete_single_site_membership,enforce_target_registry,enforce_independent_replication):semantic_check(d,fn)
+    validate_management_periods(d,strict=False)
+    for fn in (bind_figure_region_coverage,repair_figure_routes,preserve_current_study_table_rows):semantic_check(d,fn,b)
+    validate_marginal_semantics(d,strict=False)
+    validate_result_groups(d,b,strict=False)
+    for fn in (ensure_marginal_comparisons,descriptive_strata,normalize_independent_design):semantic_check(d,fn)
+    semantic_check(d,lambda d,b:metric_coverage(d,b,strict=False),b)
+    semantic_check(d,lambda d,b:validate_metric_depth_coverage(d,b,strict=False),b)
+    semantic_check(d,management_table_join,b)
+    structural_check(d,b)
     arms={a['arm_id']:a for a in d['treatment_arms']};exps={e['experiment_id'] for e in d['experiments']};regions=[a['region_id'] for a in d['assets']]
     if len(arms)!=len(d['treatment_arms']) or any(a['experiment_id'] not in exps for a in arms.values()):raise ValueError('Arm/experiment registry mismatch')
-    if set(regions)!={a['region_id'] for a in b['assets']} or len(regions)!=len(set(regions)):raise ValueError('Every input region needs one classification')
+    if set(regions)!={a['region_id'] for a in b['assets']}:warning(d,'asset_route_coverage_incomplete','Every source region should retain a route or coverage warning')
     for c in d['comparisons']:
         if c['treatment_arm_id'] not in arms or c['control_arm_id'] not in arms:raise ValueError('Undefined comparison arm')
     aliases=arm_aliases(d)
     for s in d['site_registry']:
-        if location_has_armcode(s['site_name'],d):raise ValueError('Treatment labels are not geographic sites')
+        if location_has_armcode(s['site_name'],d):warning(d,'site_label_contains_treatment','Treatment labels are not geographic sites','site',s['site_id'],'mean')
         if any(a not in arms for a in s['arm_ids']):raise ValueError('Unknown site arm reference')
     for s in d['stratum_registry']:
-        if location_has_armcode(s['stratum_label'],d):raise ValueError('Treatment labels are not independent strata')
+        if location_has_armcode(s['stratum_label'],d):warning(d,'stratum_label_contains_treatment','Treatment labels are not independent strata','stratum',s['stratum_id'],'mean')
     for key,idkey in (('site_registry','site_id'),('stratum_registry','stratum_id'),('metric_registry','metric_id')):
         ids=[r[idkey] for r in d[key]]
         if len(ids)!=len(set(ids)) or '' in ids:raise ValueError('Registry IDs must be unique and nonempty')
@@ -81,7 +81,7 @@ def inv_check(d,b):
     for rule in d['measurement_basis_rules']:
         if rule['experiment_id'] and rule['experiment_id'] not in exps:raise ValueError('Basis rule experiment not registered')
         if any(m not in {r['metric_id'] for r in d['metric_registry']} for m in rule['metric_ids']):raise ValueError('Basis rule metric not registered')
-        if not rule['provenance']:raise ValueError('Basis rule missing source evidence')
+        if not rule['provenance']:warning(d,'basis_rule_source_missing','Basis rule missing source evidence',details={'basis_rule_id':rule['basis_rule_id'],'metric_ids':rule['metric_ids']})
     for e in d['experiments']:
         for event in e['sampling_events']:
             bind_provenance(event,b)
@@ -96,6 +96,7 @@ def inv_check(d,b):
                 # independently source-grounded table observations in the paper.
                 event['unsupported_model_year']=event['year'];event['year']=None
                 d['source_limitations'].append('high_priority: unsupported year in '+event['event_id'])
+                warning(d,'sampling_year_not_located','Unsupported registry sampling year retained as unknown','experiment',e['experiment_id'],details={'event_id':event['event_id']})
 def inventory(client,pid,b):
     assets=[]
     for a in b['assets']:
@@ -117,7 +118,19 @@ def inventory(client,pid,b):
     prompt+='\nResidue placement MUST follow the actual action verbs in the Methods, not treatment abbreviations. SR, stubble retained, or residue retained does not mean retained_surface. When Methods explicitly state incorporated, mixed into soil, buried, ploughed under, or incorporation during chiselling to a stated depth, use incorporated; when explicitly left on the soil surface without incorporation, use retained_surface; if both occur, preserve mixed. Do not infer placement from SR, CT/NT, or retention alone. Quote the actual residue-handling action and depth in the arm provenance, separately from the retention label. 处理缩写含留茬或SR时，必须按方法段实际耕作处置动词区分retained_surface与incorporated，不得凭缩写猜测。'
     prompt+='''\nCompact inventory only: no observation values and no repeated prose. Use short identifiers and minimum exact quotations. For each target table identify all reported factorial cells AND marginal means. A tillage-by-management interaction cell must have its own combined arm (and within-management comparison), or its non-tillage factor must be an explicit observation interaction_factors stratum used in pairing. Never silently attach irrigation/cover/fertilizer cell means to a tillage-only main-effect arm without retaining that factor. Include non-tillage marginal arms for audit but do not invent tillage contrasts. Independent RCBD, split-plot and CRD plots with ordinary t-test/ANOVA/LSD are NOT paired designs. Set paired_design=false for those; true only for explicit same-unit before/after measurements or explicitly paired plots with paired t-test. Cumulative infiltration, total water entry, water intake and irrigation inputs are not SWC storage/content and are outside target outcomes. Preserve moisture-adjustment negation: not adjusted/unadjusted/without adjustment must never be a moisture-adjusted basis rule. Aggregate concentrations per g or kg aggregate use aggregate_mass; do not conflate with per g or kg whole soil. Preserve every reported organic fraction and its original micrometre or millimetre unit. Do not infer independent replication from soil pits or laboratory subsamples.'''
     prompt+='\n'+SCOPE_PROMPT
+    prompt+='\nInventory semantic cautions are downstream scoped audit notes, not reasons to discard target sources. Keep local observation coordinates separate from method narratives. A measurement_basis explanation may mention an ESM correction layer without binding all measurements to that layer. Report the original visible group label; disambiguation belongs in experiment/site/year/panel context. Repeated labels in different experiments or year panels are legal. Unknown numeric/boolean fields must be null, never an empty string. Preserve every explicitly reported WUE denominator (including irrigation alone and irrigation plus rainfall); grain numerator alone never implies an evapotranspiration denominator.'
     return inventory_with_recovery(client,pid,b,prompt,payload)
+
+def inventory_stage(client,pid,phase,prompt,payload,schema,options):
+    local=copy.deepcopy(payload);opts=copy.deepcopy(options)
+    for attempt in range(2):
+        try:return call(client,pid,phase+('_bounded_retry' if attempt else ''),prompt,local,schema,request_options=opts)
+        except InvalidOutput as exc:
+            save(OUT/'papers'/pid/'inventory_recovery_attempts'/(phase+'_'+str(attempt)+'.json'),dict(error=str(exc),retry_available=attempt==0,raw_receipt_preserved=True))
+            if attempt:raise
+            local['prior_validation_error']=str(exc)
+            local['retry_instruction']='Fix only structural/schema errors; numeric unknowns=null. Return compact data, preserve source evidence and IDs.'
+            if isinstance(exc,OutputTruncated):opts={**opts,'thinking':{'type':'disabled'}}
 
 def inventory_with_recovery(client,pid,b,prompt,payload):
     try:return call(client,pid,'inventory',prompt,payload,INV,lambda d:inv_check(d,b),{'reasoning_effort':'low','thinking':{'type':'enabled'}})
@@ -132,12 +145,13 @@ def inventory_with_recovery(client,pid,b,prompt,payload):
         design_schema=obj({k:INV['properties'][k] for k in first})
         registry_schema=obj({**{k:INV['properties'][k] for k in rest},'additional_treatment_arms':INV['properties']['treatment_arms'],'additional_comparisons':INV['properties']['comparisons']})
         options={'thinking':{'type':'disabled' if truncated else 'enabled'},'reasoning_effort':'low','max_tokens':32768}
-        design=call(client,pid,'inventory_design_recovery',prompt+'\nSTEP 1: return only design, arms, comparisons and admission. No asset registries.',{**payload,'prior_error':str(e)},design_schema,request_options=options)
-        registries=call(client,pid,'inventory_registry_recovery',prompt+'\nSTEP 2: return assets and registries. Reuse supplied experiment/arm IDs exactly. Inspect EVERY management row/column heading in target result tables. If any reported marginal/main-effect/natural-reference group lacks an arm, append its full source-grounded record in additional_treatment_arms, then bind reported_arm_groups to that new ID. Do not mutate existing arms, do not omit a group because step 1 missed it, and never attach a marginal to a factorial cell. additional_comparisons may add corresponding tillage marginal comparisons. Do not add non-target outcomes.',{**payload,'frozen_design_and_arms':design},registry_schema,request_options={**options,'max_tokens':16384})
+        design=inventory_stage(client,pid,'inventory_design_recovery',prompt+'\nSTEP 1: return only design, arms, comparisons and admission. No asset registries.',{**payload,'prior_validation_error':str(e)},design_schema,options)
+        registries=inventory_stage(client,pid,'inventory_registry_recovery',prompt+'\nSTEP 2: return assets and registries. Reuse supplied experiment/arm IDs exactly. Inspect EVERY management row/column heading in target result tables. If any reported marginal/main-effect/natural-reference group lacks an arm, append its full source-grounded record in additional_treatment_arms, then bind reported_arm_groups to that new ID. Do not mutate existing arms, do not omit a group because step 1 missed it, and never attach a marginal to a factorial cell. additional_comparisons may add corresponding tillage marginal comparisons. Do not add non-target outcomes.',{**payload,'frozen_design_and_arms':design},registry_schema,{**options,'max_tokens':16384})
         added=registries.pop('additional_treatment_arms');comp=registries.pop('additional_comparisons')
         if {a['arm_id'] for a in added}&{a['arm_id'] for a in design['treatment_arms']}:raise InvalidOutput('Additional registry arms must have new IDs')
         design['treatment_arms']+=added;design['comparisons']+=comp
-        d={**design,**registries};jsonschema.validate(d,INV)
+        d,cleaned=sanitize({**design,**registries},INV);jsonschema.validate(d,INV)
+        if cleaned:save(OUT/'papers'/pid/'sanitized_fields/merged_inventory.json',{'sanitized_fields':cleaned})
         return validate_recovered_inventory(client,pid,b,prompt,payload,d,options)
 
 def validate_recovered_inventory(client,pid,b,prompt,payload,d,options):
@@ -177,13 +191,13 @@ def normalize_independent_design(inv):
             c.setdefault('paired_design_model_reported',c.get('paired_design'))
             c['paired_design']=False;c['paired_design_rule']='independent_randomized_plots_no_explicit_paired_measurement'
 
-def validate_management_periods(inv):
+def validate_management_periods(inv,strict=True):
     for arm in inv['treatment_arms']:
         exp=next((e for e in inv['experiments'] if e['experiment_id']==arm['experiment_id']),{})
         years=[s['year'] for s in exp.get('sampling_events',[]) if s.get('year') and s.get('event_type') in ('sampling','harvest')]
         for legacy in arm.get('historical_management_legacy',[]):
-            if legacy.get('start_year') and legacy.get('end_year') and legacy['start_year']>legacy['end_year']:raise ValueError('Legacy management dates reversed')
-            if years and legacy.get('end_year') and legacy['end_year']<min(years) and re.search(r'burn',legacy['action'],re.I) and arm['management']['residue_action']=='burned':raise ValueError('Historical burning ceased before measurement, cannot be current residue_action; require actual current evidence')
+            if legacy.get('start_year') and legacy.get('end_year') and legacy['start_year']>legacy['end_year']:issue(inv,strict,'legacy_management_dates_reversed','Legacy management dates reversed','arm',arm.get('arm_id',''),'mean')
+            if years and legacy.get('end_year') and legacy['end_year']<min(years) and re.search(r'burn',legacy['action'],re.I) and arm['management']['residue_action']=='burned':issue(inv,strict,'current_historical_residue_conflict','Historical burning ceased before measurement, cannot be current residue_action; require actual current evidence','arm',arm.get('arm_id',''),'mean')
 def observation_schema(inv):
     schema=copy.deepcopy(OBSERVATIONS);props=schema['properties']['observations']['items']['properties']
     props.pop('outcome_metric')
@@ -209,6 +223,19 @@ def validate_obs(d,inv,sources,table=None):
         if r['mean_value'] is not None:
             matched=[{**e,'quote_match':True} for e in r['provenance'] if any(quote_match(e['quote'],s['text'],'table' in s['kind'])[0] for s in sources)]
             if not numeric_located({**r,'provenance':matched,'data_location_type':'table'}):raise ValueError('Mean not quoted within current target source; no reference-only numbers')
+
+def validate_obs_isolated(d,inv,sources,table=None):
+    """After one bounded block retry retain clean rows and quarantine bad rows."""
+    kept=[]
+    for r in d['observations']:
+        one={'observations':[r]}
+        try:validate_obs(one,inv,sources,table)
+        except ValueError as exc:
+            r.setdefault('local_validation_errors',[]).append(str(exc))
+            r.setdefault('quality_flags',[]).append('ambiguous_local_observation_validation')
+        kept+=one['observations']
+        if one.get('excluded_non_target_observations'):d.setdefault('excluded_non_target_observations',[]).extend(one['excluded_non_target_observations'])
+    d['observations']=kept
 
 def validate_table_row(r,inv,t):
     ri=r.get('source_row_index');ci=r.get('source_column_index')
@@ -248,7 +275,7 @@ def validate_table_row(r,inv,t):
 def hydrate(row,inv,b,region,kind,index):
     row=copy.deepcopy(row);site=next((s for s in inv['site_registry'] if s['site_id']==row.get('site_id')),None);st=next((s for s in inv['stratum_registry'] if s['stratum_id']==row.get('stratum_id')),None)
     row.update(site_name_reported=site['site_name'] if site else '',stratum_label_reported=st['stratum_label'] if st else '')
-    row=normalize_row(row,inv);validate_locations([row],inv);bind_provenance(row,b)
+    row=safe_normalize(row,inv);bind_provenance(row,b)
     if row.get('uncertainty_type')=='SE' and row.get('uncertainty_n_scope')=='independent_units_per_arm':
         evidence={'provenance':row.get('uncertainty_n_evidence',[])};bind_provenance(evidence,b)
         row['uncertainty_n_evidence']=evidence['provenance']
@@ -256,11 +283,16 @@ def hydrate(row,inv,b,region,kind,index):
     row.update(arm_observation_id=f"{b['paper_id']}:{region}:{index}",paper_id=b['paper_id'],data_location_type=kind,source_region_id=region,extractor='deepseek-flash-high-v5',extraction_method='archived_text_extraction');return row
 def values(client,pid,inv,b):
     schema=observation_schema(inv);folder=OUT/'papers'/pid
-    context={'arms':inv['treatment_arms'],'experiments':inv['experiments'],'site_registry':inv['site_registry'],'stratum_registry':inv['stratum_registry'],'metric_registry':inv['metric_registry'],'measurement_basis_rules':inv.get('measurement_basis_rules',[])}
+    context={'arms':inv['treatment_arms'],'experiments':inv['experiments'],'site_registry':inv['site_registry'],'stratum_registry':inv['stratum_registry'],'metric_registry':inv['metric_registry'],'measurement_basis_rules':inv.get('measurement_basis_rules',[]),'inventory_warnings':inv.get('inventory_warnings',[])}
+    splits=[];errors=[]
     plans=[('body','text',compact_sources(b),None,None)]
     for a in inv['assets']:
         if a['action']!='extract_table':continue
-        asset=next(x for x in b['assets'] if x['region_id']==a['region_id']);t=prepare_table(b,asset,a)
+        asset=next(x for x in b['assets'] if x['region_id']==a['region_id'])
+        try:t=prepare_table(b,asset,a)
+        except (ValueError,KeyError,IndexError) as exc:
+            err=dict(source=a['region_id'],stage='table_preprocessing',error=str(exc),continued_later_tables=True)
+            errors.append(err);save(folder/'validation_failures'/(a['region_id']+'_preparation.json'),err);continue
         for row in t['rows']:
             sid=t['source_id']+'_expanded_r'+str(row['row_index']).zfill(3)
             if not any(x['source_id']==sid for x in b['sources']):
@@ -269,7 +301,6 @@ def values(client,pid,inv,b):
         selected=a.get('current_study_data_row_indices',[r['row_index'] for r in t['rows'] if r['role']=='data'])
         plans.append((a['region_id'],'table',[],t,selected))
     save(folder/'source_bundle.json',b)
-    splits=[];errors=[]
     def extract(name,kind,sources,t=None,indices=None,depth=0):
         part=folder/'text_parts'/f'{name}.json'
         if part.exists():return read(part)['observations']
@@ -287,9 +318,22 @@ Use registry IDs. measurement_basis is observation-specific; select basis_rule_i
         failure=None
         for attempt in range(2):
             try:
-                d=call(client,pid,'values_'+name+('_validation_retry' if attempt else ''),prompt,payload,schema,lambda d:validate_obs(d,inv,sources,t))
+                checker=validate_obs_isolated if attempt else validate_obs
+                d=call(client,pid,'values_'+name+('_validation_retry' if attempt else ''),prompt,payload,schema,lambda d:checker(d,inv,sources,t))
                 if d.get('unresolved_items'):errors.append({'source':name,'priority':'high','unresolved_items':d['unresolved_items']})
-                d['observations']=[hydrate(r,inv,b,name,kind,i) for i,r in enumerate(d['observations'])];save(part,d);return d['observations']
+                hydrated=[]
+                for i,r in enumerate(d['observations']):
+                    try:hydrated.append(hydrate(r,inv,b,name,kind,i))
+                    except ValueError as exc:
+                        if not attempt:raise
+                        r=copy.deepcopy(r);r.update(arm_observation_id=f'{pid}:{name}:{i}',paper_id=pid,source_region_id=name,data_location_type=kind)
+                        r.setdefault('local_validation_errors',[]).append(str(exc));r.setdefault('quality_flags',[]).append('ambiguous_local_observation_validation')
+                        d.setdefault('quarantined_observations',[]).append(r)
+                        errors.append({'source':name,'observation_id':r['arm_observation_id'],'row_validation_errors':r['local_validation_errors'],'continued_later_tables':True})
+                d['observations']=hydrated
+                for r in hydrated:
+                    if r.get('local_validation_errors'):errors.append({'source':name,'observation_id':r['arm_observation_id'],'row_validation_errors':r['local_validation_errors'],'continued_later_tables':True})
+                save(part,d);return d['observations']
             except BudgetStop:raise
             except (InvalidOutput,ValueError) as e:
                 failure=str(e);payload['prior_validation_error']=failure
@@ -313,7 +357,8 @@ Use registry IDs. measurement_basis is observation-specific; select basis_rule_i
         return extract(name+'_a',kind,parts[0],depth=depth+1)+extract(name+'_b',kind,parts[1],depth=depth+1)
     for name,kind,sources,t,indices in plans:
         try:extract(name,kind,sources,t,indices)
-        except (BudgetStop,TransportFailure) as e:errors.append({'source':name,'error':str(e)});break
+        except BudgetStop as e:errors.append({'source':name,'error':str(e)});break
+        except TransportFailure as e:errors.append({'source':name,'error':str(e),'continued_later_tables':True});continue
         except (InvalidOutput,ValueError) as e:
             failure={'source':name,'error':str(e),'error_type':type(e).__name__,'scope':'single_source','continued_later_tables':True}
             errors.append(failure);save(folder/'validation_failures'/(name+'_terminal.json'),failure)
@@ -326,6 +371,7 @@ def one(client,paper):
     b=read(folder/'source_bundle.json')
     try:
         inv=read(folder/'inventory_raw.json') if (folder/'inventory_raw.json').exists() else inventory(client,pid,b);save(folder/'inventory_raw.json',inv)
+        save(folder/'inventory_warnings.json',inv.get('inventory_warnings',[]))
         for group in ('experiments','treatment_arms','comparisons','assets','site_registry','stratum_registry','metric_registry','measurement_basis_rules'):
             for r in inv[group]:bind_provenance(r,b,{a['arm_id']:a for a in inv['treatment_arms']})
         bind_provenance(inv['paper'],b);save(folder/'inventory.json',inv)

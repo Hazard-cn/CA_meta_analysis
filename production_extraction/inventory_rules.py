@@ -1,5 +1,6 @@
 """Source-scoped inventory completeness and conservative routing contracts."""
 import copy, hashlib, json, re
+from inventory_policy import issue,warning,FatalInventoryStructure
 
 def outside_target_reason(row):
     """Inspect metric-local labels, never a mixed SOC/TN whole-table caption."""
@@ -182,7 +183,7 @@ def preserve_current_study_table_rows(inv,bundle):
         asset['route_validation_rule']='current_study_rows_in_mixed_literature_table_retained; deduplicate_only_after_values_and_basis'
 
 
-def validate_result_groups(inv, bundle):
+def validate_result_groups(inv, bundle,strict=True):
     """Declared table/figure groups must bind to registered arms without loss."""
     arms = {a['arm_id']: a for a in inv['treatment_arms']}
     sources = {s['source_id']: s['text'] for s in bundle['sources']}
@@ -202,7 +203,7 @@ def validate_result_groups(inv, bundle):
             asset['result_group_registry_check']='exact_arm_binding_required_at_observation_stage_for_each_current_study_cell'
             continue
         if asset['action'] in ('extract_table', 'read_figure') and not groups:
-            raise ValueError('Target result asset lacks reported arm-group coverage: ' + asset['region_id'])
+            issue(inv,strict,'result_group_coverage_missing','Target result asset lacks reported arm-group coverage: ' + asset['region_id'],'asset',asset['region_id'])
         seen = set()
         for group in groups:
             arm = arms.get(group['arm_id'])
@@ -213,22 +214,37 @@ def validate_result_groups(inv, bundle):
                 if len(candidates)==1:
                     arm=candidates[0];group['model_arm_id']=group['arm_id'];group['arm_id']=arm['arm_id']
                     group['binding_rule']='unique_exact_label_estimand_scope_in_experiment'
-            if not arm or arm['experiment_id'] not in asset['experiment_ids']:
-                raise ValueError('Result group has no registered arm in this experiment')
+            if not arm:raise FatalInventoryStructure('Result group has no registered arm in this experiment')
+            if arm['experiment_id'] not in asset['experiment_ids']:
+                issue(inv,strict,'group_experiment_scope_unconfirmed','Result group has no registered arm in this experiment','asset',asset['region_id'])
             label = norm(group['reported_label'])
-            if not label or label in seen:
-                raise ValueError('Empty or duplicate result group label')
-            seen.add(label)
+            # Repeated visible labels across source sites/years are legal.
+            # A declared arm owns an experiment; local panel/row context refines
+            # this scope without inventing or changing the reported label.
+            context=tuple(sorted(norm(p.get('location','')) for p in group.get('provenance',[])))
+            key=(arm['experiment_id'],group.get('site_id',''),group.get('measurement_year'),group.get('panel_id',''),context,label)
+            duplicate_key=label if strict else key
+            if not label or duplicate_key in seen:
+                issue(inv,strict,'repeated_or_empty_group_annotation','Empty or duplicate result group label','asset',asset['region_id'],details={'arm_id':arm['arm_id'],'experiment_id':arm['experiment_id'],'label':group['reported_label']})
+            seen.add(duplicate_key)
             if arm['arm_estimand_type'] != group['arm_estimand_type']:
-                raise ValueError('Result group estimand differs from registered arm')
+                issue(inv,strict,'group_estimand_annotation_differs','Result group estimand differs from registered arm','arm',arm['arm_id'],'mean')
             if set(map(norm, arm['marginal_over_factors'])) != set(map(norm, group['marginal_over_factors'])):
-                raise ValueError('Result group averaging factors lost in arm registry')
+                issue(inv,strict,'group_averaging_annotation_differs','Result group averaging factors lost in arm registry','arm',arm['arm_id'],'mean')
             # This is a declaration of coverage, not permission to invent a label.
             from provenance import single_match
-            if not any(single_match(group['reported_label'], sources.get(p['source_id'], ''))[0]
+            located=any(single_match(group['reported_label'], sources.get(p['source_id'], ''))[0]
                        or label in norm(re.sub('<[^>]+>', ' ', sources.get(p['source_id'], '')))
-                       for p in group['provenance']):
-                raise ValueError('Reported arm-group label not present in its source: ' + group['reported_label'])
+                       for p in group['provenance'])
+            if not located and not strict:
+                # Verify label and disambiguating context independently, each
+                # against source text; never require their concatenation.
+                parts=[x.strip() for x in re.split(r'[()\[\];|]',group['reported_label']) if x.strip()]
+                texts=[sources.get(p['source_id'],'') for p in group['provenance']]
+                located=bool(parts) and all(any(single_match(part,t)[0] or norm(part) in norm(re.sub('<[^>]+>',' ',t)) for t in texts) for part in parts)
+                if located:group['label_validation_rule']='core_label_and_context_located_separately'
+            if not located:
+                issue(inv,strict,'group_label_or_context_not_located','Reported arm-group label not present in its source: ' + group['reported_label'],'asset',asset['region_id'],details={'arm_id':arm['arm_id'],'reported_label':group['reported_label']})
         asset['result_group_registry_validated'] = True
 
 
