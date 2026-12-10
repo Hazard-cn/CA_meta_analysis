@@ -9,9 +9,10 @@ from statistics import median
 import html,math,re
 import pymupdf as fitz
 
-VERSION='1.5.0-dev-iteration2-auto-geometry'
+VERSION='1.6.0'
 VALUE=re.compile(r'^(?:[a-z*†‡]{0,3})?[<>≤≥=~]?[-+−]?\d[\d.,]*(?:(?:±|\+/-|[-–])\d[\d.,]*)?(?:\([\d.,]+\))?[a-z*†‡%]{0,4}$',re.I)
-MISSING={'ns','n.s.','nd','n.d.','udl','u.d.l.','na','n/a','n.a.','-','—','–'}
+STRICT_VALUE=re.compile(VALUE.pattern.replace('[a-z*†‡]','[*†‡]'),re.I)
+MISSING={'ns','n.s.','nd','n.d.','udl','u.d.l.','na','n/a','n.a.','-','—','–','?'}
 
 def plain(s):return re.sub(r'\s+','',s)
 def is_value(s):
@@ -19,7 +20,9 @@ def is_value(s):
     # A numerical literal followed by a compact unit or date is also useful
     # for locating a column; this is classification, never numeric parsing.
     measure=bool(re.fullmatch(r'[<>≤≥]?[-+−]?\d[\d.,]*[A-Za-zμµ%°][A-Za-z0-9μµ%°−+*/^().,–-]{0,60}',text))
-    return bool(VALUE.fullmatch(text)) or text.lower() in MISSING or measure
+    annotation=bool(re.fullmatch(r'(?:\*{1,4}|ns|n\.s\.)(?:[a-z])?',text,re.I))
+    formula=bool(re.fullmatch(r'(?:[A-Z][a-z]?\d*){1,6}',text)) and bool(re.search(r'\d',text))
+    return (bool(VALUE.fullmatch(text)) or text.lower() in MISSING or measure or annotation) and not formula
 
 def collect_glyphs(page,bbox,clockwise=0,dpi=200):
     box=fitz.Rect(bbox);scale=dpi/72
@@ -62,6 +65,14 @@ def rich_text(chars):
     return ''.join(out)
 
 def make_rows(chars):
+    """Keep established rows; recover smaller independent baseline runs.
+
+    A long caption can dominate the global font-size mode. Smaller body text
+    must not disappear solely because it did not seed the initial rows. Recover
+    only multi-character runs outside every existing row's attachment band,
+    largest size first, so nearby superscripts/subscripts attach to base text
+    instead of becoming new rows. An isolated detached glyph stays unresolved.
+    """
     if not chars:return [],0
     font=Counter(round(c['size'],1) for c in chars).most_common(1)[0][0]
     anchors=[c for c in chars if c['size']>=font*.9]
@@ -70,21 +81,37 @@ def make_rows(chars):
         if rows and abs(c['origin'][1]-rows[-1]['baseline'])<=font*.28:
             rows[-1]['anchors'].append(c);rows[-1]['baseline']=median(x['origin'][1] for x in rows[-1]['anchors'])
         else:rows.append({'baseline':c['origin'][1],'anchors':[c]})
+    def outside_rows(c):
+        return all(abs(c['origin'][1]-r['baseline'])>r.get('recovered_font',font)*.85 for r in rows)
+    # Recovery uses source geometry only. No article ID, target count or OCR
+    # answer is consulted, and downstream reliability checks remain unchanged.
+    for size in sorted({round(c['size'],1) for c in chars if c['size']<font*.9},reverse=True):
+        missing=[c for c in chars if round(c['size'],1)==size and outside_rows(c)]
+        runs=[]
+        for c in sorted(missing,key=lambda c:c['origin'][1]):
+            if runs and abs(c['origin'][1]-runs[-1]['baseline'])<=size*.28:
+                runs[-1]['anchors'].append(c)
+                runs[-1]['baseline']=median(x['origin'][1] for x in runs[-1]['anchors'])
+            else:runs.append({'baseline':c['origin'][1],'anchors':[c],'recovered_font':size})
+        rows.extend(r for r in runs if len(r['anchors'])>=2)
+    rows.sort(key=lambda r:r['baseline'])
     for row in rows:row['chars']=[]
     unbound=0
     for c in chars:
         nearest=min(rows,key=lambda r:abs(r['baseline']-c['origin'][1]))
-        if abs(nearest['baseline']-c['origin'][1])>font*.85:unbound+=1;continue
+        if abs(nearest['baseline']-c['origin'][1])>nearest.get('recovered_font',font)*.85:unbound+=1;continue
         nearest['chars'].append(c)
     for row in rows:
         row['chars'].sort(key=lambda c:c['x0']);tokens=[]
+        row_font=row.get('recovered_font',font)
         for c in row['chars']:
-            if tokens and c['x0']-max(x['x1'] for x in tokens[-1])<=font*.68:tokens[-1].append(c)
+            if tokens and c['x0']-max(x['x1'] for x in tokens[-1])<=row_font*.68:tokens[-1].append(c)
             else:tokens.append([c])
         row['tokens']=[{'x0':min(c['x0'] for c in t),'x1':max(c['x1'] for c in t),'text':''.join(c['c'] for c in t),'html':rich_text(t),'chars':t} for t in tokens]
         row['y0']=min(c['y0'] for c in row['chars']);row['y1']=max(c['y1'] for c in row['chars'])
         row['data_count']=sum(is_value(t['text']) for t in row['tokens'])
         row.pop('anchors')
+        row.pop('recovered_font',None)
     return rows,unbound
 
 def infer(page,bbox,clockwise=0,dpi=200):
@@ -121,8 +148,31 @@ def infer(page,bbox,clockwise=0,dpi=200):
     candidates=[r for r in rows if numeric_row(r) and r['data_count']/max(1,len(r['tokens']))>=.25]
     date=re.compile(r'(?:January|February|March|April|May|June|July|August|September|October|November|December)\s*\d',re.I)
     if len(candidates)<3:
-        candidates=[r for r in rows if sum(bool(date.search(t['text'])) for t in r['tokens'])>=2]
-    if len(candidates)<3:return {**result,'reasons':['insufficient_repeated_body_rows'],'rows_evidence':compact_rows(rows)}
+        dates=[r for r in rows if sum(bool(date.search(t['text'])) for t in r['tokens'])>=2]
+        if len(dates)>len(candidates):candidates=dates
+    # One/two data rows can establish a small grid only with independently
+    # aligned header anchors. Units are not evidence for a data row.
+    if len(candidates)<3:
+        numeric=[r for r in candidates if sum(bool(STRICT_VALUE.fullmatch(plain(t['text']))) for t in r['tokens'])>=2]
+        accepted=[]
+        for row in numeric:
+            for header in rows:
+                if header['baseline']>=row['baseline'] or len(header['tokens'])!=len(row['tokens']):continue
+                if header['data_count']>len(header['tokens'])/2:continue
+                aligned=sum(min(abs(a['x0']-b['x0']),abs(a['x1']-b['x1']))<=font*1.5 for a,b in zip(header['tokens'],row['tokens']))
+                if aligned==len(row['tokens']):accepted.append(row);break
+            if row not in accepted:
+                # Column anchors may be distributed across multiple header tiers.
+                pool=[t for h in rows if h['baseline']<row['baseline'] and h['data_count']<=len(h['tokens'])/2 for t in h['tokens']]
+                used=set();matched=0
+                for token in row['tokens']:
+                    options=sorted((min(abs(token['x0']-h['x0']),abs(token['x1']-h['x1'])),i) for i,h in enumerate(pool) if i not in used)
+                    if options and options[0][0]<=font*1.5:used.add(options[0][1]);matched+=1
+                if matched==len(row['tokens']):accepted.append(row)
+        if accepted:
+            candidates=accepted
+            result['short_table_evidence']={'data_rows':len(accepted),'independent_header_anchors':True}
+        else:return {**result,'reasons':['native_layout_not_established'],'rows_evidence':compact_rows(rows)}
     counts=Counter(len(r['tokens']) for r in candidates)
     supported=[n for n,count in counts.items() if count>=max(3,math.ceil(len(candidates)*.15))]
     n=max(supported) if supported else counts.most_common(1)[0][0]
@@ -143,7 +193,7 @@ def infer(page,bbox,clockwise=0,dpi=200):
         near=all(min(abs(t['x0']-left[j]),abs(t['x1']-right[j]))<font*2.5 for t,j in zip(row['tokens'],ids) if 0<=j<n)
         if ordered and near:aligned+=1
     coherence=aligned/len(candidates)
-    result.update(body_candidate_rows=len(candidates),modal_columns=n,body_alignment_fraction=coherence)
+    result.update(body_candidate_rows=len(candidates),modal_columns=n,body_alignment_fraction=coherence,header_review_reasons=[])
     if coherence<.80:result['reasons'].append('mixed_panel_or_irregular_body_geometry')
     if unbound/max(1,len(chars))>.01:result['reasons'].append('unbound_visible_glyphs')
     # Row bounds are inferred whitespace between adjacent baseline clusters.
@@ -162,7 +212,12 @@ def infer(page,bbox,clockwise=0,dpi=200):
             if body:
                 ci=next((j for j in range(n) if edges[j]<=(token['x0']+token['x1'])/2<edges[j+1]),ci);ce=ci
             if any(j in used for j in range(ci,ce+1)):
-                result['reasons'].append('two_text_runs_share_a_cell');continue
+                if not body:
+                    # Wrapped/merged headers are a separate validation scope.
+                    # Do not certify the header or discard a reliable body grid.
+                    result['header_review_reasons'].append('header_fragment_mapping_ambiguous')
+                else:result['reasons'].append('two_text_runs_share_a_cell')
+                continue
             used.update(range(ci,ce+1))
             rare_symbol=any(c['c'].isdigit() and font_counts[c['font']]<len(chars)*.03 and len(font_alphabet[c['font']])<=2 for c in token['chars'])
             cells.append({'row':ri,'column':ci,'colspan':ce-ci+1,'rowspan':1,'html':token['html'],'text':token['text'],'body':body,'bbox':[edges[ci],yedges[ri],edges[ce+1],yedges[ri+1]],'glyph_bbox':[token['x0'],row['y0'],token['x1'],row['y1']],'invalid_glyphs':any(ord(c['c'])<32 or c['c']=='\ufffd' for c in token['chars']),'rare_symbol_font':rare_symbol,'glyphs':token['chars']})
@@ -175,7 +230,11 @@ def infer(page,bbox,clockwise=0,dpi=200):
         if len(found)>=3:years.append({'row':ri,'years':found})
     result.update(rows=len(rows),columns=n,x_edges=edges,y_edges=yedges,cells=sorted(cells,key=lambda c:(c['row'],c['column'])),body_rows=body_indices,source_year_rows=years,rows_evidence=compact_rows(rows))
     result['reasons']=sorted(set(result['reasons']))
-    result['geometry_reliable']=not result['reasons']
+    result['body_geometry_reliable']=not result['reasons']
+    result['header_review_reasons']=sorted(set(result['header_review_reasons']))
+    # Legacy consumers require the ENTIRE grid; partial body evidence must not
+    # authorize their structural repairs or auto-pass a merged header.
+    result['geometry_reliable']=not result['reasons'] and not result['header_review_reasons']
     result['native_text_usable']=bad==0 and not unbound
     return result
 

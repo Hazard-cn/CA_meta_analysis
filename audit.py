@@ -62,7 +62,10 @@ def check(raw,g):
             if len(values)>=3:ocr_rows.append(values)
         if expected not in ocr_rows:result['issues'].append('source_year_sequence_mismatch')
     if not g['geometry_reliable']:
-        result['issues']+=['geometry_unresolved']+g.get('reasons',[]);return result
+        result['issues']+=['geometry_unresolved']+g.get('reasons',[])+g.get('header_review_reasons',[])
+        if g.get('body_geometry_reliable') and not g.get('invalid_glyph_count'):
+            result['body_alignment']=body_alignment(p,g)
+        return result
     result['expected_shape']=[g['rows'],g['columns']]
     if result['shape']!=result['expected_shape']:
         alignment=body_alignment(p,g);result['body_alignment']=alignment
@@ -133,12 +136,12 @@ def typography_guard(raw,g):
         c['html']=source['html']
     return render(p['cells'],p['rows']),changes
 
-def retry_needed(diagnostics,g):
-    if not g['geometry_reliable']:return g['glyph_count']<20
-    if any(s in diagnostics['issues'] for s in ['source_year_sequence_mismatch','row_column_count_mismatch','malformed_or_multiple_tables']):return True
-    # Full-table GPU retries cannot resolve unreliable name encodings or
-    # header-only typography. Keep those visible in the review queue.
-    return any(v['body'] and (not canonical(v['source']) or re.search(r'\d',canonical(v['source']))) for v in diagnostics['differences'])
+def retry_needed(diagnostics,g,adjudication=None,source_sha256=None,ocr_sha256=None):
+    # This review-stage entry point requires a current pixel-confirmed finding.
+    # No text layer / ambiguous headers alone must never trigger GPU spending.
+    from validation import retry_decision
+    return retry_decision(diagnostics,adjudication,source_sha256=source_sha256,
+                          ocr_sha256=ocr_sha256)['retry']
 
 def choose(baseline,candidate,g):
     a,b=check(baseline,g),check(candidate,g)
