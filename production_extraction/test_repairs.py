@@ -61,7 +61,7 @@ class Repairs(unittest.TestCase):
         r=apply_subgroups({'column_context':'MBC | Bulk soil | 2006'});self.assertEqual(r['stratum_dimensions']['soil_compartment'],'bulk')
         r=apply_subgroups({'subgroup_context':'marginal across rhizosphere and bulk soil'});self.assertEqual(r['stratum_dimensions']['soil_compartment'],'pooled_rhizosphere_and_bulk')
     def test_marginal_sem_not_naive_sd(self):
-        self.assertEqual(sd_value({'uncertainty_scope':'model_marginal_mean_SEM'},3)[1],'marginal_model_SEM_requires_variance_design_verification')
+        self.assertEqual(sd_value({'uncertainty_scope':'model_marginal_mean_SEM','uncertainty_value':.2,'uncertainty_type':'SEM','error_status':'read'},3)[1],'W02')
     def test_gas_sampling_dates_do_not_date_soil_measurements(self):
         inv={'experiments':[dict(experiment_id='e',sampling_events=[dict(year=2018,event_type='sampling',provenance=[{'quote':'Gas samples were collected from December 2018 to March 2019.'}])])]}
         r=inherit_metadata(dict(experiment_id='e',outcome_domain='SOC',measurement_year=''),inv);self.assertEqual(r['measurement_year'],'')

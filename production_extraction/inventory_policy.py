@@ -67,8 +67,9 @@ def applicable_warnings(row,inv):
 
 def attach_warnings(row,inv):
     row['inventory_warnings']=applicable_warnings(row,inv)
-    row['inventory_mean_blockers']=[w['code'] for w in row['inventory_warnings'] if w['downstream_level']=='mean']
-    row['inventory_weighted_blockers']=[w['code'] for w in row['inventory_warnings'] if w['downstream_level']=='weighted']
+    # Legacy validator diagnostics are retained as notes, never tier inputs.
+    row.pop('inventory_mean_blockers',None)
+    row.pop('inventory_weighted_blockers',None)
     return row
 
 def safe_normalize(row,inv):

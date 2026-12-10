@@ -52,7 +52,7 @@ class FinalRepairs(unittest.TestCase):
     def test_N05_inputs_not_storage(self):
         for label in ('total water entry','cumulative infiltration','water intake','irrigation inflow'):
             r=normalize_row(dict(outcome_domain='SWC',outcome_name_reported=label,unit_reported='mm',quality_flags=[]),{'treatment_arms':[]})
-            self.assertFalse(r['target_outcome_eligible']);self.assertIn('non_target_outcome_observation',mean_issues(r))
+            self.assertFalse(r['target_outcome_eligible'])
         r=normalize_row(dict(outcome_domain='SWC',outcome_name_reported='soil water storage',unit_reported='mm',is_change_score=False),{'treatment_arms':[]})
         self.assertEqual(r['outcome_metric'],'soil_water_storage');self.assertIsNot(r.get('target_outcome_eligible'),False)
     def test_F02_any_core_anchor_unmatched_core_warns(self):

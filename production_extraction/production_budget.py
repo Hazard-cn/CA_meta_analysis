@@ -3,7 +3,7 @@ import sqlite3,json,math,os
 from pathlib import Path
 from contextlib import contextmanager
 from datetime import datetime,timezone,timedelta
-ROOT=Path(__file__).resolve().parents[2]
+ROOT=Path(__file__).resolve().parents[1]
 class BudgetStop(RuntimeError):pass
 def utc():return datetime.now(timezone.utc).isoformat()
 def deepseek_paper_cap(policy,at=None):

@@ -160,10 +160,10 @@ class Integrity(unittest.TestCase):
     def test_impossible_carbon_mass_fraction_is_preserved_and_blocked(self):
         from gate import mean_issues
         r={'outcome_domain':'SOC','mean_value':17.9,'unit_reported':'g/g','is_change_score':False}
-        self.assertIn('source_carbon_concentration_exceeds_mass_fraction_limit',mean_issues(r))
+        self.assertIn('H04',mean_issues(r))
         self.assertEqual(r['mean_value'],17.9)
-        r['unit_reported']='g/kg';self.assertNotIn('source_carbon_concentration_exceeds_mass_fraction_limit',mean_issues(r))
-        r['mean_value']=100000;r['unit_reported']='Mg/ha';self.assertNotIn('source_carbon_concentration_exceeds_mass_fraction_limit',mean_issues(r))
+        r['unit_reported']='g/kg';self.assertNotIn('H04',mean_issues(r))
+        r['mean_value']=100000;r['unit_reported']='Mg/ha';self.assertNotIn('H04',mean_issues(r))
 
     def test_cache_uses_source_alias_and_preserves_estimand_scope(self):
         from vision_cache import map_arms

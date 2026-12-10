@@ -2,6 +2,8 @@
 import copy,math,re,unicodedata
 from collections import defaultdict
 from common import packed
+from flag_rules import REGISTRY, FLAGS, emit, validate_codes, apply_quality_lookup, exception_flag, config_error
+from derived_fields import annotate_aggregation, contrast_route, is_tillage_reduction
 
 def norm(v):
     value=unicodedata.normalize('NFKC',str('' if v is None else v))
@@ -34,57 +36,80 @@ def numeric_located(r):
         try:
             f=float(v.replace(',','').replace('−','-'))
             if math.isclose(f,r['mean_value'],rel_tol=1e-8,abs_tol=1e-10):return True
-        except ValueError:pass
+        except ValueError as exc:exception_flag(r,'R04',exc)
     return False
 
+def compute_tiers(codes, registry=None):
+    registry = REGISTRY if registry is None else registry
+    flags = {f['code']: f for f in registry['flags']}
+    unknown = set(codes) - flags.keys()
+    if unknown:config_error('Unregistered flag codes: '+str(sorted(unknown)))
+    blocks = {flags[code]['blocks'] for code in codes}
+    result = {}
+    for name, rule in registry['tiers'].items():
+        result[name] = (not rule['requires'] or result[rule['requires']]) and not (
+            blocks.intersection(rule['blocked_by']) or set(codes).intersection(rule['blocked_by_codes']))
+    return result
+
+
 def mean_issues(r):
-    issues=list(r.get('inventory_mean_blockers',[]))
-    if r.get('pre_intervention_tillage_timing') is True or r.get('intervention_applied_before_sampling') is False or 'pre_intervention_tillage_timing' in r.get('quality_flags',[]):
-        issues.append('tillage_not_applied_before_sampling')
-    if r.get('local_validation_errors'):issues.append('local_observation_validation_unresolved')
+    owned={'H01','H02','H03','H04','H05','H07','H08','H09','R02','R04','R12','I02'}
+    r['flag_codes']=[code for code in r.get('flag_codes',[]) if code not in owned]
+    apply_quality_lookup(r)
+    codes=set(r.get('flag_codes',[]))
+    if r.get('pre_intervention_tillage_timing') is True or r.get('intervention_applied_before_sampling') is False:codes.add('H07')
     top,bottom=r.get('soil_depth_top_cm'),r.get('soil_depth_bottom_cm')
-    if (top is None)!=(bottom is None) or (top is not None and bottom is not None and (not finite(top) or not finite(bottom) or not 0<=top<bottom)):issues.append('invalid_local_observation_depth')
-    if r.get('outcome_domain') in ('SOC','MBC') and r.get('is_change_score') is False and finite(r.get('mean_value')):
-        from semantics import normalize_unit
-        u=normalize_unit(r.get('unit_reported','')).replace(' aggregate','')
-        limit={'g/g':1,'g/kg':1000,'mg/kg':1000000,'%':100}.get(u)
-        if limit is not None and r['mean_value']>limit:
-            issues.append('source_carbon_concentration_exceeds_mass_fraction_limit')
-    if r.get('target_crop_eligible') is False:issues.append('non_target_crop_observation')
-    if r.get('target_outcome_eligible') is False:issues.append('non_target_outcome_observation')
-    if not finite(r.get('mean_value')) or r.get('mean_status')!='read':issues.append('mean_missing_or_unclear')
-    elif r['mean_value']<=0:issues.append('nonpositive_mean_no_logRR')
-    if r.get('is_change_score') is not False:issues.append('change_score_or_unknown_no_logRR')
-    if r.get('is_baseline_zero') is True:issues.append('explicit_baseline_zero_no_logRR')
-    if not r.get('core_evidence_located',r.get('source_evidence_located')):issues.append('source_quote_not_located')
-    if not numeric_located(r):issues.append('value_not_bound_to_quote_or_plot')
-    if not norm(r.get('unit_reported')) or norm(r.get('unit_reported')) in ('unknown','unclear','not reported'):issues.append('unit_unknown')
-    if r.get('value_conflict'):issues.append('duplicate_source_value_conflict')
-    if any(re.search(r'ambigu|misalign|shift|conflict|unreadable|unclear.*(unit|arm)|无法|冲突|错位|模糊',norm(x)) for x in r.get('quality_flags',[])):issues.append('unresolved_value_quality_flag')
+    if (top is None)!=(bottom is None) or (top is not None and bottom is not None and (not finite(top) or not finite(bottom) or top>=bottom)):codes.add('H09')
+    if not finite(r.get('mean_value')) or r.get('mean_status')!='read':codes.add('H02')
+    elif r['mean_value']<=0:codes.add('H03')
+    if r.get('is_baseline_zero') is True:codes.add('H03')
+    if r.get('is_change_score') is True:codes.add('H08')
+    if not numeric_located(r):codes.add('H01')
     if r.get('data_location_type')=='figure':
         lo,hi=r.get('reading_interval_low'),r.get('reading_interval_high')
-        if not all(finite(x) for x in [lo,hi,r.get('mean_value')]) or not lo<=r['mean_value']<=hi:issues.append('visual_reading_interval_invalid')
-    return issues
+        if not all(finite(x) for x in (lo,hi,r.get('mean_value'))) or not lo<=r['mean_value']<=hi:codes.add('H01')
+    if r.get('value_conflict'):codes.add('H05')
+    from semantics import normalize_unit
+    unit=normalize_unit(r.get('unit_reported','')).replace(' aggregate','')
+    if r.get('outcome_domain') in ('SOC','MBC') and finite(r.get('mean_value')):
+        limit={'g/g':1,'g/kg':1000,'mg/kg':1000000,'%':100}.get(unit)
+        if limit is not None and r['mean_value']>limit:codes.add('H04')
+    if r.get('outcome_domain')=='SWC' and unit=='m3/m3' and finite(r.get('mean_value')) and r['mean_value']>1:codes.add('H04')
+    if not norm(r.get('unit_reported')) or norm(r.get('unit_reported')) in ('unknown','unclear','not reported'):codes.add('R04')
+    if 'H01' not in codes and not r.get('core_evidence_located',r.get('source_evidence_located')):codes.add('R02')
+    if r.get('data_location_type')=='figure':codes.add('R12')
+    if r.get('duplicate_observation_ids'):codes.add('I02')
+    for code in codes:emit(r,code)
+    return validate_codes(codes)
+
 
 def independent_n(r,arm,exp):
-    value=r.get('independent_n');unit=r.get('n_unit')
-    if value is None and arm.get('core_evidence_located',arm.get('source_evidence_located')):value,unit=arm.get('independent_n'),arm.get('n_unit')
-    if not isinstance(value,int) or value<2:return None,'independent_n_missing_or_lt2'
-    if unit not in ('plots','farmers','fields','paired_fields'):return None,'n_unit_not_independent'
-    if exp.get('experimental_unit')=='subplot' and unit=='plots' and exp.get('n_scope')!='independent_units_per_arm':return None,'split_plot_n_scope_unresolved'
-    if exp.get('n_scope') not in ('independent_units_per_arm','independent_pairs'):return None,'n_scope_not_confirmed'
+    if exp.get('n_scope')=='subsamples_only' or r.get('uncertainty_n_scope')=='subsamples_or_repeated':return None,'W03'
+    value,unit=r.get('independent_n'),r.get('n_unit')
+    arm_value=arm.get('independent_n')
+    if value is not None and arm_value is not None and value!=arm_value:return None,'W03'
+    if value is None:value,unit=arm_value,arm.get('n_unit')
+    if value is None:return None,'R06'
+    if not isinstance(value,int) or isinstance(value,bool) or value<1:return None,'W03'
+    if unit not in ('plots','blocks','farmers','farms','fields','paired_fields'):return None,'W03'
+    if exp.get('experimental_unit')=='subplot' and unit=='plots' and exp.get('n_scope')!='independent_units_per_arm':return None,'W03'
+    if exp.get('n_scope') not in ('independent_units_per_arm','independent_pairs'):return None,'W03'
     return value,None
 
+
 def sd_value(r,n):
-    if r.get('uncertainty_scope')=='model_marginal_mean_SEM':return None,'marginal_model_SEM_requires_variance_design_verification'
-    value=r.get('uncertainty_value');typ=r.get('uncertainty_type')
-    if not finite(value) or value<0 or r.get('error_status')!='read':return None,'dispersion_missing_or_unclear'
-    if typ=='SD':return value*unit_info(r['unit_reported'])[1],None
-    if typ=='SE':
-        if r.get('uncertainty_n_scope')!='independent_units_per_arm':return None,'SE_sampling_scope_unresolved'
-        if not n:return None,'SE_requires_independent_n'
-        return value*math.sqrt(n)*unit_info(r['unit_reported'])[1],None
-    return None,'error_type_not_SD_or_SE'
+    value,typ=r.get('uncertainty_value'),r.get('uncertainty_type')
+    if typ in ('LSD','HSD','SED') or (value is None and r.get('significance_letter')):return None,'W01'
+    if value is None:return None,'W04'
+    if not finite(value) or value<0 or r.get('error_status')!='read':return None,'W02'
+    if r.get('uncertainty_scope')=='model_marginal_mean_SEM':return None,'W02'
+    factor=unit_info(r.get('unit_reported',''))[1]
+    if typ=='SD':return value*factor,None
+    if typ in ('SE','SEM'):
+        if r.get('uncertainty_n_scope')!='independent_units_per_arm':return None,'W02'
+        if n is None:return None,'R06'
+        return value*math.sqrt(n)*factor,None
+    return None,'W02'
 
 def management_class(a,b,comparison):
     diffs=[];unknown=[]
@@ -109,7 +134,7 @@ def printed_resolution(r,field):
         try:
             v=token.replace(',','').replace('−','-')
             if finite(r.get(field)) and float(v)==r[field]:resolutions.append(10**(-len(v.split('.')[1]) if '.' in v else 0)*unit_info(r['unit_reported'])[1])
-        except ValueError:pass
+        except ValueError as exc:exception_flag(r,'R04',exc)
     return min(resolutions) if resolutions else 0
 
 def compatible_values(a,b):
@@ -218,40 +243,73 @@ def deduplicate(rows):
 
 def build_pairs(pid,inv,rows):
     arms={a['arm_id']:a for a in inv['treatment_arms']};exps={e['experiment_id']:e for e in inv['experiments']};byarm=defaultdict(list)
-    for r in rows:byarm[r['arm_id']].append(r)
+    for r in rows:
+        arm=arms.get(r.get('arm_id'),{})
+        r['arm_label_reported']=arm.get('arm_label_reported')
+        annotate_aggregation(r,arm)
+        mean_issues(r)
+        if not arm:emit(r,'H11','Observation arm_id does not exist')
+        if arm and r.get('experiment_id')!=arm.get('experiment_id'):emit(r,'H06','Observation and arm experiments differ')
+        n,code=independent_n(r,arm,exps.get(r.get('experiment_id'),{}))
+        if code:emit(r,code)
+        _,code=sd_value(r,n)
+        if code:emit(r,code)
+        if r.get('target_crop_eligible') is False or r.get('target_outcome_eligible') is False:continue
+        byarm[r.get('arm_id')].append(r)
     pairs=[]
     for comp in inv['comparisons']:
-        a=arms.get(comp['treatment_arm_id']);b=arms.get(comp['control_arm_id']);exp=exps.get(comp['experiment_id'],{})
-        if not a or not b:continue
+        a=arms.get(comp.get('treatment_arm_id'),{});b=arms.get(comp.get('control_arm_id'),{});exp=exps.get(comp.get('experiment_id'),{})
         def comparison_key(r):
-            if inv['paper']['study_design_class']!='observational_survey' or not comp.get('core_evidence_located',comp.get('source_evidence_located')):return identity(r,False)
-            # Only a single source-declared field/site per arm may be abstracted
-            # into the named cross-field comparison. Multi-region surveys retain sites.
-            armids=(a['arm_id'],b['arm_id']);sites={x:{(q.get('site_id',''),q.get('site_name_reported','')) for q in byarm[x]} for x in armids}
-            registry={s['site_id']:s for s in inv.get('site_registry',[])}
+            if inv['paper'].get('study_design_class')!='observational_survey' or not comp.get('core_evidence_located',comp.get('source_evidence_located')):return identity(r,False)
+            armids=(comp.get('treatment_arm_id'),comp.get('control_arm_id'));sites={x:{(q.get('site_id',''),q.get('site_name_reported','')) for q in byarm[x]} for x in armids}
+            registry={site['site_id']:site for site in inv.get('site_registry',[])}
             private=all(len(sites[x])==1 and all(set(registry.get(sid,{}).get('arm_ids',[]))=={x} for sid,name in sites[x]) for x in armids)
             if not private:return identity(r,False)
-            view={**r,'site_id':'','site_name_reported':'','pairing_unit_id':comp['comparison_id']}
-            return identity(view,False)
+            return identity({**r,'site_id':'','site_name_reported':'','pairing_unit_id':comp['comparison_id']},False)
         right=defaultdict(list)
-        for r in byarm[b['arm_id']]:right[comparison_key(r)].append(r)
-        for t in byarm[a['arm_id']]:
+        for r in byarm[comp.get('control_arm_id')]:right[comparison_key(r)].append(r)
+        if not a or not b:emit(comp,'H06','Comparison arm_id does not exist')
+        for t in byarm[comp.get('treatment_arm_id')]:
             candidates=right.get(comparison_key(t),[])
             for c in candidates:
-                errors=mean_issues(t)+mean_issues(c)
-                if len(candidates)!=1 or sum(comparison_key(x)==comparison_key(t) for x in byarm[a['arm_id']])!=1:errors.append('ambiguous_duplicate_observation_pair')
-                if t['experiment_id']!=comp['experiment_id'] or c['experiment_id']!=comp['experiment_id']:errors.append('experiment_reference_mismatch')
-                if a.get('tillage_category') not in ('no_till','reduced_noninversion') or b.get('tillage_category')!='conventional_inversion':errors.append('tillage_contrast_not_confirmed')
-                if not all(x.get('core_evidence_located',x.get('source_evidence_located')) for x in (a,b,comp,exp)):errors.append('design_or_treatment_source_not_located')
+                codes=set(t.get('flag_codes',[]))|set(c.get('flag_codes',[]))|set(comp.get('flag_codes',[]))
+                if len(candidates)!=1 or sum(comparison_key(x)==comparison_key(t) for x in byarm[comp.get('treatment_arm_id')])!=1:codes.add('H10')
+                if any(x.get('experiment_id')!=comp.get('experiment_id') for x in (t,c,a,b)) or t.get('arm_id')==c.get('arm_id') or not a or not b:codes.add('H06')
+                if not is_tillage_reduction(a.get('tillage_category'),b.get('tillage_category')):codes.add('R01')
+                if 'H01' not in codes and not all(x.get('core_evidence_located',x.get('source_evidence_located')) for x in (a,b,comp,exp)):codes.add('R02')
                 tn,te=independent_n(t,a,exp);cn,ce=independent_n(c,b,exp);tsd,ts=sd_value(t,tn);csd,cs=sd_value(c,cn)
-                weight=[x for x in [te,ce,ts,cs] if x]+list(t.get('inventory_weighted_blockers',[]))+list(c.get('inventory_weighted_blockers',[]))
-                if comp.get('paired_design') is True or exp.get('design_type')=='paired_observational':weight.append('paired_covariance_unavailable')
-                mc,diff,unknown=management_class(a['management'],b['management'],comp)
-                factor=unit_info(t['unit_reported'])[1];cfactor=unit_info(c['unit_reported'])[1]
-                pair={'pair_id':f'{pid}:pair:{len(pairs)+1}','paper_id':pid,'experiment_id':comp['experiment_id'],'comparison_id':comp['comparison_id'],'treatment_arm_id':a['arm_id'],'control_arm_id':b['arm_id'],'study_design_class':inv['paper']['study_design_class'],'treatment_observation_id':t['arm_observation_id'],'control_observation_id':c['arm_observation_id'],'outcome_domain':t['outcome_domain'],'outcome_metric':t['outcome_metric'],'crop':t['crop_name'],'year':t['measurement_year'],'season':t['season_label'],'timepoint':t['timepoint_within_year'],'soil_depth_top_cm':t['soil_depth_top_cm'],'soil_depth_bottom_cm':t['soil_depth_bottom_cm'],'measurement_basis':t['measurement_basis'],'is_marginal_mean':t['is_marginal_mean'],'unit_standard':unit_info(t['unit_reported'])[0],'treatment_mean_raw':t['mean_value'],'control_mean_raw':c['mean_value'],'treatment_unit_raw':t['unit_reported'],'control_unit_raw':c['unit_reported'],'treatment_mean_standard':t['mean_value']*factor if finite(t['mean_value']) else None,'control_mean_standard':c['mean_value']*cfactor if finite(c['mean_value']) else None,'treatment_n':tn,'control_n':cn,'treatment_sd_standard':tsd,'control_sd_standard':csd,'treatment_variance_standard':tsd**2 if tsd is not None else None,'control_variance_standard':csd**2 if csd is not None else None,'mean_tier_pass':not errors,'weighted_tier_pass':not errors and not weight,'mean_blockers':sorted(set(errors)),'weighted_blockers':sorted(set(errors+weight)),'contrast_class':mc,'management_differences':diff,'management_unknown_fields':unknown,'data_location_type':'figure' if 'figure' in (t.get('data_location_type'),c.get('data_location_type')) else 'table_or_text','treatment_source_type':t.get('data_location_type'),'control_source_type':c.get('data_location_type'),'treatment_provenance':t['provenance'],'control_provenance':c['provenance'],'source_pdf_sha256':t['source_pdf_sha256'],'is_change_score':t['is_change_score'] or c['is_change_score'],'is_baseline_zero':t['is_baseline_zero'] or c['is_baseline_zero'],'shared_control_id':comp['shared_control_id'],'experiment_family_id':exp.get('experiment_family_id'),'repeated_measurement':exp.get('repeated_measurement'),'dependency_handling_required':True,'source_accuracy_verified':False,'analysis_ready':False}
-                pair.update(site_id=t.get('site_id',''),site_name_reported=t.get('site_name_reported',''),stratum_id=t.get('stratum_id',''),stratum_label_reported=t.get('stratum_label_reported',''),n_scope=exp.get('n_scope'),experimental_unit=exp.get('experimental_unit'),replicates_per_treatment=exp.get('replicates_per_treatment'),n_scope_rule='explicit_independent_units_per_arm' if exp.get('n_scope')=='independent_units_per_arm' else exp.get('n_scope'))
-                pair.update(control_site_id=c.get('site_id',''),control_site_name_reported=c.get('site_name_reported',''),pairing_unit_id=comp['comparison_id'] if comparison_key(t)!=identity(t,False) else t.get('pairing_unit_id',''),equivalent_soil_mass_Mg_ha=t.get('equivalent_soil_mass_Mg_ha'),yield_basis=t.get('yield_basis'))
-                pair.update(stratum_dimensions=t.get('stratum_dimensions',{}),table_figure_id=t.get('table_figure_id',''))
-                pair.update(source_panel_id=t.get('source_panel_id',''),source_panel_pairing_key=t.get('source_panel_pairing_key',''))
+                codes.update(x for x in (te,ce,ts,cs) if x)
+                mc,diff,unknown=management_class(a.get('management',{}),b.get('management',{}),comp)
+                route,route_inputs=contrast_route(a,b,comp)
+                agg=t['aggregation_level'] if t['aggregation_level']==c['aggregation_level'] else 'unclear'
+                if route=='unclear' or agg=='unclear':codes.add('R17')
+                if agg in ('marginal','multi_year_mean','pooled'):codes.add('R03')
+                if comp.get('cointerventions_balanced') not in (True,'yes'):codes.add('R08')
+                factor=unit_info(t.get('unit_reported',''))[1];cfactor=unit_info(c.get('unit_reported',''))[1]
+                pair={'pair_id':f'{pid}:pair:{len(pairs)+1}','paper_id':pid,'experiment_id':comp.get('experiment_id'),'comparison_id':comp['comparison_id'],
+                      'treatment_arm_label':a.get('arm_label_reported'),'control_arm_label':b.get('arm_label_reported'),
+                      'treatment_arm_id':comp.get('treatment_arm_id'),'control_arm_id':comp.get('control_arm_id'),'study_design_class':inv['paper'].get('study_design_class'),
+                      'treatment_observation_id':t['arm_observation_id'],'control_observation_id':c['arm_observation_id'],
+                      'outcome_domain':t.get('outcome_domain'),'outcome_metric':t.get('outcome_metric'),'crop':t.get('crop_name'),'year':t.get('measurement_year'),
+                      'season':t.get('season_label'),'timepoint':t.get('timepoint_within_year'),'soil_depth_top_cm':t.get('soil_depth_top_cm'),'soil_depth_bottom_cm':t.get('soil_depth_bottom_cm'),
+                      'measurement_basis':t.get('measurement_basis'),'is_marginal_mean':t.get('is_marginal_mean'),'unit_standard':unit_info(t.get('unit_reported',''))[0],
+                      'treatment_mean_raw':t.get('mean_value'),'control_mean_raw':c.get('mean_value'),'treatment_unit_raw':t.get('unit_reported'),'control_unit_raw':c.get('unit_reported'),
+                      'treatment_mean_standard':t['mean_value']*factor if finite(t.get('mean_value')) else None,'control_mean_standard':c['mean_value']*cfactor if finite(c.get('mean_value')) else None,
+                      'treatment_n':tn,'control_n':cn,'treatment_sd_standard':tsd,'control_sd_standard':csd,
+                      'treatment_variance_standard':tsd**2 if tsd is not None else None,'control_variance_standard':csd**2 if csd is not None else None,
+                      'flag_codes':validate_codes(codes),'contrast_route':route,'contrast_route_inputs':route_inputs,'aggregation_level':agg,
+                      'aggregation_inputs':{'treatment':t['aggregation_inputs'],'control':c['aggregation_inputs']},
+                      'contrast_class':mc,'management_differences':diff,'management_unknown_fields':unknown,
+                      'data_location_type':'figure' if 'figure' in (t.get('data_location_type'),c.get('data_location_type')) else 'table_or_text',
+                      'treatment_source_type':t.get('data_location_type'),'control_source_type':c.get('data_location_type'),
+                      'treatment_provenance':t.get('provenance',[]),'control_provenance':c.get('provenance',[]),'source_pdf_sha256':t.get('source_pdf_sha256'),
+                      'is_change_score':t.get('is_change_score') or c.get('is_change_score'),'is_baseline_zero':t.get('is_baseline_zero') or c.get('is_baseline_zero'),
+                      'shared_control_id':comp.get('shared_control_id'),'experiment_family_id':exp.get('experiment_family_id'),'repeated_measurement':exp.get('repeated_measurement'),
+                      'dependency_handling_required':True,'source_accuracy_verified':False,'analysis_ready':False,
+                      'n_scope':exp.get('n_scope'),'experimental_unit':exp.get('experimental_unit'),'replicates_per_treatment':exp.get('replicates_per_treatment')}
+                for key in ('site_id','site_name_reported','stratum_id','stratum_label_reported','pairing_unit_id','equivalent_soil_mass_Mg_ha','yield_basis','stratum_dimensions','table_figure_id','source_panel_id','source_panel_pairing_key'):
+                    pair[key]=t.get(key)
+                pair.update(compute_tiers(codes))
+                pair['mean_blockers']=[code for code in sorted(codes) if FLAGS[code]['blocks']=='effect']
                 pairs.append(pair)
     return pairs

@@ -46,7 +46,7 @@ class PrecisionClosure(unittest.TestCase):
         a=self.timing_arm('Fields remained fallow until irrigation began, then plowed the following day.')
         r=annotate_tillage_timing(self.row('start_of_irrigation'),a)
         self.assertIs(r['intervention_applied_before_sampling'],False)
-        self.assertIn('tillage_not_applied_before_sampling',mean_issues(r))
+        self.assertIn('H07',mean_issues(r))
     def test_event_word_alone_does_not_block(self):
         a=self.timing_arm('Fields were plowed before irrigation began.')
         self.assertNotIn('pre_intervention_tillage_timing',annotate_tillage_timing(self.row('start_of_irrigation'),a))
@@ -72,6 +72,6 @@ class PrecisionClosure(unittest.TestCase):
         a=self.timing_arm('Fallow until irrigation began, then plowed.');a['tillage_category']='no_till'
         self.assertNotIn('pre_intervention_tillage_timing',annotate_tillage_timing(self.row('start_of_irrigation'),a))
     def test_explicit_timing_flag_blocks_mean_gate(self):
-        self.assertIn('tillage_not_applied_before_sampling',mean_issues({'pre_intervention_tillage_timing':True}))
+        self.assertIn('H07',mean_issues({'pre_intervention_tillage_timing':True}))
 
 if __name__=='__main__':unittest.main()

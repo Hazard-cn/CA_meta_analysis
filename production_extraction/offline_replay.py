@@ -1,0 +1,167 @@
+"""Offline assembly of archived responses. Never invokes an extraction client.
+
+The replay boundary is the saved decoded inventory/text parts and fixed-slot
+figure receipts. Their raw provider receipts remain hashed in the source runs.
+Prompts and extraction schemas are not re-executed or altered.
+"""
+from pathlib import Path
+import argparse
+import collections
+import copy
+import csv
+import hashlib
+import importlib.util
+import json
+import os
+import shutil
+import socket
+import subprocess
+
+BASE = Path(__file__).resolve().parent
+
+
+def load(path):
+    return json.loads(Path(path).read_text('utf-8-sig'))
+
+
+def digest(path):
+    return hashlib.sha256(Path(path).read_bytes()).hexdigest()
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument('--out', required=True)
+    parser.add_argument('--inputs', default=str(BASE / 'config/offline_replay_inputs.json'))
+    args = parser.parse_args()
+    out = Path(args.out).resolve()
+    out.mkdir(parents=True, exist_ok=True)
+    os.environ['CA_PRODUCTION_RUN'] = str(out)
+    os.environ['PYTHONDONTWRITEBYTECODE'] = '1'
+    from flag_rules import config_error, FLAGS, LEGACY
+    def reject_network(*args, **kwargs):
+        config_error('Offline-only task: attempted network operation')
+    socket.socket.connect = reject_network
+    socket.socket.connect_ex = reject_network
+    socket.create_connection = reject_network
+    from common import save, Budget
+    from assemble import assemble_one, aggregate, csv_write
+    from review_decisions import review_queue, default_filter
+
+    entries = load(args.inputs)
+    policy = dict(wave_id='v5_10_offline', allowed_paper_ids=[], combined_cap_cny=0,
+                  wave_openai_cap_usd=0, usd_cny_budget_rate=8, deepseek_per_paper_max_calls=0,
+                  deepseek_per_paper_cap_cny=0, prefer_offpeak=False)
+    save(out / 'run_policy.json', policy)
+    (out / 'STOP_NEW_REQUESTS').write_text('Offline replay; no provider calls authorized.\n', encoding='utf8')
+    protected = {}
+    receipt_counts = collections.Counter()
+    for entry in entries:
+        folder = Path(entry['source_folder'])
+        for path in folder.rglob('*'):
+            if path.is_file(): protected[str(path)] = digest(path)
+        reference = Path(entry['reference_root'])
+        freeze = load(reference / 'audit/reference_freeze.json')
+        for name, expected in freeze['files_sha256'].items():
+            path = reference / name
+            if digest(path) != expected: config_error('Frozen reference hash mismatch: ' + str(path))
+            protected[str(path)] = expected
+        for location in entry['raw_receipt_roots']:
+            for path in (Path(location) / entry['paper']['paper_id']).rglob('*.json'):
+                if path.name in ('response.json', 'provider_receipt.json', 'result.json'):
+                    protected[str(path)] = digest(path)
+                    receipt_counts[entry['paper']['production_id']] += 1
+    save(out / 'protected_inputs_sha256.json', protected)
+    save(out / 'wave_manifest.json', {'papers': [entry['paper'] for entry in entries]})
+    old_pairs, old_rows, inventories = [], {}, {}
+    for entry in entries:
+        paper = entry['paper']; pid = paper['paper_id']
+        source = Path(entry['source_folder']); destination = out / 'papers' / pid
+        destination.mkdir(parents=True, exist_ok=True)
+        # Copy only replay inputs. Derived outputs are rebuilt below.
+        for name in ('source_bundle.json', 'inventory.json', 'inventory_raw.json', 'text_done.json',
+                     'vision_done.json', 'frozen_figure_slots.json', 'reading_results.json'):
+            path = source / name
+            if path.exists(): shutil.copy2(path, destination / name)
+        shutil.copytree(source / 'text_parts', destination / 'text_parts', dirs_exist_ok=True)
+        old_pairs.extend(load(source / 'pairs.json'))
+        old_rows[pid] = load(source / 'merged_observations.json')
+        inventories[pid] = load(source / 'inventory.json')
+        stats = assemble_one(paper)
+        print(paper['production_id'], stats['candidate_pairs'], stats['mean_pairs'], stats['n_weighted_pairs'], flush=True)
+    aggregate()
+    pairs = load(out / 'delivery/pairs.json')
+    all_rows = [r for entry in entries for r in load(out / 'papers' / entry['paper']['paper_id'] / 'merged_observations.json')]
+    def pair_key(pair):
+        return tuple(pair.get(key) for key in ('paper_id', 'comparison_id', 'treatment_observation_id', 'control_observation_id'))
+    before, after = {pair_key(p): p for p in old_pairs}, {pair_key(p): p for p in pairs}
+    changed = []
+    for key in sorted(before.keys() | after.keys()):
+        old, new = before.get(key), after.get(key)
+        old_flags = sorted(set((old or {}).get('weighted_blockers', [])) | set((old or {}).get('mean_blockers', [])))
+        old_tiers = {'mean_tier_pass': (old or {}).get('mean_tier_pass'), 'legacy_weighted_tier_pass': (old or {}).get('weighted_tier_pass')}
+        new_tiers = {name: (new or {}).get(name) for name in ('mean_tier_pass', 'n_weighted_tier_pass', 'var_weighted_tier_pass')}
+        if old is None or new is None or old_tiers['mean_tier_pass'] != new_tiers['mean_tier_pass'] or any(
+                old_tiers['legacy_weighted_tier_pass'] != new_tiers[name] for name in ('n_weighted_tier_pass', 'var_weighted_tier_pass')):
+            changed.append(dict(paper_id=key[0], comparison_id=key[1], treatment_observation_id=key[2], control_observation_id=key[3],
+                                old_pair_id=(old or {}).get('pair_id'), new_pair_id=(new or {}).get('pair_id'),
+                                change_kind='scope_recode_removed' if new is None else 'candidate_added' if old is None else 'tier_changed',
+                                old_flags=old_flags, new_flags=(new or {}).get('flag_codes', []), old_tiers=old_tiers, new_tiers=new_tiers))
+    csv_write(out / 'delivery/changed_pairs.csv', changed)
+    save(out / 'delivery/changed_pairs.json', changed)
+    printed, figures, values = [], [], []
+    for entry in entries:
+        pid = entry['paper']['paper_id']; production_id = entry['paper']['production_id']
+        rows = load(out / 'papers' / pid / 'merged_observations.json')
+        inv = load(out / 'papers' / pid / 'inventory.json')
+        spec = importlib.util.spec_from_file_location('frozen_scorer', entry['scorer'])
+        scorer = importlib.util.module_from_spec(spec); spec.loader.exec_module(scorer)
+        scorer.AUD = Path(entry['reference_root']) / 'audit'
+        refs = load(scorer.AUD / 'source_reference.json')
+        for graph, group in ((False, 'printed_rows'), (True, 'graph_points')):
+            for reference in refs[group]:
+                if reference['production_id'] != production_id: continue
+                row = dict(production_id=production_id, reference=reference,
+                           before=scorer.inspect(reference, old_rows[pid], inventories[pid], graph),
+                           after=scorer.inspect(reference, rows, inv, graph))
+                (figures if graph else printed).append(row)
+        prior = {r['arm_observation_id']: r for r in old_rows[pid]}
+        for row in rows:
+            old = prior.get(row['arm_observation_id'])
+            if old:
+                fields = ('mean_value', 'uncertainty_value', 'uncertainty_type', 'unit_reported', 'reading_interval_low', 'reading_interval_high')
+                delta = {key: {'old': old.get(key), 'new': row.get(key)} for key in fields if old.get(key) != row.get(key)}
+                if delta: values.append(dict(production_id=production_id, observation_id=row['arm_observation_id'], changed=delta))
+    save(out / 'printed_reference_comparison.json', printed)
+    save(out / 'figure_reference_comparison.json', figures)
+    save(out / 'value_differences.json', values)
+    summaries = []
+    for entry in entries:
+        pid = entry['paper']['paper_id']; ps = [p for p in pairs if p['paper_id'] == pid]
+        rs = [r for r in all_rows if r['paper_id'] == pid]
+        queue = review_queue(ps + rs)
+        summaries.append(dict(production_id=entry['paper']['production_id'], candidates=len(ps),
+                             mean_by_aggregation=dict(collections.Counter(p['aggregation_level'] for p in ps if p['mean_tier_pass'])),
+                             n_weighted=sum(p['n_weighted_tier_pass'] for p in ps), var_weighted=sum(p['var_weighted_tier_pass'] for p in ps),
+                             default_filter=sum(default_filter(p) for p in ps),
+                             default_n=sum(default_filter(p) and p['n_weighted_tier_pass'] for p in ps),
+                             contrast_routes=dict(collections.Counter(p['contrast_route'] for p in ps)),
+                             review_queue=dict(collections.Counter(r['flag_codes'] for r in queue)),
+                             R17_observations=sum('R17' in r.get('flag_codes', []) for r in rs),
+                             R17_pairs=sum('R17' in p['flag_codes'] for p in ps)))
+    save(out / 'per_paper_summary.json', summaries)
+    csv_write(out / 'per_paper_summary.csv', summaries)
+    mappings = [dict(legacy=legacy, registry_codes=codes) for legacy, codes in sorted(LEGACY.items())]
+    csv_write(out / 'legacy_mapping.csv', mappings)
+    mismatches = [path for path, expected in protected.items() if digest(path) != expected]
+    if mismatches: config_error('Protected input changed: ' + str(mismatches))
+    ledger = Budget().totals()
+    save(out / 'cost_ledger.json', ledger)
+    save(out / 'run_manifest.json', dict(code_commit=subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=BASE.parent, text=True).strip(),
+         source_files_sha256={p.name: digest(p) for p in BASE.glob('*.py')}, inputs=entries,
+         replay_boundary='archived decoded text/inventory and fixed-slot reading receipts; raw responses hashed, no extraction requests',
+         raw_receipt_files_by_paper=dict(receipt_counts), protected_files=len(protected), protected_hash_mismatches=mismatches,
+         api_calls=0, cny=0, usd=0, changed_pairs=len(changed), value_differences=len(values)))
+    print(json.dumps(summaries, ensure_ascii=False), flush=True)
+
+
+if __name__ == '__main__': main()

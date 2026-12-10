@@ -228,9 +228,9 @@ def validate_result_groups(inv, bundle,strict=True):
                 issue(inv,strict,'repeated_or_empty_group_annotation','Empty or duplicate result group label','asset',asset['region_id'],details={'arm_id':arm['arm_id'],'experiment_id':arm['experiment_id'],'label':group['reported_label']})
             seen.add(duplicate_key)
             if arm['arm_estimand_type'] != group['arm_estimand_type']:
-                issue(inv,strict,'group_estimand_annotation_differs','Result group estimand differs from registered arm','arm',arm['arm_id'],'mean')
+                issue(inv,strict,'group_estimand_annotation_differs','Result group estimand differs from registered arm','arm',arm['arm_id'],'audit')
             if set(map(norm, arm['marginal_over_factors'])) != set(map(norm, group['marginal_over_factors'])):
-                issue(inv,strict,'group_averaging_annotation_differs','Result group averaging factors lost in arm registry','arm',arm['arm_id'],'mean')
+                issue(inv,strict,'group_averaging_annotation_differs','Result group averaging factors lost in arm registry','arm',arm['arm_id'],'audit')
             # This is a declaration of coverage, not permission to invent a label.
             from provenance import single_match
             located=any(single_match(group['reported_label'], sources.get(p['source_id'], ''))[0]

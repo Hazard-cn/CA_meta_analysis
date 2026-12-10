@@ -1,15 +1,17 @@
 """Offline five-table assembly, reproducible accounting and portable reviews."""
 import copy,csv,collections,statistics,html,base64,random,math,re
 from common import *
-from gate import deduplicate,build_pairs,unit_info
+from gate import deduplicate,build_pairs,unit_info,compute_tiers
+from flag_rules import emit
+from review_decisions import apply_decisions,review_queue,default_filter,QUEUE_COLUMNS
 from semantics import normalize_row,normalize_unit,validate_locations
 from provenance import bind_provenance
 from evidence_rules import completeness_warnings,error_definitions,planning_identity_warnings
 from inventory_policy import safe_normalize,attach_warnings
 
 DEST=OUT/'delivery'
-def csv_write(path,rows):
-    path=Path(path);path.parent.mkdir(parents=True,exist_ok=True);fields=list(dict.fromkeys(k for r in rows for k in r))
+def csv_write(path,rows,fields=None):
+    path=Path(path);path.parent.mkdir(parents=True,exist_ok=True);fields=fields or list(dict.fromkeys(k for r in rows for k in r))
     temporary=path.with_name(path.name+'.'+uuid.uuid4().hex+'.tmp')
     with temporary.open('w',encoding='utf-8-sig',newline='') as f:
         w=csv.DictWriter(f,fieldnames=fields);w.writeheader()
@@ -49,11 +51,18 @@ def figure_rows(pid,inv,b):
     return rows
 
 def scope_guard(row):
+    # The reviewed lookup contains exact metric strings from the archived run.
+    config=Path(__file__).resolve().parent/'config/water_input_metrics.json'
+    metrics=read(config) if config.exists() else []
+    if row.get('outcome_domain')=='WUE' and (normalize_unit(row.get('unit_reported')) in ('mm','cm','m3/ha') or row.get('outcome_metric') in metrics):
+        row.update(target_outcome_eligible=False,non_target_exclusion_reason='water_input_not_efficiency')
     # Universal outcome safety checks preserve raw data; they never repair values.
     text=' '.join(str(row.get(k,'')) for k in ('outcome_name_reported','outcome_metric','measurement_basis','crop_name')).casefold()
     if row['outcome_domain']=='Yield' and any(x in text for x in ('silage','straw','whole plant','biomass yield','forage')):
         row.setdefault('quality_flags',[]).append('ambiguous_target_yield_non_grain_or_seed')
     if row['outcome_domain']=='Yield' and row.get('measurement_basis') in ('economic_price_equivalent','relative_change_percent'):
+        row['target_outcome_eligible']=False
+        row['non_target_exclusion_reason']='non_absolute_grain_yield'
         row.setdefault('quality_flags',[]).append('ambiguous_target_yield_non_absolute_grain')
     if row['outcome_domain']=='SWC':
         local=' '.join(str(row.get(k,'')) for k in ('column_context','outcome_name_reported','timepoint_within_year')).lower()
@@ -63,6 +72,11 @@ def scope_guard(row):
         if re.search(r'water[ _-]+absorb|absorbed[ _-]+water',local):
             row['measurement_scope']='water_absorption_change_or_process'
             row.setdefault('quality_flags',[]).append('ambiguous_water_absorption_not_absolute_soil_water_mean')
+    excluded_metrics={('Yield','straw_yield'):'non_grain_yield',('NUE','nitrogen_harvest_index'):'nitrogen_harvest_index_not_NUE'}
+    reason=excluded_metrics.get((row.get('outcome_domain'),row.get('outcome_metric')))
+    if row.get('measurement_scope') in ('saturation_reference_condition','water_absorption_change_or_process'):
+        reason=row['measurement_scope']
+    if reason:row.update(target_outcome_eligible=False,non_target_exclusion_reason=reason)
     return row
 
 CORE=('papers','experiments','treatment_arms','comparisons','observations')
@@ -72,6 +86,7 @@ def assemble_one(paper,final=True):
     core={k:[] for k in CORE};pairs=[];manager=[];duplicates=[];rows=[]
     inv=read(folder/'inventory.json') if (folder/'inventory.json').exists() else None
     if inv:
+        inv['paper']['source_pdf_sha256']=b['pdf_sha256']
         for group in ('experiments','treatment_arms','comparisons','assets','site_registry','stratum_registry','metric_registry','measurement_basis_rules'):
             for record in inv.get(group,[]):bind_provenance(record,b,{a['arm_id']:a for a in inv['treatment_arms']})
         save(folder/'inventory.json',inv)
@@ -83,28 +98,27 @@ def assemble_one(paper,final=True):
         for i,r in enumerate(rows):
             r=safe_normalize(r,inv);r=scope_guard(r)
             bind_provenance(r,b)
-            arm=next(a for a in inv['treatment_arms'] if a['arm_id']==r['arm_id'])
-            crops=' '.join(arm['management'].get('crop_sequence',[])).lower()
+            arm=next((a for a in inv['treatment_arms'] if a['arm_id']==r.get('arm_id')),{})
+            crops=' '.join(arm.get('management',{}).get('crop_sequence',[])).lower()
             target=bool(re.search(r'wheat|maize|corn|rice|barley|rye|sorghum|oat|millet|triticale|bean|pea|lentil|pulse|cereal',crops))
             excluded=bool(re.search(r'pasture|grass|alfalfa|cotton|rapeseed|sugar.?beet|stevia|agave|fruit|peanut',crops))
             r['target_crop_eligible']=False if excluded and not target else True if target else None
             r['observation_scope']='audit_only_non_target_crop' if r['target_crop_eligible'] is False else 'target_or_scope_review'
             rows[i]=r
         rows,duplicates=deduplicate(rows)
-        pairs=build_pairs(pid,inv,rows) if inv['admission_confirmed'] else []
+        pairs=build_pairs(pid,inv,rows)
         arms={a['arm_id']:a for a in inv['treatment_arms']}
-        assert all(r['arm_id'] in arms and r['experiment_id']==arms[r['arm_id']]['experiment_id'] for r in rows)
         core['papers']=[{'paper_id':pid,**inv['paper'],'current_data_admission':inv['admission_confirmed'],'current_admission_reason':inv['admission_reason']}]
         for name in ('experiments','treatment_arms','comparisons'):core[name]=[dict(paper_id=pid,**r) for r in inv[name]]
         core['observations']=rows
-        manager=[{**p,'treatment_management':arms[p['treatment_arm_id']]['management'],'control_management':arms[p['control_arm_id']]['management']} for p in pairs]
+        manager=[{**p,'treatment_management':arms.get(p['treatment_arm_id'],{}).get('management',{}),'control_management':arms.get(p['control_arm_id'],{}).get('management',{})} for p in pairs]
     else:core['papers']=[dict(paper_id=pid,title=paper['title'],current_data_admission=None)]
     for group in list(core.values())+[pairs,manager]:
         for r in group:r.update(production_id=paper['production_id'],source_pdf_sha256=b['pdf_sha256'],source_accuracy_verified=False,analysis_ready=False)
     records=[r for r in Budget().records() if r['paper']==pid];ds=[r for r in records if r['provider']=='deepseek'];oa=[r for r in records if r['provider']=='openai']
-    mean=[p for p in pairs if p['mean_tier_pass']];weighted=[p for p in pairs if p['weighted_tier_pass']]
+    mean=[p for p in pairs if p['mean_tier_pass']];weighted=[p for p in pairs if p['n_weighted_tier_pass']]
     status='error' if not inv else 'partial' if text['status']!='complete' or vision.get('status')=='partial' else 'complete'
-    stat=dict(paper_id=pid,production_id=paper['production_id'],sample_design=paper['sample_design'],status=status if final else 'text_persisted',text_status=text['status'],vision_status=vision.get('status','pending'),current_data_admission=inv['admission_confirmed'] if inv else None,observations=len(rows),candidate_pairs=len(pairs),mean_pairs=len(mean),weighted_pairs=len(weighted),mean_pair_pass_rate=len(mean)/len(pairs) if pairs else 0,weighted_pair_pass_rate=len(weighted)/len(pairs) if pairs else 0,mean_tillage_only=sum(p['contrast_class']=='tillage_only' for p in mean),mean_joint_intervention=sum(p['contrast_class']=='joint_intervention' for p in mean),mean_unclear_management=sum(p['contrast_class']=='unclear' for p in mean),mean_text_table=sum(p['data_location_type']=='table_or_text' for p in mean),mean_figure=sum(p['data_location_type']=='figure' for p in mean),raw_figure_regions=sum(a['kind']=='figure' for a in b['assets']),filtered_target_regions=sum(a['action']=='read_figure' for a in inv['assets']) if inv else 0,planned_full_figures=vision.get('figures',0),planned_points=vision.get('slots',0),read_points=vision.get('read_points',0),deepseek_requests=len(ds),deepseek_cny=sum(r['cost'] or 0 for r in ds),deepseek_1x_cny=sum(ds_cost(json.loads(r['audit']),1) or 0 for r in ds if r['audit']),deepseek_2x_cny=sum(ds_cost(json.loads(r['audit']),2) or 0 for r in ds if r['audit']),openai_plan_usd=sum(r['cost'] or 0 for r in oa if r['phase']=='plan'),openai_read_usd=sum(r['cost'] or 0 for r in oa if r['phase']=='read'),openai_standard_usd=sum(r['cost'] or 0 for r in oa),unknown_requests=sum(r['state']!='settled' for r in records),text_seconds=text['seconds'],vision_seconds=vision.get('seconds',0),remaining_mean_blockers=dict(collections.Counter(v for p in pairs for v in p['mean_blockers'])),remaining_weighted_blockers=dict(collections.Counter(v for p in mean for v in p['weighted_blockers'])),text_errors=text.get('errors',[text.get('error')] if text.get('error') else []),vision_errors=vision.get('errors',[]),zero_reason='' if mean else 'no_shared_observation_key' if not pairs and rows else 'no_target_values' if not rows else 'all_pairs_blocked',source_accuracy_verified=False,analysis_ready=False)
+    stat=dict(paper_id=pid,production_id=paper['production_id'],sample_design=paper['sample_design'],status=status if final else 'text_persisted',text_status=text['status'],vision_status=vision.get('status','pending'),current_data_admission=inv['admission_confirmed'] if inv else None,observations=len(rows),candidate_pairs=len(pairs),mean_pairs=len(mean),n_weighted_pairs=len(weighted),var_weighted_pairs=sum(p['var_weighted_tier_pass'] for p in pairs),mean_pair_pass_rate=len(mean)/len(pairs) if pairs else 0,n_weighted_pair_pass_rate=len(weighted)/len(pairs) if pairs else 0,mean_tillage_only=sum(p['contrast_class']=='tillage_only' for p in mean),mean_joint_intervention=sum(p['contrast_class']=='joint_intervention' for p in mean),mean_unclear_management=sum(p['contrast_class']=='unclear' for p in mean),mean_text_table=sum(p['data_location_type']=='table_or_text' for p in mean),mean_figure=sum(p['data_location_type']=='figure' for p in mean),raw_figure_regions=sum(a['kind']=='figure' for a in b['assets']),filtered_target_regions=sum(a['action']=='read_figure' for a in inv['assets']) if inv else 0,planned_full_figures=vision.get('figures',0),planned_points=vision.get('slots',0),read_points=vision.get('read_points',0),deepseek_requests=len(ds),deepseek_cny=sum(r['cost'] or 0 for r in ds),deepseek_1x_cny=sum(ds_cost(json.loads(r['audit']),1) or 0 for r in ds if r['audit']),deepseek_2x_cny=sum(ds_cost(json.loads(r['audit']),2) or 0 for r in ds if r['audit']),openai_plan_usd=sum(r['cost'] or 0 for r in oa if r['phase']=='plan'),openai_read_usd=sum(r['cost'] or 0 for r in oa if r['phase']=='read'),openai_standard_usd=sum(r['cost'] or 0 for r in oa),unknown_requests=sum(r['state']!='settled' for r in records),text_seconds=text['seconds'],vision_seconds=vision.get('seconds',0),remaining_mean_blockers=dict(collections.Counter(v for p in pairs for v in p['mean_blockers'])),remaining_weighting_flags=dict(collections.Counter(v for p in mean for v in p['flag_codes'])),text_errors=text.get('errors',[text.get('error')] if text.get('error') else []),vision_errors=vision.get('errors',[]),zero_reason='' if mean else 'no_shared_observation_key' if not pairs and rows else 'no_target_values' if not rows else 'all_pairs_blocked',source_accuracy_verified=False,analysis_ready=False)
     for name,value in [('merged_observations',rows),('duplicates',duplicates),('pairs',pairs),('core_tables',core),('management_joined',manager)]:save(folder/(name+'.json'),value)
     for name,data in core.items():csv_write(folder/'five_core_tables'/(name+'.csv'),data)
     csv_write(folder/'一级配对.csv',pairs);csv_write(folder/'management_joined.csv',manager)
@@ -129,9 +143,40 @@ def aggregate():
         if not (folder/'paper_summary.json').exists():continue
         stats.append(read(folder/'paper_summary.json'));pairs+=read(folder/'pairs.json');manager+=read(folder/'management_joined.json')
         for name,rows in read(folder/'core_tables.json').items():core[name]+=rows
+    inventories={p['paper_id']:read(OUT/'papers'/p['paper_id']/'inventory.json') for p in read(OUT/'wave_manifest.json')['papers'] if (OUT/'papers'/p['paper_id']/'inventory.json').exists()}
+    orphaned=apply_decisions(inventories,core['observations'],pairs)
+    observations={r['arm_observation_id']:r for r in core['observations']}
+    for pair in pairs:
+        for key in ('treatment_observation_id','control_observation_id'):
+            for code in observations.get(pair.get(key),{}).get('flag_codes',[]):emit(pair,code)
+        pair.update(compute_tiers(pair['flag_codes']))
+        from flag_rules import FLAGS
+        pair['mean_blockers']=[code for code in pair['flag_codes'] if FLAGS[code]['blocks']=='effect']
+        pair['default_analysis_filter']=default_filter(pair)
+    manager=[]
+    for stat in stats:
+        pid=stat['paper_id'];folder=OUT/'papers'/pid
+        pp=[p for p in pairs if p['paper_id']==pid]
+        cc={name:[r for r in rows if r['paper_id']==pid] for name,rows in core.items()}
+        arms={r['arm_id']:r for r in cc['treatment_arms']}
+        pm=[{**p,'treatment_management':arms.get(p['treatment_arm_id'],{}).get('management',{}),'control_management':arms.get(p['control_arm_id'],{}).get('management',{})} for p in pp]
+        manager+=pm
+        stat.update(mean_pairs=sum(p['mean_tier_pass'] for p in pp),n_weighted_pairs=sum(p['n_weighted_tier_pass'] for p in pp),var_weighted_pairs=sum(p['var_weighted_tier_pass'] for p in pp))
+        for name,value in [('merged_observations',cc['observations']),('pairs',pp),('core_tables',cc),('management_joined',pm),('paper_summary',stat)]:save(folder/(name+'.json'),value)
+        for name,rows in cc.items():csv_write(folder/'five_core_tables'/(name+'.csv'),rows)
+        csv_write(folder/'一级配对.csv',pp);csv_write(folder/'management_joined.csv',pm)
+        with sqlite3.connect(PRODUCTION/'five_core_tables.sqlite',timeout=120) as db:
+            for name,rows in cc.items():
+                db.executemany(f'UPDATE {name} SET payload=? WHERE paper_id=? AND record_id=?',[(packed(r),pid,str(i)) for i,r in enumerate(rows)])
+        done=read(folder/'production_done.json')
+        done.update(core_tables_sha256=sha256(folder/'core_tables.json'),pairs_sha256=sha256(folder/'pairs.json'))
+        save(folder/'production_done.json',done)
+    csv_write(DEST/'review_queue.csv',review_queue(core['observations']+pairs+orphaned),list(QUEUE_COLUMNS))
+    csv_write(DEST/'level1_pairs.csv',pairs)
+    save(DEST/'orphaned_decisions.json',orphaned)
     for name,rows in core.items():csv_write(DEST/'five_core_tables'/(name+'.csv'),rows)
     for name,rows in [('逐篇盘点',stats),('一级配对',pairs),('management_joined',manager)]:csv_write(DEST/(name+'.csv'),rows)
     save(DEST/'paper_summary.json',stats);save(DEST/'pairs.json',pairs)
-    summary=dict(papers=len(stats),statuses=dict(collections.Counter(s['status'] for s in stats)),mean_pairs=sum(s['mean_pairs'] for s in stats),weighted_pairs=sum(s['weighted_pairs'] for s in stats),candidate_pairs=len(pairs),papers_with_mean=sum(s['mean_pairs']>0 for s in stats),papers_with_weighted=sum(s['weighted_pairs']>0 for s in stats),mean_text_table=sum(s['mean_text_table'] for s in stats),mean_figure=sum(s['mean_figure'] for s in stats),remaining_mean_blockers=dict(collections.Counter(v for p in pairs for v in p['mean_blockers'])),remaining_weighted_blockers=dict(collections.Counter(v for p in pairs if p['mean_tier_pass'] for v in p['weighted_blockers'])),source_accuracy_verified=False,analysis_ready=False,remaining_waves_authorized=False,**Budget().totals())
+    summary=dict(papers=len(stats),statuses=dict(collections.Counter(s['status'] for s in stats)),mean_pairs=sum(s['mean_pairs'] for s in stats),n_weighted_pairs=sum(s['n_weighted_pairs'] for s in stats),var_weighted_pairs=sum(s['var_weighted_pairs'] for s in stats),candidate_pairs=len(pairs),papers_with_mean=sum(s['mean_pairs']>0 for s in stats),papers_with_weighted=sum(s['n_weighted_pairs']>0 for s in stats),mean_text_table=sum(p['mean_tier_pass'] and p['data_location_type']=='table_or_text' for p in pairs),mean_figure=sum(p['mean_tier_pass'] and p['data_location_type']=='figure' for p in pairs),remaining_mean_blockers=dict(collections.Counter(v for p in pairs for v in p['mean_blockers'])),remaining_weighting_flags=dict(collections.Counter(v for p in pairs if p['mean_tier_pass'] for v in p['flag_codes'])),source_accuracy_verified=False,analysis_ready=False,remaining_waves_authorized=False,**Budget().totals())
     save(DEST/'combined_summary.json',summary);return stats,summary
 

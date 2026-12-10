@@ -1,6 +1,7 @@
 """Schema-driven cleanup; original values and stripped keys remain in audit."""
 import copy,math,re
 from decimal import Decimal,InvalidOperation
+from flag_rules import exception_flag
 EMPTY={'','na','n/a','none','null','not reported','unknown'}
 NUMBER=re.compile(r'^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?$')
 
@@ -19,7 +20,9 @@ def sanitize(value,schema,path=()):
                     new=int(dec) if dec==dec.to_integral_value() else float(dec)
                     if isinstance(new,float) and not math.isfinite(new):new=value
                     else:rule='numeric_string_to_number'
-            except (InvalidOperation,OverflowError,ValueError):pass
+            except (InvalidOperation,OverflowError,ValueError) as exc:
+                note={'path':list(path),'original':value,'normalized':value,'rule':'numeric_conversion_failed'}
+                exception_flag(note,'R04',exc);audit.append(note)
         if rule:
             result=new;audit.append(dict(path=list(path),original=value,normalized=new,rule=rule))
     elif isinstance(value,dict) and ('object' in types or 'properties' in schema):

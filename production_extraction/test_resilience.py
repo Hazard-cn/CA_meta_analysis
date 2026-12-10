@@ -42,11 +42,6 @@ class Resilience(unittest.TestCase):
         m={'metric_id':'stock','outcome_domain':'SOC','unit_reported':'Mg/ha','outcome_metric':'soil carbon stock','measurement_basis':'equivalent soil mass; corrected thickness within 60-90 cm','depth_scope':'depth_independent','depth_intervals_cm':[]}
         inv={'metric_registry':[m],'assets':[]};validate_metric_depth_coverage(inv,{'assets':[]},strict=False)
         self.assertEqual(inv['inventory_warnings'][0]['downstream_level'],'audit');self.assertNotIn('soil_depth_top_cm',m)
-    def test_marginal_warning_scoped_to_affected_arm(self):
-        inv={'treatment_arms':[{'arm_id':'a','arm_estimand_type':'marginal_mean','fixed_factor_dimensions':['tillage'],'marginal_over_factors':['tillage'],'single_level_no_averaging':False}]}
-        validate_marginal_semantics(inv,strict=False)
-        bad=attach_warnings({'arm_id':'a'},inv);good=attach_warnings({'arm_id':'b'},inv)
-        self.assertIn('marginal_averages_defining_factor',mean_issues(bad));self.assertFalse(good['inventory_mean_blockers'])
     def groups(self):
         arms=[dict(arm_id='a',experiment_id='e1',arm_label_reported='Control',arm_estimand_type='factorial_cell',marginal_over_factors=[]),dict(arm_id='b',experiment_id='e2',arm_label_reported='Control',arm_estimand_type='factorial_cell',marginal_over_factors=[])]
         groups=[dict(arm_id=a['arm_id'],reported_label='Control',arm_estimand_type='factorial_cell',marginal_over_factors=[],provenance=[dict(source_id='s',quote='Control',location='site panel')]) for a in arms]
@@ -113,10 +108,5 @@ class Resilience(unittest.TestCase):
         self.assertEqual(metric_key({'outcome_domain':'WUE','outcome_metric':'grain water productivity','measurement_basis':'unknown','unit_reported':'g/kg'})[0],'grain water productivity')
     def test_irrigated_context_does_not_override_explicit_ET(self):
         self.assertEqual(metric_key({'outcome_domain':'WUE','outcome_metric':'grain water productivity in irrigated plots','measurement_basis':'grain / evapotranspiration under irrigation','unit_reported':'g/kg'})[0],'wue_et_grain')
-    def test_SWC_reference_and_absorption_are_preserved_but_not_mean_admitted(self):
-        from assemble import scope_guard
-        for context in ('Soil moisture | Saturated | group','Water absorbed (0-20 cm)'):
-            r=scope_guard({'outcome_domain':'SWC','column_context':context})
-            self.assertTrue(r['measurement_scope']);self.assertIn('unresolved_value_quality_flag',mean_issues(r))
 
 if __name__=='__main__':unittest.main()

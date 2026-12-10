@@ -121,8 +121,8 @@ class Engineering(unittest.TestCase):
         self.assertNotEqual(r[0]['outcome_metric'],r[1]['outcome_metric'])
     def test_R02_R04_conservative_dispersion(self):
         r={'uncertainty_value':.4,'uncertainty_type':'SE','error_status':'read','unit_reported':'g/kg'}
-        self.assertEqual(sd_value(r,3)[1],'SE_sampling_scope_unresolved')
+        self.assertEqual(sd_value(r,3)[1],'W02')
         self.assertIsNone(sd_value({**r,'uncertainty_n_scope':'independent_units_per_arm'},3)[1])
-        self.assertEqual(sd_value({**r,'uncertainty_type':'unknown'},3)[1],'error_type_not_SD_or_SE')
+        self.assertEqual(sd_value({**r,'uncertainty_type':'unknown'},3)[1],'W02')
 
 if __name__=='__main__':unittest.main()
