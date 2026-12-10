@@ -49,7 +49,7 @@ PRINTED = re.compile(
     rf"(?:\s*(?:±|\+/-)\s*(?P<uncertainty>{NUMBER})(?:\s*(?P<uncertainty_annotation>{SIGNIFICANCE_TOKEN}))?\s*(?P<percent2>%?))?$"
 )
 _SIGNIFICANCE_SUPERSCRIPTS = str.maketrans("ᵃᵇᶜᵈᴬᴮᴰ", "abcdABD")
-APPROX_PREFIX = re.compile(r"^(?:(?:about|approximately|approx\.?|circa)\s+|[~≈约]\s*)", re.I)
+APPROX_PREFIX = re.compile(r"^(?:(?:about|approximately|approx\.?|circa)\s+|[~≈∼约]\s*)", re.I)
 PRINTED_SOURCE_KINDS = {"table", "text", "figure_printed"}
 
 
@@ -79,6 +79,16 @@ def parse_printed_number(value_raw, unit_reported=None):
     if prefix:
         result["approximate"] = True
         raw = raw[prefix.end():].strip()
+    # Currency symbols are accepted only with an explicitly matching original unit.
+    currency = re.match(r"^(US\s*\$|USD|\$)\s*", raw, re.I)
+    if currency:
+        declared_currency = re.sub(r"\s+", "", str(unit_reported or "")).lower()
+        token = re.sub(r"\s+", "", currency.group(1)).lower()
+        allowed = (declared_currency.startswith(("us$", "usd"))
+                   if token in {"us$", "usd"} else declared_currency.startswith(("$", "us$", "usd")))
+        if not allowed:
+            return result
+        raw = raw[currency.end():].strip()
     match = PRINTED.fullmatch(raw)
     if match is None:
         # Separate only an entire declared unit suffix, never arbitrary prose.
@@ -328,14 +338,14 @@ def _extend(target, other):
         target[key].extend(other[key])
 
 
-def _reviewed_conversion(evidence, factor, reported, standard, record_id):
+def _reviewed_conversion(evidence, factor, reported, standard, record_id, evidence_table="arm_observations", evidence_field="unit_conversion_factor"):
     if not evidence:
         return False
     rows = [evidence] if isinstance(evidence, dict) else list(evidence)
     if len(rows) != 1:
         return False
     row = rows[0]
-    if (row.get("table") != "arm_observations" or row.get("field") != "unit_conversion_factor"
+    if (row.get("table") != evidence_table or row.get("field") != evidence_field
             or (record_id is not None and row.get("record_id") != record_id)
             or row.get("review_status") != "reviewed"
             or decimal_value(row.get("normalized_value")) != factor):
@@ -352,7 +362,7 @@ def _reviewed_conversion(evidence, factor, reported, standard, record_id):
 
 
 def validate_conversion_contract(unit_reported, unit_standard, factor,
-                                 conversion_evidence=None, record_id=None):
+                                 conversion_evidence=None, record_id=None, *, evidence_table="arm_observations", evidence_field="unit_conversion_factor"):
     """Validate an explicit original-to-standard factor at either value scale.
 
     Known aliases/families have fixed factors. Unsupported conversions require
@@ -380,7 +390,7 @@ def validate_conversion_contract(unit_reported, unit_standard, factor,
         elif not scaled_equal(target[1], value, source[1]):
             result["errors"].append("unit_conversion_factor disagrees with the safe unit-scale whitelist")
         return result
-    if not _reviewed_conversion(conversion_evidence, value, unit_reported, unit_standard, record_id):
+    if not _reviewed_conversion(conversion_evidence, value, unit_reported, unit_standard, record_id, evidence_table, evidence_field):
         result["blockers"].append("unsupported unit conversion requires explicit reviewed unit_conversion_factor metadata evidence with both units and an equation")
     return result
 

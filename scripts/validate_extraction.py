@@ -23,6 +23,7 @@ from numeric_contract import validate_numeric_contract
 from dependency_contract import validate_dependency_contract, dependency_review_blockers
 from change_log_contract import validate_change_log
 from runoff_contract import validate_runoff
+from repair_contracts import validate_baselines
 
 from evidence_contract import (
     COVERAGE_STATUSES, DESIGN_SETTINGS, METADATA_EXTRA_FIELDS, METADATA_FIELDS, OBS_ENUMS, SCOPE_TYPES,
@@ -478,6 +479,7 @@ def validate_paper(folder: Path, schema_dir: Path | None = None) -> dict:
     visual = validate_visual_contract(folder, data, sidecars, initial_review,
                                      visual_contract_applied, errors, blockers, warnings, check_file)
     generic_observations = visual["generic_observation_ids"]
+    validate_baselines(folder, data, initial_review, errors, blockers, check_file)
     scopes = sidecars["arm_scopes"]
     errors.extend(validate_relations(data, scopes))
     validate_values(data, schema_dir, errors, blockers, warnings, sidecars["observation_evidence"], retained_unmapped_ids)

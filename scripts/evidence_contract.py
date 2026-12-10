@@ -14,7 +14,7 @@ from visual_extraction_contract import VISUAL_HEADERS, VISUAL_CONTRACT_VERSION
 from formula_contract import HEADERS as FORMULA_HEADERS
 
 SCHEMA_VERSION = "2.2"
-RELEASE_VERSION = "2.8.0"
+RELEASE_VERSION = "2.8.1"
 INTEGRITY_CONTRACT_VERSION = "2.5"
 TABLES = ("papers", "experiments", "treatment_arms", "comparisons", "arm_observations")
 PRIMARY_KEYS = dict(zip(TABLES, ("paper_id", "experiment_id", "arm_id", "comparison_id", "arm_observation_id")))
@@ -113,6 +113,9 @@ def create_templates(destination: Path) -> None:
     for name, header in SIDECAR_HEADERS.items():
         with (destination / f"{name}.csv").open("x", encoding="utf-8", newline="") as handle:
             csv.writer(handle, lineterminator="\n").writerow(header)
+    for name in ("baseline_source_evidence.json", "result_relation_unit_evidence.json", "nonmean_source_evidence.json"):
+        with (destination / name).open("x", encoding="utf-8") as handle:
+            json.dump({"version": "1", "records": []}, handle, ensure_ascii=False, indent=2)
     with (destination / "paper_review.json").open("x", encoding="utf-8") as handle:
         json.dump(PAPER_REVIEW_TEMPLATE, handle, ensure_ascii=False, indent=2)
         handle.write("\n")

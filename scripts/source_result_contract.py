@@ -10,6 +10,7 @@ from __future__ import annotations
 from collections import Counter, defaultdict
 from decimal import Decimal, InvalidOperation, ROUND_HALF_UP, localcontext
 import re
+from repair_contracts import NONMEAN_TYPES, validate_nonmean, relation_unit_evidence
 from numeric_contract import (PRINTED_SOURCE_KINDS, validate_printed_value,
                               validate_numeric_contract, validate_conversion_contract)
 
@@ -20,7 +21,7 @@ RESULT_HEADERS = {
     "observation_result_types": "arm_observation_id,result_type,approximate,denominator,definition,source_locator,evidence_image,review_status,reviewer".split(","),
 }
 RESULT_TYPES = {"mean", "composition_ratio", "relative_contrast"}
-DISPOSITIONS = {"core", "duplicate", "pending"}
+DISPOSITIONS = {"core", "duplicate", "pending", "nonmean"}
 IDENTITY_FIELDS = ("definition_id", "measurement_basis", "measurement_method", "treatment_scope_id", "time_basis", "depth_basis", "statistic_level", "denominator", "result_type")
 # Explicit missing-identity spellings, not a natural-language inference engine.
 # Underscores are separators here (e.g. endpoint_unspecified), and unqualified
@@ -30,7 +31,7 @@ UNKNOWN = re.compile(
     r"not(?:[\s_-]+(?:explicitly|clearly))?[\s_-]+(?:reported|specified|available|known|provided|stated|determined))(?![A-Za-z0-9])"
     r"|^\s*(?:n[./]?r\.?|n[./]?a\.?)\s*$"
     r"|未知|不明|未报告|未说明|未提供|未记载|未決|未决", re.I)
-APPROXIMATE = re.compile(r"\b(?:about|approximately|approx|circa)\b|[~≈]|约", re.I)
+APPROXIMATE = re.compile(r"\b(?:about|approximately|approx|circa)\b|[~≈∼]|约", re.I)
 
 
 def decimal_value(value):
@@ -172,20 +173,20 @@ def validate_result_contract(folder, data, sidecars, review, required, errors, b
                 blockers.append(f"{label}: recorded numeric result contradicts no-numeric/no-mean coverage disposition")
         if disposition not in DISPOSITIONS:
             errors.append(f"{label}: disposition must be core, duplicate or pending")
-        if row.get("result_type") not in RESULT_TYPES or row.get("approximate") not in {"yes", "no"}:
+        if row.get("result_type") not in (RESULT_TYPES | NONMEAN_TYPES) or row.get("approximate") not in {"yes", "no"}:
             errors.append(f"{label}: invalid result_type/approximate")
         if not row.get("value_raw", "").strip() or not row.get("unit_reported", "").strip():
             blockers.append(f"{label}: raw value and original unit required")
         value = decimal_value(row.get("value_reported", ""))
         if value is None and row.get("value_reported", "").strip():
             errors.append(f"{label}: value_reported must be finite")
-        elif value is None and disposition != "pending":
+        elif value is None and disposition != "pending" and row.get("result_type") != "range":
             blockers.append(f"{label}: unresolved numeric value cannot complete a result disposition")
         if APPROXIMATE.search(row.get("value_raw", "")) and row.get("approximate") != "yes":
             errors.append(f"{label}: approximate source qualifier was lost")
         numeric_issues = validate_printed_value(
             row.get("value_raw"), row.get("value_reported"), row.get("unit_reported"),
-            raw_is_printed=source is not None and source.get("source_kind") in PRINTED_SOURCE_KINDS,
+            raw_is_printed=source is not None and source.get("source_kind") in PRINTED_SOURCE_KINDS and row.get("result_type") not in NONMEAN_TYPES,
             approximate=row.get("approximate"), label=label + ".value_raw")
         errors.extend(numeric_issues["errors"])
         blockers.extend(numeric_issues["blockers"])
@@ -197,7 +198,11 @@ def validate_result_contract(folder, data, sidecars, review, required, errors, b
         if row.get("result_type") == "relative_contrast" and UNKNOWN.search(row.get("time_basis", "")):
             blockers.append(f"{label}: relative contrast needs an explicit known comparison time/baseline; never invent a second arm")
         reviewed(row, label)
-        if disposition == "pending":
+        if row.get("result_type") in NONMEAN_TYPES and disposition not in {"nonmean", "pending"}:
+            errors.append(f"{label}: nonmean statistic cannot populate or duplicate an arm mean")
+        if disposition == "nonmean":
+            validate_nonmean(folder, row, errors, blockers, check_file)
+        elif disposition == "pending":
             blockers.append(f"{label}: numeric result remains pending; preserve the result rather than dropping it")
         elif oid not in obs:
             errors.append(f"{label}: unknown arm_observation_id")
@@ -294,7 +299,9 @@ def validate_result_contract(folder, data, sidecars, review, required, errors, b
             errors.append(f"{label}: value_scale_factor must be a finite positive original-unit conversion")
         elif a is not None and b is not None:
             conversion_issues = validate_conversion_contract(
-                ref.get("unit_reported"), row.get("unit_reported"), relation.get("value_scale_factor"))
+                ref.get("unit_reported"), row.get("unit_reported"), relation.get("value_scale_factor"),
+                relation_unit_evidence(folder, relation, ref, row, errors, check_file), qid,
+                evidence_table="source_result_relations", evidence_field="value_scale_factor")
             errors.extend(f"{label}: {issue}" for issue in conversion_issues["errors"])
             blockers.extend(f"{label}: {issue}" for issue in conversion_issues["blockers"])
             if row.get("unit_reported") == ref.get("unit_reported") and factor != 1:

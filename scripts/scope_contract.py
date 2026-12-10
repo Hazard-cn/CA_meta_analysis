@@ -27,7 +27,7 @@ _ALIASES.update({"生产总cost": "Cost", "total production cost": "Cost"})
 # This controlled vocabulary is an accounting gate, not a language inference
 # engine. A genuine source using other wording stays pending for review.
 _BASIS_SIGNALS = {
-    "baseline": r"\b(?:baseline|initial(?:ly)?|pre[ -]?treatment|before (?:the )?(?:experiment|treatment)|at (?:the )?(?:start|beginning))\b|初始|处理前|试验前|基线",
+    "baseline": r"\b(?:baseline|initial(?:ly)?|pre[ -]?treatment|before (?:the )?(?:(?:start|beginning) of (?:the )?)?(?:experiment|treatment)|at (?:the )?(?:start|beginning))\b|初始|处理前|试验前|基线",
     "historical_secondary": r"\b(?:previous|earlier|historical|cited|et\s+al\.?|reported\s+by)\b|前人|既往|引用|文献",
     "simulated": r"\b(?:simulat\w*|model(?:led|ed)?\s+(?:output|yield|result|scenario)|scenario)\b|模拟|情景",
     "model_parameter": r"\b(?:model|parameter\w*|cropsyst|dssat|apsim|atmospheric)\b|模型|参数|大气",
@@ -342,7 +342,7 @@ def validate_scope_contract(paper_dir):
         elif isinstance(basis, str) and basis in _BASIS_SIGNALS:
             if not re.search(_BASIS_SIGNALS[basis], quote, re.I):
                 blockers.append(f"{label}: source_quote lacks a supported explicit {basis} context; keep pending")
-            if basis == "historical_secondary" and not re.search(r"\b(?:19|20)[0-9]{2}\b", quote):
+            if basis == "historical_secondary" and not re.search(r"\b(?:19|20)[0-9]{2}[a-z]?\b", quote):
                 blockers.append(f"{label}: historical/secondary quote must include its cited source year")
         if row.get("review_status") != "reviewed":
             blockers.append(f"{label}: inventory exclusion is not reviewed")

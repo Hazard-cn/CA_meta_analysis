@@ -7,6 +7,7 @@ No files are written. Five core headers and the 2.2 bundle schema stay unchanged
 from __future__ import annotations
 
 import json
+from repair_contracts import NONMEAN_TYPES, unknown_uncertainty_bridge
 import re
 from collections import Counter, defaultdict
 from decimal import Decimal
@@ -20,7 +21,7 @@ VISUAL_HEADERS = {
     "visual_panels": "panel_id,paper_id,source_pdf_page,figure_label,panel_label,source_id,panel_kind,outcome_family,axis_unit_reported,axis_direction,axis_scale,legend_mapping,statistic_level,expected_position_count,position_ids,coverage_status,source_locator,evidence_image,review_status,reviewer,notes".split(","),
     "visual_value_positions": "position_id,panel_id,series_id,context_id,measurement_identity,route,mean_capture,mean_result_id,arm_observation_id,candidate_result_ids,identity_evidence,uncertainty_capture,uncertainty_type,uncertainty_source_id,uncertainty_value_reported,uncertainty_unit_reported,bundle_dir,point_id,graph_to_reported_factor,source_locator,evidence_image,review_status,reviewer,notes".split(","),
 }
-ROUTES = {"graph_only", "text_table_direct", "conflict", "pending", "out_of_scope"}
+ROUTES = {"graph_only", "text_table_direct", "conflict", "pending", "out_of_scope", "nonmean"}
 MEAN_CAPTURES = {"printed", "digitized", "unavailable", "not_applicable"}
 UNCERTAINTY_CAPTURES = {"printed", "digitized", "unavailable", "not_reported", "not_applicable"}
 PANEL_KINDS = {"quantitative", "qualitative"}
@@ -298,7 +299,18 @@ def validate_visual_contract(folder, data, sidecars, review, required, errors,
                 errors.append(f"{label}: unknown candidate result {rid}")
         mean_result = ledger.get(pos.get("mean_result_id"), {})
         source_positions[panel.get("source_id")].append(pos)
-        if route in {"pending", "conflict"}:
+        if route == "nonmean":
+            if oid or capture != "not_applicable" or pos.get("mean_result_id") or len(candidates) != 1:
+                errors.append(f"{label}: nonmean route requires one candidate result and no core mean")
+            nonmean = ledger.get(candidates[0], {}) if len(candidates) == 1 else {}
+            if nonmean.get("disposition") != "nonmean" or nonmean.get("result_type") not in NONMEAN_TYPES:
+                errors.append(f"{label}: nonmean route needs a typed nonmean ledger result")
+            if nonmean.get("source_id") != panel.get("source_id"):
+                errors.append(f"{label}: nonmean source differs from panel")
+            for field in IDENTITY_FIELDS:
+                if identity.get(field) != nonmean.get(field):
+                    errors.append(f"{label}: nonmean result identity differs from position")
+        elif route in {"pending", "conflict"}:
             blockers.append(f"{label}: {route} mean remains unresolved")
             if capture != "unavailable":
                 errors.append(f"{label}: unresolved mean must use mean_capture=unavailable")
@@ -378,7 +390,7 @@ def validate_visual_contract(folder, data, sidecars, review, required, errors,
             blockers.append(f"{label}: graphical uncertainty remains unavailable")
             if uvalue or core.get("uncertainty_value", "").strip():
                 errors.append(f"{label}: unavailable uncertainty cannot contain a guessed value")
-            if core and core.get("uncertainty_type") != pos.get("uncertainty_type"):
+            if core and core.get("uncertainty_type") != pos.get("uncertainty_type") and not unknown_uncertainty_bridge(core, pos):
                 errors.append(f"{label}: preserve the source-known uncertainty type even when unreadable")
         else:
             if uvalue or pos.get("uncertainty_unit_reported") or core.get("uncertainty_value", "").strip():
@@ -427,7 +439,7 @@ def validate_visual_contract(folder, data, sidecars, review, required, errors,
                     errors.append(f"{label}: generic known uncertainty type was changed or discarded")
             applicable_flags = []
             for flag in array(point.get("precision_flags", "[]"), label + ".generic.precision_flags"):
-                if flag.startswith("mean_") and capture != "digitized":
+                if flag.startswith("mean_") and capture != "digitized" and route != "nonmean":
                     continue
                 if (flag.startswith("uncertainty_") or flag == "cap_grid_overlap") and uncertainty not in {"digitized", "unavailable"}:
                     continue
@@ -466,6 +478,12 @@ def validate_visual_contract(folder, data, sidecars, review, required, errors,
                 errors.append(f"{label}: different output/reported units need explicit conversion and identity evidence")
             if core and point.get("output_unit") == core.get("unit_reported") and graph_factor not in {None, Decimal(1)}:
                 errors.append(f"{label}: matching output/reported units require factor 1; the bundle already applied unit_factor")
+            if route == "nonmean" and len(candidates) == 1:
+                nr = ledger.get(candidates[0], {})
+                if point.get("unit_status") != "confirmed" or point.get("mean_usable") != "yes":
+                    blockers.append(f"{label}: nonmean coordinate geometry/units are pending")
+                if point.get("output_unit") != nr.get("unit_reported") or not scaled_equal(point.get("mean_value"), graph_factor, nr.get("value_reported")):
+                    errors.append(f"{label}: nonmean coordinate differs from verified geometry value/unit")
             for capture_field, point_field, usable_field, core_field, scale_field in (
                 ("mean_capture", "mean_value", "mean_usable", "mean_value", "value_scale"),
                 ("uncertainty_capture", "uncertainty_value", "uncertainty_usable", "uncertainty_value", "uncertainty_scale"),

@@ -51,7 +51,7 @@ def formula_family(row):
     text = " ".join(normalized(row.get(k)) for k in ("outcome_name_standard", "outcome_name_reported", "outcome_metric"))
     if code in {"WT06", "WUE", "WPI", "WPI+R"} or re.search(r"\bwue\b|water[_ ](?:use[_ ])?(?:efficiency|productivity)|\bwpi(?:\+r)?\b|水分?利用效率|水生产率", text):
         return "WUE"
-    if code in {"NT06", "NUE"} or re.search(r"\bnue\b|nitrogen[_ ]use[_ ]efficiency|agronomic[_ ]efficiency|recovery[_ ]efficiency|partial[_ ]factor[_ ]productivity|氮.*(?:效率|生产力)", text):
+    if code in {"NT06", "NUE"} or re.search(r"\bnue\b|(?:nitrogen|\bn)[_ ]use[_ ]efficiency|agronomic[_ ]efficiency|recovery[_ ]efficiency|partial[_ ]factor[_ ]productivity|氮.*(?:效率|生产力)", text):
         return "NUE"
     return None
 
