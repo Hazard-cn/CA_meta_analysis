@@ -35,6 +35,7 @@ def numeric_located(r):
 
 def mean_issues(r):
     issues=[]
+    if r.get('target_crop_eligible') is False:issues.append('non_target_crop_observation')
     if not finite(r.get('mean_value')) or r.get('mean_status')!='read':issues.append('mean_missing_or_unclear')
     elif r['mean_value']<=0:issues.append('nonpositive_mean_no_logRR')
     if r.get('is_change_score') is not False:issues.append('change_score_or_unknown_no_logRR')
@@ -59,6 +60,7 @@ def independent_n(r,arm,exp):
     return value,None
 
 def sd_value(r,n):
+    if r.get('uncertainty_scope')=='model_marginal_mean_SEM':return None,'marginal_model_SEM_requires_variance_design_verification'
     value=r.get('uncertainty_value');typ=r.get('uncertainty_type')
     if not finite(value) or value<0 or r.get('error_status')!='read':return None,'dispersion_missing_or_unclear'
     if typ=='SD':return value*unit_info(r['unit_reported'])[1],None
@@ -153,5 +155,6 @@ def build_pairs(pid,inv,rows):
                 pair={'pair_id':f'{pid}:pair:{len(pairs)+1}','paper_id':pid,'experiment_id':comp['experiment_id'],'comparison_id':comp['comparison_id'],'treatment_arm_id':a['arm_id'],'control_arm_id':b['arm_id'],'study_design_class':inv['paper']['study_design_class'],'treatment_observation_id':t['arm_observation_id'],'control_observation_id':c['arm_observation_id'],'outcome_domain':t['outcome_domain'],'outcome_metric':t['outcome_metric'],'crop':t['crop_name'],'year':t['measurement_year'],'season':t['season_label'],'timepoint':t['timepoint_within_year'],'soil_depth_top_cm':t['soil_depth_top_cm'],'soil_depth_bottom_cm':t['soil_depth_bottom_cm'],'measurement_basis':t['measurement_basis'],'is_marginal_mean':t['is_marginal_mean'],'unit_standard':unit_info(t['unit_reported'])[0],'treatment_mean_raw':t['mean_value'],'control_mean_raw':c['mean_value'],'treatment_unit_raw':t['unit_reported'],'control_unit_raw':c['unit_reported'],'treatment_mean_standard':t['mean_value']*factor if finite(t['mean_value']) else None,'control_mean_standard':c['mean_value']*cfactor if finite(c['mean_value']) else None,'treatment_n':tn,'control_n':cn,'treatment_sd_standard':tsd,'control_sd_standard':csd,'treatment_variance_standard':tsd**2 if tsd is not None else None,'control_variance_standard':csd**2 if csd is not None else None,'mean_tier_pass':not errors,'weighted_tier_pass':not errors and not weight,'mean_blockers':sorted(set(errors)),'weighted_blockers':sorted(set(errors+weight)),'contrast_class':mc,'management_differences':diff,'management_unknown_fields':unknown,'data_location_type':'figure' if 'figure' in (t.get('data_location_type'),c.get('data_location_type')) else 'table_or_text','treatment_source_type':t.get('data_location_type'),'control_source_type':c.get('data_location_type'),'treatment_provenance':t['provenance'],'control_provenance':c['provenance'],'source_pdf_sha256':t['source_pdf_sha256'],'is_change_score':t['is_change_score'] or c['is_change_score'],'is_baseline_zero':t['is_baseline_zero'] or c['is_baseline_zero'],'shared_control_id':comp['shared_control_id'],'experiment_family_id':exp.get('experiment_family_id'),'repeated_measurement':exp.get('repeated_measurement'),'dependency_handling_required':True,'source_accuracy_verified':False,'analysis_ready':False}
                 pair.update(site_id=t.get('site_id',''),site_name_reported=t.get('site_name_reported',''),stratum_id=t.get('stratum_id',''),stratum_label_reported=t.get('stratum_label_reported',''),n_scope=exp.get('n_scope'),experimental_unit=exp.get('experimental_unit'),replicates_per_treatment=exp.get('replicates_per_treatment'),n_scope_rule='explicit_independent_units_per_arm' if exp.get('n_scope')=='independent_units_per_arm' else exp.get('n_scope'))
                 pair.update(control_site_id=c.get('site_id',''),control_site_name_reported=c.get('site_name_reported',''),pairing_unit_id=comp['comparison_id'] if comparison_key(t)!=identity(t,False) else t.get('pairing_unit_id',''),equivalent_soil_mass_Mg_ha=t.get('equivalent_soil_mass_Mg_ha'),yield_basis=t.get('yield_basis'))
+                pair.update(stratum_dimensions=t.get('stratum_dimensions',{}),table_figure_id=t.get('table_figure_id',''))
                 pairs.append(pair)
     return pairs

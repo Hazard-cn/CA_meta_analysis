@@ -1,6 +1,7 @@
 """Semantic keys with raw values retained; no paper-specific mappings."""
 import copy,re,unicodedata
 from common import hashtext
+from evidence_rules import inherit_metadata,apply_subgroups,normalize_text
 def compact(s):return re.sub(r'[^\w]+|_', '',unicodedata.normalize('NFKC',str(s)).casefold())
 def arm_aliases(inv):return {compact(a['arm_label_reported']) for a in inv['treatment_arms']}|{compact(a['arm_id']) for a in inv['treatment_arms']}
 def location_has_armcode(value,inv):
@@ -52,26 +53,47 @@ def normalize_row(row,inv,legacy=False):
     # Registry IDs are the authoritative cross-chunk keys, not newly phrased names.
     if row.get('metric_id'):
         record=next((m for m in inv.get('metric_registry',[]) if m['metric_id']==row['metric_id']),None)
-        if record:row.update(outcome_metric=record['outcome_metric'],measurement_basis=record['measurement_basis'])
+        if record:
+            row['outcome_metric']=record['outcome_metric']
+            row.setdefault('measurement_basis',record.get('measurement_basis',''))
     else:row['outcome_metric'],row['measurement_basis']=metric_key(row)
     row['unit_reported']=normalize_unit(row.get('unit_reported'))
-    # Per-row scientific dimensions override paper-wide summary wording.
-    context=' '.join(str(row.get(k,'')) for k in ('row_context','column_context','outcome_name_reported','measurement_basis'))
+    row['outcome_metric']=metric_key(row)[0]
+    row=inherit_metadata(row,inv)
+    context=' '.join(str(row.get(k,'') or '') for k in ('row_context','column_context','outcome_name_reported','measurement_basis'))
+    descriptor=' '.join(str(row.get(k,'') or '') for k in ('column_context','outcome_name_reported'))
+    basis_rule=row.get('basis_rule',{})
     if row.get('outcome_domain')=='Yield':
-        if re.search(r'adjusted.*yield|yield.*adjusted',context,re.I):
-            row.update(outcome_metric='economic_adjusted_grain_yield',measurement_basis='economic_adjustment',yield_basis='economic_adjusted')
-        elif re.search(r'equivalent.*yield|yield.*equivalent|price.convert',context,re.I):
-            row.update(outcome_metric='equivalent_yield',measurement_basis='price_equivalence',yield_basis='equivalent')
+        relative=bool(re.search(r'relative.*yield|yield.*(?:increase|change|response).*%|yield increase',descriptor,re.I) and (row.get('unit_reported')=='%' or '%' in descriptor))
+        moisture=basis_rule.get('basis_type')=='grain_moisture_adjusted' or bool(re.search(r'moisture[ -]?adjusted|adjusted.{0,40}moisture|moisture.{0,40}adjusted',context,re.I))
+        economic=basis_rule.get('basis_type')=='economic_price_equivalent' or bool(re.search(r'price|economic|monetary|equivalent[ _-]*yield|yield[ _-]*equivalent',context,re.I))
+        if relative:
+            row.update(outcome_metric='relative_yield_change_percent',measurement_basis='relative_change_percent',yield_basis='relative_change_percent')
+            row.setdefault('quality_flags',[]).append('ambiguous_non_absolute_yield_mean')
+        elif economic:
+            row.update(outcome_metric='economic_adjusted_grain_yield',measurement_basis='economic_price_equivalent',yield_basis='economic_adjusted')
+        elif moisture:
+            pct=basis_rule.get('moisture_percent_reported')
+            if pct is None:
+                m=re.search(r'(\d+(?:\.\d+)?)\s*%\s*(?:grain\s+)?moisture',context,re.I);pct=float(m[1]) if m else None
+            row.update(outcome_metric='grain_yield',measurement_basis='grain_yield_at_'+str(pct)+'pct_moisture' if pct is not None else 'moisture_adjusted_grain_yield',yield_basis='raw_grain_moisture_adjusted',grain_moisture_percent=pct)
+        elif re.search(r'adjusted',descriptor,re.I):
+            row.update(outcome_metric='grain_yield',yield_basis='adjustment_unspecified')
+            row.setdefault('quality_flags',[]).append('ambiguous_yield_adjustment_basis')
         elif not re.search(r'silage|straw|biomass|forage',context,re.I):
-            row.update(outcome_metric='grain_yield',measurement_basis='harvest_area',yield_basis='raw_grain')
-    if re.search(r'equivalent soil mass|\bESM\b',context,re.I):
-        matches=re.findall(r'(?:equivalent soil mass|\bESM\b|soil mass)\s*(?:=|:)?\s*([\d,]+(?:\.\d+)?)\s*(Mg|kg)\s*(?:/\s*ha|ha\s*[-−]?\s*1)',str(row.get('row_context','')),re.I)
+            row.update(outcome_metric='grain_yield',measurement_basis=row.get('measurement_basis') or 'harvest_area',yield_basis='raw_grain')
+    # A true per-row mass layer is distinct from a method's total profile reference.
+    if re.search(r'equivalent soil mass|\bESM\b',context,re.I) and basis_rule.get('basis_type')!='fixed_depth':
+        matches=re.findall(r'(?:equivalent soil mass|\bESM\b|soil mass)\s*(?:=|:)?\s*([\d,]+(?:\.\d+)?)\s*(Mg|kg|t)\s*(?:/\s*ha|ha\s*[-−]?\s*1)',str(row.get('row_context','')),re.I)
         masses={float(v.replace(',',''))*(.001 if unit.lower()=='kg' else 1) for v,unit in matches}
         if isinstance(row.get('equivalent_soil_mass_Mg_ha'),(int,float)):masses.add(float(row['equivalent_soil_mass_Mg_ha']))
+        ref=basis_rule.get('reference_soil_mass_Mg_ha')
+        if ref in masses and (row.get('soil_depth_top_cm'),row.get('soil_depth_bottom_cm'))!=(basis_rule.get('reference_depth_top_cm'),basis_rule.get('reference_depth_bottom_cm')):masses.remove(ref)
         if len(masses)==1:
-            mass=masses.pop();label=f'equivalent soil mass {mass:g} Mg/ha'
-            row.update(equivalent_soil_mass_Mg_ha=mass,measurement_basis=label,stratum_label_reported=label)
+            mass=masses.pop();label=f'equivalent soil mass {mass:g} Mg/ha';row.update(equivalent_soil_mass_Mg_ha=mass,measurement_basis=label,stratum_label_reported=label)
+        elif basis_rule.get('basis_type')=='equivalent_soil_mass':row['equivalent_soil_mass_Mg_ha']=None
         else:row.setdefault('quality_flags',[]).append('ambiguous_equivalent_soil_mass_layer')
+    row=apply_subgroups(row)
     for k in ('season_label','timepoint_within_year','measurement_year'):
         if str(row.get(k,'')).lower() in ('unknown','not_reported','not reported','unclear','none'):row[k]=''
     if row['outcome_domain']=='SWC' and any(x in str(before.get('measurement_basis','')).lower() for x in ('incubation','laboratory')):

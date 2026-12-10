@@ -1,9 +1,10 @@
 """Offline five-table assembly, reproducible accounting and portable reviews."""
-import copy,csv,collections,statistics,html,base64,random,math
+import copy,csv,collections,statistics,html,base64,random,math,re
 from common import *
 from gate import deduplicate,build_pairs,unit_info
 from semantics import normalize_row,normalize_unit,validate_locations
 from provenance import bind_provenance
+from evidence_rules import completeness_warnings,error_definitions,planning_identity_warnings
 
 DEST=OUT/'delivery'
 def csv_write(path,rows):
@@ -30,6 +31,8 @@ def figure_rows(pid,inv,b):
             row.update(vision_transport=transport,extraction_method='direct_Terra_fixed_slots_'+transport,
                        value_raw='Terra figure digitization via '+transport+'; not a printed numerical table cell')
             if not v:row['quality_flags']=['unreadable_missing_vision_result']
+            identity_notes=planning_identity_warnings(row,j,arms)
+            if identity_notes:row['quality_flags'].append('ambiguous_planned_treatment_identity');row['planning_identity_warnings']=identity_notes
             actual=v.get('actual_unit')
             if actual:
                 if normalize_unit(actual)!=normalize_unit(item['unit_reported']):row['quality_flags'].append('ambiguous_unit_between_planning_and_reading')
@@ -42,8 +45,8 @@ def scope_guard(row):
     text=' '.join(str(row.get(k,'')) for k in ('outcome_name_reported','outcome_metric','measurement_basis','crop_name')).casefold()
     if row['outcome_domain']=='Yield' and any(x in text for x in ('silage','straw','whole plant','biomass yield','forage')):
         row.setdefault('quality_flags',[]).append('ambiguous_target_yield_non_grain_or_seed')
-    if row['outcome_domain']=='Yield' and any(x in str(row.get('column_context','')).casefold() for x in ('adjusted','equivalent','price converted')):
-        row.setdefault('quality_flags',[]).append('ambiguous_target_yield_adjusted_or_equivalent')
+    if row['outcome_domain']=='Yield' and row.get('measurement_basis') in ('economic_price_equivalent','relative_change_percent'):
+        row.setdefault('quality_flags',[]).append('ambiguous_target_yield_non_absolute_grain')
     return row
 
 CORE=('papers','experiments','treatment_arms','comparisons','observations')
@@ -56,8 +59,17 @@ def assemble_one(paper,final=True):
         leaves=sorted((folder/'text_parts').glob('*.json'))
         rows=[r for p in leaves for r in read(p)['observations']]
         rows+=figure_rows(pid,inv,b)
-        for r in rows:
-            r=scope_guard(r);validate_locations([r],inv)
+        warnings=completeness_warnings(inv,rows,b);save(folder/'completeness_warnings.json',warnings)
+        if warnings:text={**text,'status':'partial','errors':text.get('errors',[])+warnings}
+        for i,r in enumerate(rows):
+            r=normalize_row(r,inv);r=scope_guard(r);validate_locations([r],inv)
+            arm=next(a for a in inv['treatment_arms'] if a['arm_id']==r['arm_id'])
+            crops=' '.join(arm['management'].get('crop_sequence',[])).lower()
+            target=bool(re.search(r'wheat|maize|corn|rice|barley|rye|sorghum|oat|millet|triticale|bean|pea|lentil|pulse|cereal',crops))
+            excluded=bool(re.search(r'pasture|grass|alfalfa|cotton|rapeseed|sugar.?beet|stevia|agave|fruit|peanut',crops))
+            r['target_crop_eligible']=False if excluded and not target else True if target else None
+            r['observation_scope']='audit_only_non_target_crop' if r['target_crop_eligible'] is False else 'target_or_scope_review'
+            rows[i]=r
         rows,duplicates=deduplicate(rows)
         pairs=build_pairs(pid,inv,rows) if inv['admission_confirmed'] else []
         arms={a['arm_id']:a for a in inv['treatment_arms']}
@@ -77,6 +89,7 @@ def assemble_one(paper,final=True):
     for name,data in core.items():csv_write(folder/'five_core_tables'/(name+'.csv'),data)
     csv_write(folder/'一级配对.csv',pairs);csv_write(folder/'management_joined.csv',manager)
     # One database transaction commits all five tables for a paper. Raw receipts stay immutable.
+    PRODUCTION.mkdir(parents=True,exist_ok=True)
     with sqlite3.connect(PRODUCTION/'five_core_tables.sqlite',timeout=120) as db:
         db.execute('PRAGMA journal_mode=WAL');db.execute('BEGIN IMMEDIATE')
         for name,data in core.items():
@@ -97,7 +110,7 @@ def aggregate():
         stats.append(read(folder/'paper_summary.json'));pairs+=read(folder/'pairs.json');manager+=read(folder/'management_joined.json')
         for name,rows in read(folder/'core_tables.json').items():core[name]+=rows
     for name,rows in core.items():csv_write(DEST/'five_core_tables'/(name+'.csv'),rows)
-    for name,rows in [('100篇逐篇盘点',stats),('一级配对',pairs),('management_joined',manager)]:csv_write(DEST/(name+'.csv'),rows)
+    for name,rows in [('逐篇盘点',stats),('一级配对',pairs),('management_joined',manager)]:csv_write(DEST/(name+'.csv'),rows)
     save(DEST/'paper_summary.json',stats);save(DEST/'pairs.json',pairs)
     summary=dict(papers=len(stats),statuses=dict(collections.Counter(s['status'] for s in stats)),mean_pairs=sum(s['mean_pairs'] for s in stats),weighted_pairs=sum(s['weighted_pairs'] for s in stats),candidate_pairs=len(pairs),papers_with_mean=sum(s['mean_pairs']>0 for s in stats),papers_with_weighted=sum(s['weighted_pairs']>0 for s in stats),mean_text_table=sum(s['mean_text_table'] for s in stats),mean_figure=sum(s['mean_figure'] for s in stats),remaining_mean_blockers=dict(collections.Counter(v for p in pairs for v in p['mean_blockers'])),remaining_weighted_blockers=dict(collections.Counter(v for p in pairs if p['mean_tier_pass'] for v in p['weighted_blockers'])),source_accuracy_verified=False,analysis_ready=False,remaining_waves_authorized=False,**Budget().totals())
     save(DEST/'combined_summary.json',summary);return stats,summary

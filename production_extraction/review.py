@@ -6,12 +6,7 @@ def table(rows,fields):
     return '<div class="scroll"><table><thead><tr>'+''.join('<th>'+html.escape(k)+'</th>' for k in fields)+'</tr></thead><tbody>'+''.join('<tr>'+''.join('<td>'+html.escape(str(r.get(k,'')))+'</td>' for k in fields)+'</tr>' for r in rows)+'</tbody></table></div>'
 STYLE='body{font:15px/1.65 system-ui;max-width:1300px;margin:0 auto;padding:26px;color:#192b3a;background:#f6f8fa}section{padding:20px;background:white;border:1px solid #d8e1e8;margin:22px 0}img{max-width:100%;height:auto}table{border-collapse:collapse;font-size:12px}th,td{border:1px solid #d8e1e8;padding:7px;vertical-align:top}th{background:#edf4f9}.scroll{overflow:auto}p,blockquote{overflow-wrap:anywhere}code{overflow-wrap:anywhere}.badge{color:#8d4000}'
 def review(stats):
-    rng=random.Random(read(OUT/'run_policy.json')['seed']+1);chosen=[]
-    for condition in (lambda s:s.get('extracted_design',s['sample_design'])=='observational_survey',lambda s:s.get('filtered_target_regions',0)>0,lambda s:s.get('mean_text_table',0)>0):
-        eligible=[s for s in stats if condition(s) and s['paper_id'] not in chosen]
-        if eligible:chosen.append(rng.choice(eligible)['paper_id'])
-    remaining=[s['paper_id'] for s in stats if s['paper_id'] not in chosen]
-    chosen+=rng.sample(remaining,10-len(chosen));dest=DEST/'review';dest.mkdir(exist_ok=True)
+    chosen=[p['paper_id'] for p in read(OUT/'wave_manifest.json')['papers']];dest=DEST/'review';dest.mkdir(exist_ok=True)
     links=[]
     for pid in chosen:
         folder=OUT/'papers'/pid;b=read(folder/'source_bundle.json');inv=read(folder/'inventory.json') if (folder/'inventory.json').exists() else {'paper':{'title':Path(b['pdf_path']).name},'assets':[],'experiments':[],'treatment_arms':[]};pairs=read(folder/'pairs.json');obs=read(folder/'merged_observations.json');stat=next(s for s in stats if s['paper_id']==pid);sections=[]
@@ -33,6 +28,10 @@ def review(stats):
             imagefile=dest/(pid+'_source_page.png')
             with fitz.open(b['pdf_path']) as doc:doc[0].get_pixmap(matrix=fitz.Matrix(1.5,1.5),alpha=False).save(imagefile)
             sections.append('<section><h2>原文物理页1</h2><p>本篇本轮没有可展示的目标图表提取结果；保留原文首页供定位。</p><img src="'+embed(imagefile)+'"></section>')
+        changes=[r for r in read(DEST/'field_corrections_comparison.json') if r['paper_id']==pid]
+        sections.insert(0,'<section><h2>修复前后逐字段对照</h2>'+table(changes,['original_record_id','field','old_value','proposed_value','new_record_id','new_value','repair_status','source_location'])+'</section>')
+        for imagefile in sorted((ROOT/'reports/production_wave01_audit3_20261125/evidence').glob(stat['production_id']+'_*.png')):
+            sections.append('<section><h2>原抽查来源裁图 · '+html.escape(imagefile.stem)+'</h2><img loading="lazy" src="'+embed(imagefile)+'"></section>')
         body='<!doctype html><html lang="zh-CN"><meta charset="utf-8"><title>'+pid+' 原图表复核</title><style>'+STYLE+'</style><h1>'+pid+' · 原图表复核</h1><p>'+html.escape(inv['paper']['title'])+'</p><p>PDF SHA256：'+b['pdf_sha256']+'</p><p class="badge">页面内嵌原图，离线可打开。自动门禁通过不等于原文数值已人工核准；本轮未人工改值。</p>'+table([stat],['sample_design','extracted_design','status','candidate_pairs','mean_pairs','weighted_pairs','deepseek_requests','deepseek_cny','openai_plan_usd','openai_read_usd','zero_reason','text_errors','vision_errors'])+'<section><h2>方法与处理原文依据</h2>'+table([{'kind':group,'record':r.get('experiment_id',r.get('arm_id')),'quote':r['provenance']} for group in ('experiments','treatment_arms') for r in inv[group]],['kind','record','quote'])+'</section>'+''.join(sections)+'<section><h2>一级配对与门禁</h2>'+table(pairs,['pair_id','outcome_domain','year','treatment_arm_id','control_arm_id','treatment_mean_raw','control_mean_raw','mean_tier_pass','weighted_tier_pass','mean_blockers','weighted_blockers','treatment_provenance','control_provenance'])+'</section></html>'
-        (dest/(pid+'.html')).write_text(body,encoding='utf8');links.append('<p><a href="'+pid+'.html">'+pid+'</a> · '+stat['sample_design']+'</p>')
-    (dest/'index.html').write_text('<!doctype html><meta charset="utf-8"><title>10篇原图表复核</title><style>'+STYLE+'</style><h1>10篇便携原图表复核</h1><p>固定种子选取，覆盖调查、图值与表格。原图已内嵌各页，无外部依赖。</p>'+''.join(links),encoding='utf8');save(DEST/'review_selection.json',{'seed':read(OUT/'run_policy.json')['seed']+1,'paper_ids':chosen,'count':10})
+        (dest/(pid+'.html')).write_text(body,encoding='utf8');links.append('<p><a href="'+pid+'.html">'+stat['production_id']+'</a> · '+html.escape(inv['paper']['title'])+'</p>')
+    (dest/'index.html').write_text('<!doctype html><meta charset="utf-8"><title>三篇修复原图表复核</title><style>'+STYLE+'</style><h1>三篇修复便携原图表复核</h1><p>仅本次授权的三篇修复验证，不新增盲抽。原图已内嵌各页，无外部依赖。</p>'+''.join(links),encoding='utf8');save(DEST/'review_selection.json',{'selection':'user_authorized_repair_only','paper_ids':chosen,'count':len(chosen)})

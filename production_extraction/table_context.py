@@ -1,0 +1,112 @@
+"""Lossless span expansion and context-preserving table slices; no paper rules."""
+import re,copy,html
+from bs4 import BeautifulSoup
+
+ERROR_LABEL=re.compile(r'^\s*(?:S\.?E\.?M?\.?|S\.?D\.?|LSD|SED|standard\s+(?:error|deviation))\b',re.I)
+NUMBER=re.compile(r'^\s*[$\\{}\s]*[+−-]?\d+(?:[.,]\d+)?')
+def cell_text(c):return c.get_text(' ',strip=True)
+def expand_html(markup):
+    soup=BeautifulSoup(markup,'html.parser');table=soup.find('table')
+    if table is None:raise ValueError('No HTML table')
+    grid=[];origins=[];raw=[];header_end=0
+    trs=[t for t in table.find_all('tr') if t.find_parent('table') is table]
+    for ri,tr in enumerate(trs):
+        while len(grid)<=ri:grid.append([]);origins.append([])
+        cells=tr.find_all(['td','th'],recursive=False);raw.append(cells);col=0
+        for ci,cell in enumerate(cells):
+            while col<len(grid[ri]) and grid[ri][col] is not None:col+=1
+            rs=int(cell.get('rowspan',1));cs=int(cell.get('colspan',1))
+            if rs==0:rs=len(trs)-ri
+            if min(rs,cs)<1 or max(rs,cs)>1000:raise ValueError('Invalid HTML span')
+            for rr in range(ri,ri+rs):
+                while len(grid)<=rr:grid.append([]);origins.append([])
+                while len(grid[rr])<col+cs:grid[rr].append(None);origins[rr].append(None)
+                for cc in range(col,col+cs):
+                    if grid[rr][cc] is not None:raise ValueError('Overlapping HTML spans')
+                    grid[rr][cc]=cell_text(cell);origins[rr][cc]=dict(row=ri+1,cell=ci+1,rowspan=rs,colspan=cs)
+            col+=cs
+        if tr.find_parent('thead') or (ri==header_end and cells and all(c.name=='th' and c.get('scope')!='row' for c in cells)):header_end=max(header_end,ri+1)
+    width=max(map(len,grid),default=0)
+    for row,origin in zip(grid,origins):row.extend(['']*(width-len(row)));origin.extend([None]*(width-len(origin)))
+    grid=[[v or '' for v in row] for row in grid]
+    if not header_end and grid:
+        header_end=max([1]+[o['row']+o['rowspan']-1 for o in origins[0] if o])
+        # Continue through text-only column labels and four-digit year headers.
+        while header_end<len(grid):
+            row=grid[header_end];nonempty=[v for v in row if v.strip()]
+            if len(set(nonempty))<=1:break
+            data_values=[v for v in row[1:] if NUMBER.match(v) and not re.fullmatch(r'(?:19|20)\d{2}',v.strip())]
+            if data_values:break
+            if any(v in ('*','**','NS','NA') for v in row[1:]):break
+            header_end+=1
+    headers=grid[:header_end];rows=[];group=[];block=0;active_titles={}
+    for ri,row in enumerate(grid[header_end:],header_end):
+        nonempty=list(dict.fromkeys(v for v in row if v.strip()))
+        tr=trs[ri] if ri<len(trs) else None
+        if tr and tr.find_parent('tfoot'):role='footnote'
+        elif len(nonempty)==1 and not NUMBER.match(nonempty[0]) and not ERROR_LABEL.match(nonempty[0]):
+            role='group';block+=1;title=nonempty[0]
+            if re.search(r'short.term|long.term|experiment|trial',title,re.I):active_titles={};level='experiment'
+            elif re.search(r'\bsite\b|\bstation\b',title,re.I):active_titles={k:v for k,v in active_titles.items() if k=='experiment'};level='site'
+            elif re.search(r'rhizosphere|bulk soil',title,re.I):active_titles={k:v for k,v in active_titles.items() if k in ('experiment','site')};level='soil_compartment'
+            else:level='factor_or_section'
+            active_titles[level]=title;group=list(active_titles.values())
+        elif ERROR_LABEL.match(row[0]):role='dispersion'
+        elif not any(NUMBER.match(v) for v in row[1:]):role='test_or_note'
+        else:role='data'
+        rows.append(dict(row_index=ri+1,cells=row,cell_origins=origins[ri],role=role,group_titles=list(group),group_id=block))
+    # Dispersion and comparison-statistic rows belong to the same row group.
+    for row in rows:
+        row['group_tail_rows']=[x['row_index'] for x in rows if x['group_id']==row['group_id'] and x['role'] in ('dispersion','test_or_note')]
+    return dict(width=width,header_rows=headers,header_row_count=header_end,rows=rows,caption=' '.join(c.get_text(' ',strip=True) for c in table.find_all('caption')),footnotes=[x['cells'] for x in rows if x['role']=='footnote'],span_count=sum(int(c.get('rowspan',1))>1 or int(c.get('colspan',1))>1 for cs in raw for c in cs),column_header_paths=[' | '.join(dict.fromkeys(row[c] for row in headers if row[c])) for c in range(width)])
+
+def render_packet(table,indices=None):
+    data=[r for r in table['rows'] if r['role']=='data'];indices=set(indices if indices is not None else [r['row_index'] for r in data])
+    selected=[r for r in data if r['row_index'] in indices];tail_ids={i for r in selected for i in r['group_tail_rows']}
+    context_rows=[r for r in table['rows'] if r['row_index'] in tail_ids or r['role']=='footnote']
+    def tr(row,tag='td'):return '<tr>'+''.join('<'+tag+'>'+html.escape(v)+'</'+tag+'>' for v in row)+'</tr>'
+    markup='<table><caption>'+html.escape(table.get('caption',''))+'</caption><thead>'+''.join(tr(row,'th') for row in table['header_rows'])+'</thead><tbody>'
+    last_group=None
+    for row in selected:
+        if row['group_titles']!=last_group:
+            for title in row['group_titles']:markup+=tr([title]*table['width'])
+            last_group=row['group_titles']
+        markup+=tr(row['cells'])
+    markup+='</tbody><tfoot>'+''.join(tr(r['cells']) for r in context_rows)+'</tfoot></table>'
+    return dict(expanded_html=markup,caption=table.get('caption',''),complete_headers=table['header_rows'],column_header_paths=table['column_header_paths'],complete_notes=table.get('context_notes',[]),data_rows=selected,group_tail_rows=context_rows,source_context=table.get('source_context',[]),source_id=table['source_id'],source_row_ids={str(r['row_index']):table['source_id']+'_expanded_r'+str(r['row_index']).zfill(3) for r in selected})
+
+def split_indices(table,indices):
+    if len(indices)<=1:return []
+    # Split by independent groups first. If a group is large, duplicate its SEM
+    # tail and all inherited labels in both halves instead of severing it.
+    groups={r['row_index']:r['group_id'] for r in table['rows']};mid=len(indices)//2
+    candidates=[i for i in range(1,len(indices)) if groups[indices[i-1]]!=groups[indices[i]]]
+    if candidates:mid=min(candidates,key=lambda i:abs(i-mid))
+    return [indices[:mid],indices[mid:]]
+
+def adjacent_table_context(bundle,asset):
+    """Read native PDF text around the original table, never re-run OCR."""
+    import fitz
+    page=asset['physical_page'];box=fitz.Rect(asset['source_bbox_points']);context=[]
+    with fitz.open(bundle['pdf_path']) as doc:
+        pg=doc[page-1]
+        # Native blocks are often columns; retain only horizontally overlapping
+        # nearby caption/footnote lines, plus the original row-region text.
+        blocks=pg.get_text('blocks')
+        for b in blocks:
+            rect=fitz.Rect(b[:4]);overlap=max(0,min(box.x1,rect.x1)-max(box.x0,rect.x0))/max(1,min(box.width,rect.width))
+            if overlap<.6:continue
+            above=rect.y1<=box.y0+8 and box.y0-rect.y1<140 and bool(re.match(r'^\s*Table\s+\d+',b[4],re.I))
+            below=rect.y0>=box.y1-8 and rect.y0-box.y1<80 and bool(re.match(r'^\s*(?:[a-z]\s+|[*†‡]|Notes?\b|Values?\b|Numbers?\b|Means?\b|Standard\b|S\.?E\.?M?\.?\b|S\.?D\.?)',b[4]))
+            if above or below:
+                context.append(dict(source_id=next((s['source_id'] for s in bundle['sources'] if s['physical_page']==page and s['kind'] in ('native_pdf_text','archived_body_ocr')),''),physical_page=page,quote=b[4].strip(),bbox=list(rect)))
+    return context
+
+def prepare_table(bundle,asset,inventory_asset=None):
+    source=next(s for s in bundle['sources'] if s['source_id']=='table_'+asset['region_id']);table=expand_html(source['text']);table['source_id']=source['source_id'];table['physical_page']=source['physical_page']
+    context=adjacent_table_context(bundle,asset);table['source_context']=context
+    ia=inventory_asset or {};table['caption']='\n'.join(dict.fromkeys(x for x in (table['caption'],ia.get('caption','')) if x))
+    table['context_notes']=[x['quote'] for x in context]+[ia.get('footnotes','')]
+    table['experiment_ids']=ia.get('experiment_ids',[])
+    table['original_artifact_path']=source.get('artifact_path')
+    return table

@@ -5,6 +5,7 @@ from openai import APIStatusError
 from common import *
 from vision_batch import arguments,freeze_slots,groups_for,response_text,validate_reads
 from figure_binding import mismatch_reported,rebound_job
+from evidence_rules import error_definitions
 
 COUNT_KEYS={'input','instructions','model','reasoning','text','tools','truncation'}
 def request(client,job,phase,items=None,index=0):
@@ -43,7 +44,9 @@ def request(client,job,phase,items=None,index=0):
         result.update(cost_usd=cost,usage=usage,response_id=receipt.get('id'))
         if receipt.get('status')!='completed':raise ValueError('Incomplete response: '+str(receipt.get('incomplete_details')))
         data=json.loads(response_text(receipt));jsonschema.validate(data,schema)
-        if phase=='read':validate_reads(data,items)
+        if phase=='read':
+            validate_reads(data,items)
+            if job.get('declared_error_types') and any(r['error'] is not None and r['error_type']=='unknown' for r in data['items']):raise ValueError('declared_uncertainty_not_inherited')
         result.update(status='complete',data=data)
     except Exception as exc:
         row=next(r for r in budget.records() if r['key']==key)
@@ -81,6 +84,8 @@ def one(client,paper):
                 if plan['data']['unresolved']:errors.append(dict(job_id=job['job_id'],stage='planning_coverage',error=plan['data']['unresolved']))
                 for offset in range(0,len(items),16):
                     result=request(client,job,'read',items[offset:offset+16],offset//16);results.append(result);persist()
+                    if result.get('error')=='declared_uncertainty_not_inherited':
+                        result=request(client,job,'read',items[offset:offset+16],10000+offset//16);results.append(result);persist()
                     if result['status']!='complete':errors.append(dict(job_id=job['job_id'],stage='reading',error=result.get('error','incomplete')))
                     elif result['data']['unresolved']:errors.append(dict(job_id=job['job_id'],stage='reading_coverage',error=result['data']['unresolved']))
             except Exception as exc:

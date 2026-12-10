@@ -9,11 +9,11 @@ from assemble import assemble_one,aggregate
 def status(phase,**details):save(OUT/'run_status.json',dict(phase=phase,utc=utc(),pid=os.getpid(),credential_persisted=False,**details,**Budget().totals()))
 def run(key):
     policy=read(OUT/'run_policy.json');manifest=read(OUT/'wave_manifest.json');papers=manifest['papers']
-    assert policy['wave_id']=='wave01' and policy['authorized_wave_ids']==['wave01']
-    assert len(papers)==100 and policy['remaining_waves_authorized'] is False
+    assert set(p['paper_id'] for p in papers)==set(policy['allowed_paper_ids'])
+    assert len(papers)==3 and policy['remaining_waves_authorized'] is False
     assert policy['full_vision_transport']=='Standard' and policy['vision_transport']=='Standard'
     assert read(OUT/'offline_gate_passed.json')['passed'] is True
-    assert all(x['status']=='ready' for x in read(OUT/'source_preparation.json')['papers'])
+    assert all(sha256(read(OUT/'papers'/p['paper_id']/'source_bundle.json')['pdf_path'])==p['pdf_sha256'] for p in papers)
     if (OUT/'STOP_NEW_REQUESTS').exists():raise BudgetStop('Completed or stopped wave; explicit review required')
     ds=ds_client();oa=OpenAI(api_key=key,base_url='https://api.openai.com/v1',http_client=httpx.Client(trust_env=False,timeout=httpx.Timeout(900,connect=45)),max_retries=0)
     start=time.monotonic();began=utc();progress={p['paper_id']:'queued' for p in papers};lock=threading.RLock()
@@ -22,7 +22,7 @@ def run(key):
     else:assert read(startfile)['manifest_sha256']==sha256(OUT/'wave_manifest.json')
     def record(pid,phase):
         with lock:
-            progress[pid]=phase;save(OUT/'progress.json',dict(total=100,counts=dict(collections.Counter(progress.values())),papers=progress,elapsed_this_session_seconds=time.monotonic()-start,utc=utc(),**Budget().totals()))
+            progress[pid]=phase;save(OUT/'progress.json',dict(total=len(papers),counts=dict(collections.Counter(progress.values())),papers=progress,elapsed_this_session_seconds=time.monotonic()-start,utc=utc(),**Budget().totals()))
     def text_work(p):
         folder=OUT/'papers'/p['paper_id']
         if (folder/'production_done.json').exists():record(p['paper_id'],'reused_complete');return False
@@ -50,15 +50,15 @@ def run(key):
                     save(OUT/'papers'/p['paper_id']/'runner_error.json',dict(stage='vision_or_assembly',error=type(exc).__name__+': '+str(exc)[:400]));record(p['paper_id'],'error')
         stats,summary=aggregate()
         save(OUT/'wave_end.json',dict(started_utc=read(startfile)['started_utc'],finished_utc=utc(),this_session_seconds=time.monotonic()-start,wall_seconds=(datetime.now(timezone.utc)-datetime.fromisoformat(read(startfile)['started_utc'])).total_seconds(),summary=summary))
-        (OUT/'STOP_NEW_REQUESTS').write_text('Wave 1 finished. Remaining 1774 require user confirmation.\n',encoding='utf8')
+        (OUT/'STOP_NEW_REQUESTS').write_text('Three-paper repair finished. ALL production waves remain frozen.\n',encoding='utf8')
         status('finished',summary=summary)
     finally:ds.close();oa.close()
 
 def main():
     if not sys.stdin.isatty():raise RuntimeError('Interactive secure local key input required')
-    ctypes.windll.kernel32.SetConsoleTitleW('CA 正式第1波100篇 | DS ¥60 / OpenAI $8')
+    ctypes.windll.kernel32.SetConsoleTitleW('CA 三篇通用修复验证 | 总计 ¥5 / OpenAI $0.50')
     warnings.simplefilter('error',getpass.GetPassWarning);status('waiting_for_local_key')
-    print('正式生产第1波100篇。Terra Standard 6并发；DeepSeek high 12并发。完成后自动停止。',flush=True)
+    print('仅复跑已批准的三篇，完成后停止。其余波次冻结。新增总额不超过5元，OpenAI不超过0.50美元。',flush=True)
     print('仅使用已有密钥，输入不回显、不保存、不写日志。空回车取消。',flush=True)
     key=getpass.getpass('请输入已有 OpenAI API 密钥并按回车：').strip()
     if not key:status('cancelled');return
