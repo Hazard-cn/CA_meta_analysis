@@ -15,10 +15,11 @@ from inventory_rules import repair_figure_routes,validate_result_groups,ensure_m
 from json_instance import decode_instance
 from inventory_rules import enforce_target_registry,enforce_independent_replication,outside_target_reason
 from inventory_integrity import metric_coverage,management_table_join,complete_single_site_membership
+from registry_scope import SCOPE_PROMPT,validate_marginal_semantics,validate_metric_depth_coverage
 
 SITE=obj({'site_id':S,'site_name':S,'arm_ids':SS,'provenance':PROV})
 STRATUM=obj({'stratum_id':S,'stratum_label':S,'provenance':PROV})
-METRIC=obj({'metric_id':S,'outcome_domain':OUTCOMES,'outcome_metric':S,'measurement_basis':S,'unit_reported':S,'material_scope':enum('whole_soil','aggregate_or_fraction','both_whole_and_fractions','other'),'component_labels_reported':SS,'provenance':PROV})
+METRIC=obj({'metric_id':S,'outcome_domain':OUTCOMES,'outcome_metric':S,'measurement_basis':S,'unit_reported':S,'material_scope':enum('whole_soil','aggregate_or_fraction','both_whole_and_fractions','other'),'component_labels_reported':SS,'depth_scope':enum('depth_independent','explicit_depths'),'depth_intervals_cm':arr(obj({'top_cm':N,'bottom_cm':N})),'provenance':PROV})
 INV=copy.deepcopy(INVENTORY);INV['properties'].update(site_registry=arr(SITE),stratum_registry=arr(STRATUM),metric_registry=arr(METRIC));INV['required']=list(INV['properties'])
 BASIS=obj({'basis_rule_id':S,'experiment_id':S,'site_id':S,'metric_ids':SS,'outcome_domain':OUTCOMES,'basis_type':enum('equivalent_soil_mass','fixed_depth','grain_moisture_adjusted','economic_price_equivalent','relative_change_percent','other'),'description':S,'moisture_percent_reported':N,'reference_soil_mass_Mg_ha':N,'reference_depth_top_cm':N,'reference_depth_bottom_cm':N,'provenance':PROV})
 INV['properties']['measurement_basis_rules']=arr(BASIS);INV['required']=list(INV['properties'])
@@ -53,11 +54,13 @@ def inv_check(d,b):
     bind_figure_region_coverage(d,b)
     repair_figure_routes(d,b)
     preserve_current_study_table_rows(d,b)
+    validate_marginal_semantics(d)
     validate_result_groups(d,b)
     ensure_marginal_comparisons(d)
     descriptive_strata(d)
     normalize_independent_design(d)
     metric_coverage(d,b)
+    validate_metric_depth_coverage(d,b)
     management_table_join(d,b)
     arms={a['arm_id']:a for a in d['treatment_arms']};exps={e['experiment_id'] for e in d['experiments']};regions=[a['region_id'] for a in d['assets']]
     if len(arms)!=len(d['treatment_arms']) or any(a['experiment_id'] not in exps for a in arms.values()):raise ValueError('Arm/experiment registry mismatch')
@@ -113,6 +116,7 @@ def inventory(client,pid,b):
     prompt+='''\nExtract a sampling_events timeline PER experiment/site, with exact dated methods evidence; distinguish sampling/harvest dates from experiment start/end. Each asset must carry its full caption, footnotes (including SE/SEM/SD/n), and only applicable experiment_ids. A table explicitly short-term cannot be assigned to long-term experiments. Read all multilevel headers and separate marginal arms for each factor (N marginal means are not tillage means). measurement_basis_rules are scoped to experiment_id/site_id AND metric_ids: record moisture correction, economic price equivalence, ESM stocks and explicit site exceptions to ESM. ESM applies to stocks, never automatically to aggregate concentrations. Reference profile mass is not the mass of each sublayer; keep its original depth separately. Never repeat a paper-wide ESM mass as per-layer mass. Moisture-adjusted grain yield is normal grain yield; economic-equivalent requires explicit price/economic/monetary/equivalence evidence. Sampling date does not mean trial start year. Evidence is required for every scope and exception. Do not include non-comparable pasture arms in crop comparisons, though retain reported rows for audit.'''
     prompt+='\nResidue placement MUST follow the actual action verbs in the Methods, not treatment abbreviations. SR, stubble retained, or residue retained does not mean retained_surface. When Methods explicitly state incorporated, mixed into soil, buried, ploughed under, or incorporation during chiselling to a stated depth, use incorporated; when explicitly left on the soil surface without incorporation, use retained_surface; if both occur, preserve mixed. Do not infer placement from SR, CT/NT, or retention alone. Quote the actual residue-handling action and depth in the arm provenance, separately from the retention label. 处理缩写含留茬或SR时，必须按方法段实际耕作处置动词区分retained_surface与incorporated，不得凭缩写猜测。'
     prompt+='''\nCompact inventory only: no observation values and no repeated prose. Use short identifiers and minimum exact quotations. For each target table identify all reported factorial cells AND marginal means. A tillage-by-management interaction cell must have its own combined arm (and within-management comparison), or its non-tillage factor must be an explicit observation interaction_factors stratum used in pairing. Never silently attach irrigation/cover/fertilizer cell means to a tillage-only main-effect arm without retaining that factor. Include non-tillage marginal arms for audit but do not invent tillage contrasts. Independent RCBD, split-plot and CRD plots with ordinary t-test/ANOVA/LSD are NOT paired designs. Set paired_design=false for those; true only for explicit same-unit before/after measurements or explicitly paired plots with paired t-test. Cumulative infiltration, total water entry, water intake and irrigation inputs are not SWC storage/content and are outside target outcomes. Preserve moisture-adjustment negation: not adjusted/unadjusted/without adjustment must never be a moisture-adjusted basis rule. Aggregate concentrations per g or kg aggregate use aggregate_mass; do not conflate with per g or kg whole soil. Preserve every reported organic fraction and its original micrometre or millimetre unit. Do not infer independent replication from soil pits or laboratory subsamples.'''
+    prompt+='\n'+SCOPE_PROMPT
     return inventory_with_recovery(client,pid,b,prompt,payload)
 
 def inventory_with_recovery(client,pid,b,prompt,payload):

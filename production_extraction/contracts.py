@@ -14,7 +14,7 @@ EXPERIMENT['properties']['sampling_events']=arr(SAMPLING_EVENT);EXPERIMENT['requ
 IRR_EVENT=obj({'season':S,'amount_mm':N,'frequency':S,'evidence':S})
 MANAGEMENT=obj({'residue_action':enum('retained_surface','incorporated','removed','burned','mixed','not_reported','other'),'residue_amount_mg_ha':N,'residue_fraction_retained':N,'cover_crop_present':B,'cover_crop_species':SS,'n_fertilizer_kg_ha':N,'n_fertilizer_period':S,'irrigation_regime':enum('rainfed','irrigated','mixed','unclear'),'irrigation_events':arr(IRR_EVENT),'warming_delta_c':N,'crop_sequence':SS,'organic_amendment_type':S,'organic_amendment_mg_ha':N,'other_interventions':SS})
 ARM=obj({**strings('arm_id','experiment_id','arm_label_reported','tillage_name_reported','tillage_definition','tillage_implement'),'tillage_category':enum('no_till','reduced_noninversion','conventional_inversion','unknown'),'soil_inversion':B,'tillage_depth_min_cm':N,'tillage_depth_max_cm':N,'independent_n':I,'n_unit':enum('plots','farmers','fields','paired_fields','unknown'),'management':MANAGEMENT,'provenance':PROV})
-ARM['properties'].update(arm_estimand_type=enum('factorial_cell','marginal_mean','natural_reference'),marginal_over_factors=SS)
+ARM['properties'].update(arm_estimand_type=enum('factorial_cell','marginal_mean','natural_reference'),marginal_over_factors=SS,fixed_factor_dimensions=SS,single_level_no_averaging=B,estimand_description=S)
 ARM['required']=list(ARM['properties'])
 ARM['properties']['historical_management_legacy']=arr(obj({'action':S,'start_year':I,'end_year':I,'period_reported':S,'provenance':PROV}))
 ARM['required']=list(ARM['properties'])

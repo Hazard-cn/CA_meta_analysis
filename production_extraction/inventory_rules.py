@@ -85,6 +85,22 @@ def bind_figure_region_coverage(inv,bundle):
 def norm(value):
     return re.sub(r'\s+', ' ', str(value or '')).strip().casefold()
 
+def balanced_parentheses(value):
+    """Drop empty or unmatched delimiters while retaining descriptive content."""
+    value=value.replace('（','(').replace('）',')')
+    prior=None
+    while value!=prior:
+        prior=value;value=re.sub(r'\(\s*\)','',value)
+    stack=[];remove=set()
+    for i,ch in enumerate(value):
+        if ch=='(':stack.append(i)
+        elif ch==')':
+            if stack:stack.pop()
+            else:remove.add(i)
+    remove.update(stack)
+    value=''.join(ch for i,ch in enumerate(value) if i not in remove)
+    value=re.sub(r'\(\s+','(',value);value=re.sub(r'\s+\)',')',value)
+    return re.sub(r'\s+',' ',value).strip(' :;,-')
 
 def descriptive_strata(inv):
     """Keep a source-reported factor description, not its redundant arm code."""
@@ -92,9 +108,13 @@ def descriptive_strata(inv):
         original=record['stratum_label'];label=original
         for arm in inv['treatment_arms']:
             code=arm['arm_label_reported'].strip()
-            if len(code)>=2 and code==code.upper() and re.fullmatch(r'[A-Z]{1,6}[0-9]*(?:[_-][A-Z0-9]+)*',code):
-                label=re.sub(r'(?<!\w)'+re.escape(code)+r'(?!\w)','',label)
-        label=re.sub(r'\s+',' ',label).strip(' :;,-()')
+            if code==code.upper() and re.fullmatch(r'[A-Z]{1,6}[0-9]*(?:[_-][A-Z0-9]+)*',code):
+                # Single letters are removed ONLY as a complete parenthetical
+                # registered code; they must not erase chemical symbols in text.
+                label=re.sub(r'[（(]\s*'+re.escape(code)+r'\s*[)）]','',label)
+                label=re.sub(r'[（(]\s*'+re.escape(code)+r'\s*$','',label)
+                if len(code)>=2:label=re.sub(r'(?<!\w)'+re.escape(code)+r'(?!\w)','',label)
+        label=balanced_parentheses(label)
         if label and label!=original:
             record.update(stratum_label=label,model_stratum_label=original,stratum_label_rule='remove_redundant_registered_arm_code_keep_reported_factor_description')
 
