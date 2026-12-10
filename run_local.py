@@ -21,7 +21,7 @@ def digest(p):return hashlib.sha256(Path(p).read_bytes()).hexdigest()
 
 def main():
     OUT.mkdir(exist_ok=True);start=time.perf_counter();events=[];samples=[];stop=threading.Event()
-    summary={'version':'1.7.0-dev','status':'started','role':'bounded_manifest_batch','tables':events,
+    summary={'version':'1.8.0-dev','status':'started','role':'bounded_manifest_batch','tables':events,
              'source_accuracy_verified':False,'analysis_ready':False,'full_corpus_run':False,
              'automatic_gpu_retry_budget':0,'policy':'one_first_pass_per_region; evidence-bound CPU edits; unresolved items queued'}
     def sample():
