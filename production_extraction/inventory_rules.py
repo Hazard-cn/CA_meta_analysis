@@ -1,0 +1,169 @@
+"""Source-scoped inventory completeness and conservative routing contracts."""
+import copy, hashlib, json, re
+
+
+def bind_figure_region_coverage(inv,bundle):
+    """Align declared printed figures to actual native-PDF region geometry.
+
+    A split image may be omitted or assigned the neighbor's region ID by the
+    model. Reuse semantics only for a unique printed figure on this/neighbor
+    page, never borrow a different figure's target outcome or treatment groups.
+    """
+    from figure_binding import nearby_bindings,figure_number
+    bindings={}
+    for page in {a['physical_page'] for a in bundle['assets'] if a['kind']=='figure'}:
+        for hit in nearby_bindings(bundle,page):bindings[hit['asset']['region_id']]=hit
+    originals=copy.deepcopy(inv['assets']);byregion={a['region_id']:a for a in originals}
+    result=[]
+    for source in bundle['assets']:
+        prior=byregion.get(source['region_id']);hit=bindings.get(source['region_id'])
+        if source['kind']!='figure' or not hit:
+            if prior:result.append(prior)
+            continue
+        anchors=[a for a in originals if a['kind']=='figure' and figure_number(a['table_figure_id'])==hit['figure_number'] and abs(a['physical_page']-source['physical_page'])<=1]
+        if anchors:
+            nearest=min(abs(a['physical_page']-source['physical_page']) for a in anchors)
+            anchors=[a for a in anchors if abs(a['physical_page']-source['physical_page'])==nearest]
+        signature=lambda a:json.dumps({k:a.get(k) for k in ('action','target_outcomes','experiment_ids','reported_arm_groups')},sort_keys=True)
+        if len({signature(a) for a in anchors})!=1:
+            if prior:result.append(prior)
+            continue
+        anchor=copy.deepcopy(anchors[0]);sid=next((s['source_id'] for s in bundle['sources'] if s['physical_page']==source['physical_page'] and s['kind']=='native_pdf_text'),None)
+        if not sid:
+            if prior:result.append(prior)
+            continue
+        anchor['inventory_geometry_binding']=dict(original_region_id=anchor['region_id'],original_page=anchor['physical_page'],bound_region_id=source['region_id'],rule='unique_printed_figure_native_geometry_same_or_adjacent_page',added_missing_region=prior is None)
+        anchor.update(region_id=source['region_id'],physical_page=source['physical_page'],table_figure_id='Fig. '+str(hit['figure_number']),caption=hit['caption_text'],provenance=[dict(source_id=sid,quote=hit['caption_text'],location='native PDF printed figure caption')])
+        result.append(anchor)
+    inv['assets']=result
+
+
+def norm(value):
+    return re.sub(r'\s+', ' ', str(value or '')).strip().casefold()
+
+
+def descriptive_strata(inv):
+    """Keep a source-reported factor description, not its redundant arm code."""
+    for record in inv.get('stratum_registry',[]):
+        original=record['stratum_label'];label=original
+        for arm in inv['treatment_arms']:
+            code=arm['arm_label_reported'].strip()
+            if len(code)>=2 and code==code.upper() and re.fullmatch(r'[A-Z]{1,6}[0-9]*(?:[_-][A-Z0-9]+)*',code):
+                label=re.sub(r'(?<!\w)'+re.escape(code)+r'(?!\w)','',label)
+        label=re.sub(r'\s+',' ',label).strip(' :;,-()')
+        if label and label!=original:
+            record.update(stratum_label=label,model_stratum_label=original,stratum_label_rule='remove_redundant_registered_arm_code_keep_reported_factor_description')
+
+
+def repair_figure_routes(inv):
+    """Only explicit target-mean evidence can override an error/citation skip."""
+    for asset in inv.get('assets', []):
+        if asset.get('kind') != 'figure':
+            continue
+        evidence = asset.get('figure_mean_evidence', {})
+        eligible = (evidence.get('own_experiment_treatment_means') is True
+                    and asset.get('target_outcomes') and asset.get('experiment_ids'))
+        if not eligible or asset.get('action') == 'read_figure':
+            continue
+        if asset.get('action') == 'duplicate_in_text_or_table' and asset.get('duplicate_source_id'):
+            continue
+        # Location/identity/target uncertainty is still a legitimate unresolved state.
+        blockers = evidence.get('blocking_identity_or_scope_reasons', [])
+        if blockers:
+            continue
+        asset['route_before_validation'] = asset['action']
+        asset['action'] = 'read_figure'
+        asset['route_validation_rule'] = 'own_target_means_error_definition_or_companion_citation_not_exclusion'
+
+
+def preserve_current_study_table_rows(inv,bundle):
+    """Mixed literature tables retain their explicit current-study result rows."""
+    from table_context import prepare_table, current_study_row_indices
+    original={a['region_id']:a for a in bundle['assets']}
+    for asset in inv['assets']:
+        if asset['kind']!='table' or not asset.get('target_outcomes'):continue
+        table=prepare_table(bundle,original[asset['region_id']],asset)
+        indices=current_study_row_indices(table)
+        if indices is None:continue
+        asset['route_before_own_row_check']=asset['action']
+        asset['action']='extract_table';asset['row_origin_filter']='explicit_current_study_rows_only'
+        asset['current_study_data_row_indices']=indices
+        asset['route_validation_rule']='current_study_rows_in_mixed_literature_table_retained; deduplicate_only_after_values_and_basis'
+
+
+def validate_result_groups(inv, bundle):
+    """Declared table/figure groups must bind to registered arms without loss."""
+    arms = {a['arm_id']: a for a in inv['treatment_arms']}
+    sources = {s['source_id']: s['text'] for s in bundle['sources']}
+    for asset in inv['assets']:
+        groups = asset.get('reported_arm_groups', [])
+        if asset.get('row_origin_filter')=='explicit_current_study_rows_only' and not groups:
+            asset['result_group_registry_validated']=False
+            asset['result_group_registry_check']='exact_arm_binding_required_at_observation_stage_for_each_current_study_cell'
+            continue
+        if asset['action'] in ('extract_table', 'read_figure') and not groups:
+            raise ValueError('Target result asset lacks reported arm-group coverage: ' + asset['region_id'])
+        seen = set()
+        for group in groups:
+            arm = arms.get(group['arm_id'])
+            if arm is None:
+                # Resolve a dangling ID only from an exact, unique declared
+                # label/estimand/averaging-scope match in the SAME experiment.
+                candidates=[a for a in arms.values() if a['experiment_id'] in asset['experiment_ids'] and group.get('reported_label') and norm(a.get('arm_label_reported'))==norm(group['reported_label']) and a['arm_estimand_type']==group.get('arm_estimand_type') and set(map(norm,a['marginal_over_factors']))==set(map(norm,group.get('marginal_over_factors',[])))]
+                if len(candidates)==1:
+                    arm=candidates[0];group['model_arm_id']=group['arm_id'];group['arm_id']=arm['arm_id']
+                    group['binding_rule']='unique_exact_label_estimand_scope_in_experiment'
+            if not arm or arm['experiment_id'] not in asset['experiment_ids']:
+                raise ValueError('Result group has no registered arm in this experiment')
+            label = norm(group['reported_label'])
+            if not label or label in seen:
+                raise ValueError('Empty or duplicate result group label')
+            seen.add(label)
+            if arm['arm_estimand_type'] != group['arm_estimand_type']:
+                raise ValueError('Result group estimand differs from registered arm')
+            if set(map(norm, arm['marginal_over_factors'])) != set(map(norm, group['marginal_over_factors'])):
+                raise ValueError('Result group averaging factors lost in arm registry')
+            # This is a declaration of coverage, not permission to invent a label.
+            from provenance import single_match
+            if not any(single_match(group['reported_label'], sources.get(p['source_id'], ''))[0]
+                       or label in norm(re.sub('<[^>]+>', ' ', sources.get(p['source_id'], '')))
+                       for p in group['provenance']):
+                raise ValueError('Reported arm-group label not present in its source: ' + group['reported_label'])
+        asset['result_group_registry_validated'] = True
+
+
+def ensure_marginal_comparisons(inv):
+    """Build only source-co-reported tillage marginals with equal averaging scope."""
+    existing = {(c['treatment_arm_id'], c['control_arm_id']) for c in inv['comparisons']}
+    arms = inv['treatment_arms']
+    for asset in inv['assets']:
+        ids = {g['arm_id'] for g in asset.get('reported_arm_groups', [])}
+        local = [a for a in arms if a['arm_id'] in ids and a['arm_estimand_type'] == 'marginal_mean']
+        for control in local:
+            if control['tillage_category'] != 'conventional_inversion':
+                continue
+            for treated in local:
+                if treated['tillage_category'] not in ('no_till', 'reduced_noninversion'):
+                    continue
+                if treated['experiment_id'] != control['experiment_id']:
+                    continue
+                left = set(map(norm, treated['marginal_over_factors']))
+                right = set(map(norm, control['marginal_over_factors']))
+                if not left or left != right or (treated['arm_id'], control['arm_id']) in existing:
+                    continue
+                equal = treated['management'] == control['management']
+                exp = next(e for e in inv['experiments'] if e['experiment_id'] == treated['experiment_id'])
+                is_independent = inv['paper']['study_design_class'] == 'field_experiment' and exp.get('design_type') in ('randomized_complete_block', 'completely_randomized', 'split_plot', 'factorial', 'strip_plot')
+                key = treated['arm_id'] + '/' + control['arm_id']
+                provenance = [p for x in (treated, control) for p in x['provenance']]
+                inv['comparisons'].append(dict(
+                    comparison_id='marginal_' + hashlib.sha256(key.encode()).hexdigest()[:12],
+                    experiment_id=treated['experiment_id'], treatment_arm_id=treated['arm_id'],
+                    control_arm_id=control['arm_id'], contrast_type='tillage_only' if equal else 'unclear',
+                    cointerventions_balanced=True if equal else None,
+                    common_management_explicitly_reported=True if equal else None,
+                    paired_design=False if is_independent else None, shared_control_id=control['arm_id'],
+                    provenance=copy.deepcopy(provenance),
+                    comparison_generation_rule='co_reported_tillage_marginals_equal_averaging_factors',
+                    averaging_factors=sorted(left)))
+                existing.add((treated['arm_id'], control['arm_id']))

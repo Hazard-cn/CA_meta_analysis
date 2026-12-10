@@ -137,7 +137,9 @@ class FinalRepairs(unittest.TestCase):
             inventory_with_recovery(None,'synthetic',{},'prompt',{})
         self.assertEqual(len(calls),3);self.assertEqual(calls[0][2]['reasoning_effort'],'low')
         self.assertEqual(calls[1][2]['thinking'],{'type':'disabled'})
-        a=set(calls[1][1]['properties']);b=set(calls[2][1]['properties']);self.assertFalse(a&b);self.assertEqual(a|b,set(INV['properties']))
+        a=set(calls[1][1]['properties']);b=set(calls[2][1]['properties']);self.assertFalse(a&b)
+        self.assertEqual(a|b,set(INV['properties'])|{'additional_treatment_arms','additional_comparisons'})
+        self.assertEqual(calls[2][1]['properties']['additional_treatment_arms'],INV['properties']['treatment_arms'])
     def test_D01_response_json_has_verbatim_partial(self):
         from common import ds_call
         class Client:

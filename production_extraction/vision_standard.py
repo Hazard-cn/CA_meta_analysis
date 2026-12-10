@@ -63,7 +63,14 @@ def plan_with_fallback(client,job,receipts,persist=lambda:None,start_index=0,req
     def send(j,phase,index):
         r=req(client,j,phase,index=index);receipts.append(r);persist();return r
     first=send(job,'plan',start_index)
-    if first['status']=='complete':return first
+    if first['status']=='complete':
+        try:freeze_slots(job,first['data']);return first
+        except ValueError as exc:
+            corrected=send({**job,'planning_validation_error':str(exc)},'plan',1000+start_index)
+            if corrected['status']=='complete':
+                try:freeze_slots(job,corrected['data'])
+                except ValueError as again:return {**corrected,'status':'error','error':'planning_identity_invalid_after_one_retry: '+str(again)}
+            return corrected
     if (first.get('incomplete_details') or {}).get('reason')!='max_output_tokens':return first
     mapping=send(job,'plan_map',100+start_index)
     if mapping['status']!='complete':return mapping

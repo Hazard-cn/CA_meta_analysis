@@ -105,6 +105,11 @@ def subgroup_dimensions(row):
 
 def apply_subgroups(row):
     dims=subgroup_dimensions(row)
+    inherited=table_particle_dimensions(row)
+    for key,value in inherited.items():
+        if key in dims and dims[key]!=value:
+            row.setdefault('quality_flags',[]).append('conflicting_table_particle_size_definition')
+        else:dims[key]=value
     if not dims and not row.get('subgroup_context') and not row.get('interaction_factors'):return row
     original=row.get('source_stratum_label_reported',row.get('stratum_label_reported',''))
     # The registry stratum and local cell subgroup are separate evidence. Never
@@ -123,6 +128,22 @@ def apply_subgroups(row):
         if 'depth_cm' in dims:
             top,bottom=map(float,dims['depth_cm'].split('-'));row.update(soil_depth_top_cm=top,soil_depth_bottom_cm=bottom)
     return row
+
+
+def table_particle_dimensions(row):
+    """Match whole local component labels; preserve both size and raw unit."""
+    context=normalize_text(' '.join(str(row.get(k,'') or '') for k in ('row_context','subgroup_context','source_stratum_label_reported','stratum_label_reported','x_label')))
+    found=[]
+    for definition in row.get('table_particle_size_map',[]):
+        if any(re.search(r'(?<![\w])'+re.escape(normalize_text(alias))+r'(?![\w])',context,re.I) for alias in definition['aliases']):
+            found.append(definition)
+    distinct={(d['size_range_reported'],d['unit_reported']) for d in found}
+    if len(distinct)>1:
+        row.setdefault('quality_flags',[]).append('ambiguous_local_component_particle_size');return {}
+    if not found:return {}
+    definition=found[0];unit=definition['unit_reported']
+    row['particle_size_inheritance_evidence']=found
+    return {'aggregate_size_'+('um' if unit in ('µm','μm','um') else 'mm'):definition['size_range_reported'],'particle_size_original_unit':unit}
 
 def completeness_warnings(inv,rows,bundle):
     warnings=[];candidates=sampling_year_candidates(bundle['sources'])

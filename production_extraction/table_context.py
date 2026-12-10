@@ -1,5 +1,5 @@
 """Lossless span expansion and context-preserving table slices; no paper rules."""
-import re,copy,html
+import re,copy,html,io,hashlib
 from bs4 import BeautifulSoup
 
 ERROR_LABEL=re.compile(r'^\s*(?:S\.?E\.?M?\.?|S\.?D\.?|LSD|SED|standard\s+(?:error|deviation))\b',re.I)
@@ -84,6 +84,14 @@ def split_indices(table,indices):
     if candidates:mid=min(candidates,key=lambda i:abs(i-mid))
     return [indices[:mid],indices[mid:]]
 
+
+def current_study_row_indices(table):
+    columns=[i for i,header in enumerate(table['column_header_paths']) if re.search(r'\b(?:references?|sources?)\b',header,re.I)]
+    if not columns:return None
+    rows=[r for r in table['rows'] if r['role']=='data']
+    own=[r['row_index'] for r in rows if any(re.search(r'\b(?:this|present|current)\s+(?:study|work|experiment|research)\b',r['cells'][i],re.I) for i in columns)]
+    return own or None
+
 def adjacent_table_context(bundle,asset):
     """Read native PDF text around the original table, never re-run OCR."""
     import fitz
@@ -93,13 +101,18 @@ def adjacent_table_context(bundle,asset):
         # Native blocks are often columns; retain only horizontally overlapping
         # nearby caption/footnote lines, plus the original row-region text.
         blocks=pg.get_text('blocks')
+        corrections=font_micro_unit_corrections(doc,pg)
         for b in blocks:
             rect=fitz.Rect(b[:4]);overlap=max(0,min(box.x1,rect.x1)-max(box.x0,rect.x0))/max(1,min(box.width,rect.width))
             if overlap<.6:continue
             above=rect.y1<=box.y0+8 and box.y0-rect.y1<140 and bool(re.match(r'^\s*Table\s+\d+',b[4],re.I))
-            below=rect.y0>=box.y1-8 and rect.y0-box.y1<80 and bool(re.match(r'^\s*(?:[a-z]\s+|[*†‡]|Notes?\b|Values?\b|Numbers?\b|Means?\b|Standard\b|S\.?E\.?M?\.?\b|S\.?D\.?)',b[4]))
+            below=rect.y0>=box.y1-8 and rect.y0-box.y1<80 and bool(re.match(r'^\s*(?:[a-z]\s+|[A-Za-z][\w+/-]*\s*,\s+|[*†‡]|Notes?\b|Values?\b|Numbers?\b|Means?\b|Standard\b|S\.?E\.?M?\.?\b|S\.?D\.?)',b[4]))
             if above or below:
-                context.append(dict(source_id=next((s['source_id'] for s in bundle['sources'] if s['physical_page']==page and s['kind'] in ('native_pdf_text','archived_body_ocr')),''),physical_page=page,quote=b[4].strip(),bbox=list(rect)))
+                quote=b[4].strip();changes=[]
+                for correction in corrections:
+                    if correction['original_line'] in quote:
+                        quote=quote.replace(correction['original_line'],correction['corrected_line']);changes.append(correction)
+                context.append(dict(source_id=next((s['source_id'] for s in bundle['sources'] if s['physical_page']==page and s['kind'] in ('native_pdf_text','archived_body_ocr')),''),physical_page=page,quote=quote,original_native_quote=b[4].strip(),font_unit_corrections=changes,bbox=list(rect)))
     return context
 
 def prepare_table(bundle,asset,inventory_asset=None):
@@ -112,7 +125,74 @@ def prepare_table(bundle,asset,inventory_asset=None):
     binding=printed_table_binding(bundle,{**asset,"inventory_caption":ia.get("caption","")})
     table['printed_table_binding']=binding
     table['table_figure_id']=binding['table_figure_id'] if binding else ''
+    table['particle_size_map']=particle_size_definitions(table)
     return table
+
+
+def font_micro_unit_corrections(doc,page):
+    """Recover an isolated micro-prefix glyph, never replace ordinary 'mm'.
+
+    Some embedded symbol subsets label the Greek mu glyph as Latin m in BOTH
+    ToUnicode and the glyph name. Require a single-letter symbol subset, a deep
+    descender in that glyph's actual outline, and numeric SI-unit context.
+    Preserve every correction with font hash and outline evidence for review.
+    """
+    from fontTools.cffLib import CFFFontSet
+    from fontTools.pens.boundsPen import BoundsPen
+    possible={}
+    for font in page.get_fonts(full=True):
+        try:
+            name,ext,kind,data=doc.extract_font(font[0])
+            if ext!='cff':continue
+            cff=CFFFontSet();cff.decompile(io.BytesIO(data),None);top=cff[cff.fontNames[0]]
+            letters=[v for v in top.charset if v not in ('.notdef','space')]
+            if letters not in (['m'],['mu'],['uni03BC'],['uni00B5']):continue
+            glyph=top.CharStrings[letters[0]];pen=BoundsPen(None);glyph.draw(pen)
+            if not pen.bounds:continue
+            x0,y0,x1,y1=pen.bounds
+            ratio=-y0/max(1,y1-y0)
+            if letters==['m'] and not (y0<0 and ratio>=.18):continue
+            possible[name.split('+')[-1]]=dict(font_sha256=hashlib.sha256(data).hexdigest(),glyph_name=letters[0],glyph_bounds=list(pen.bounds),descender_ratio=ratio)
+        except (ValueError,KeyError,TypeError,AttributeError):continue
+    changes=[]
+    for block in page.get_text('dict')['blocks']:
+        for line in block.get('lines',[]):
+            spans=line['spans'];original=''.join(s['text'] for s in spans);new=[];evidence=[]
+            for i,s in enumerate(spans):
+                text=s['text'];prior=''.join(q['text'] for q in spans[:i]);after=''.join(q['text'] for q in spans[i+1:])
+                support=possible.get(s['font'].split('+')[-1])
+                if support and text.strip()=='m' and re.search(r'\d\s*$',prior) and re.match(r'm\b',after):
+                    text=text.replace('m','µ');evidence.append(support)
+                new.append(text)
+            if evidence:changes.append(dict(original_line=original,corrected_line=''.join(new),evidence=evidence,rule='isolated_symbol_glyph_descender_and_numeric_micro_metre_context'))
+    return changes
+
+
+def particle_size_definitions(table):
+    """Parse current-table component definitions; never use a global code map."""
+    contexts=[{'quote':table.get('caption',''),'physical_page':table.get('physical_page')}]
+    contexts+=table.get('source_context',[])
+    # Notes supplied by the inventory are lower precedence than original PDF
+    # context, especially when native font mappings were demonstrably repaired.
+    contexts += [{'quote':s,'physical_page':table.get('physical_page')} for s in table.get('context_notes',[]) if s]
+    result=[];seen=set()
+    number=r'\d+(?:\.\d+)?'
+    size=r'(?P<size>'+number+r'\s*[–−-]\s*'+number+r'|[<>≤≥]\s*'+number+r')\s*(?P<unit>[µμu]m|mm)\b'
+    for context in contexts:
+        for clause in re.split(r';|\n',context['quote']):
+            matches=list(re.finditer(size,clause))
+            if len(matches)!=1:continue
+            match=matches[0];prefix=clause[:match.start()].strip(' (,:')
+            if not re.search(r'aggregate|fraction|particle|particulate',prefix,re.I):continue
+            alias=re.match(r'^\s*([A-Za-z][A-Za-z0-9_+\-/]{0,30})\s*[,=:]\s*(.+)',prefix)
+            aliases=[alias[1],alias[2].strip(' (,:')] if alias else [prefix]
+            value=re.sub(r'\s+','',match['size']).replace('–','-').replace('−','-')
+            unit='µm' if match['unit'] in ('µm','μm','um') else 'mm'
+            key=tuple(a.casefold() for a in aliases)
+            if key in seen:continue
+            seen.add(key)
+            result.append(dict(aliases=aliases,size_range_reported=value,unit_reported=unit,source_quote=clause.strip(),physical_page=context.get('physical_page'),table_figure_id=table.get('table_figure_id',''),font_unit_corrections=context.get('font_unit_corrections',[])))
+    return result
 
 def printed_table_binding(bundle,asset):
     """Geometric caption binding; printed ID is never an archive region ID."""

@@ -7,15 +7,15 @@ import text_pipeline,vision_standard
 from assemble import assemble_one,aggregate
 
 def status(phase,**details):save(OUT/'run_status.json',dict(phase=phase,utc=utc(),pid=os.getpid(),credential_persisted=False,**details,**Budget().totals()))
-def run(key):
+def run(key=None):
     policy=read(OUT/'run_policy.json');manifest=read(OUT/'wave_manifest.json');papers=manifest['papers']
     assert set(p['paper_id'] for p in papers)==set(policy['allowed_paper_ids'])
-    assert len(papers)==3 and policy['remaining_waves_authorized'] is False
+    assert len(papers)==policy['expected_paper_count'] and policy['remaining_waves_authorized'] is False
     assert policy['full_vision_transport']=='Standard' and policy['vision_transport']=='Standard'
     assert read(OUT/'offline_gate_passed.json')['passed'] is True
     assert all(sha256(read(OUT/'papers'/p['paper_id']/'source_bundle.json')['pdf_path'])==p['pdf_sha256'] for p in papers)
     if (OUT/'STOP_NEW_REQUESTS').exists():raise BudgetStop('Completed or stopped wave; explicit review required')
-    ds=ds_client();oa=OpenAI(api_key=key,base_url='https://api.openai.com/v1',http_client=httpx.Client(trust_env=False,timeout=httpx.Timeout(900,connect=45)),max_retries=0)
+    ds=ds_client();oa=OpenAI(api_key=key,base_url='https://api.openai.com/v1',http_client=httpx.Client(trust_env=False,timeout=httpx.Timeout(900,connect=45)),max_retries=0) if key else None
     start=time.monotonic();began=utc();progress={p['paper_id']:'queued' for p in papers};lock=threading.RLock()
     startfile=OUT/'wave_start.json'
     if not startfile.exists():save(startfile,dict(started_utc=began,manifest_sha256=sha256(OUT/'wave_manifest.json'),policy_sha256=sha256(OUT/'run_policy.json')))
@@ -35,7 +35,14 @@ def run(key):
         assemble_one(p,final=False);record(p['paper_id'],'vision_queued');return True
     def vision_work(p):
         record(p['paper_id'],'vision_running');folder=OUT/'papers'/p['paper_id']
-        if (folder/'inventory.json').exists():vision_standard.one(oa,p)
+        if oa is None:
+            jobs=[]
+            if (folder/'inventory.json').exists():
+                from vision_batch import groups_for
+                jobs=groups_for(p['paper_id'],read(folder/'source_bundle.json'),read(folder/'inventory.json'))
+                save(folder/'figure_jobs.json',jobs)
+            save(folder/'vision_done.json',dict(status='partial',errors=[{'stage':'credential','error':'no_reusable_OpenAI_credential; user_requested_no_new_input; zero_vision_dispatch'}],figures=len(jobs),slots=0,read_points=0,seconds=0))
+        elif (folder/'inventory.json').exists():vision_standard.one(oa,p)
         else:save(folder/'vision_done.json',dict(status='partial',errors=['inventory_unavailable'],seconds=0))
         stat=assemble_one(p);record(p['paper_id'],stat['status']);return stat
     try:
@@ -55,9 +62,11 @@ def run(key):
                     save(OUT/'papers'/p['paper_id']/'runner_error.json',dict(stage='vision_or_assembly',error=type(exc).__name__+': '+str(exc)[:400]));record(p['paper_id'],'error')
         stats,summary=aggregate()
         save(OUT/'wave_end.json',dict(started_utc=read(startfile)['started_utc'],finished_utc=utc(),this_session_seconds=time.monotonic()-start,wall_seconds=(datetime.now(timezone.utc)-datetime.fromisoformat(read(startfile)['started_utc'])).total_seconds(),summary=summary))
-        (OUT/'STOP_NEW_REQUESTS').write_text('Three-paper repair finished. ALL production waves remain frozen.\n',encoding='utf8')
+        (OUT/'STOP_NEW_REQUESTS').write_text('Authorized repair scope stopped. ALL production waves remain frozen.\n',encoding='utf8')
         status('finished',summary=summary)
-    finally:ds.close();oa.close()
+    finally:
+        ds.close()
+        if oa:oa.close()
 
 def main():
     if not sys.stdin.isatty():raise RuntimeError('Interactive secure local key input required')

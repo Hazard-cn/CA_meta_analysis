@@ -33,6 +33,8 @@ def reuse(job,inv):
     matches=[j for j in read(root/'frozen_figure_slots.json') if j['crop_sha256']==job['crop_sha256'] and compact(j['table_figure_id'])==compact(job['table_figure_id'])]
     if len(matches)!=1:return None
     old=read(root/'inventory.json');prior=matches[0]
+    if any(x.get('slot_contract_version')!='point_depth_v2' for x in prior['items']):
+        return {'rejected':'legacy_slot_contract_did_not_transmit_point_depth_time_context; requires_new_read'}
     try:
         arms=map_arms(old['treatment_arms'],inv['treatment_arms'])
         sites=unique_map(old['site_registry'],inv['site_registry'],'site_id',lambda a:compact(a['site_name']))

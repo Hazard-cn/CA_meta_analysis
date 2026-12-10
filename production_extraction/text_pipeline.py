@@ -11,6 +11,8 @@ from gate import numeric_located
 from contracts import N,I
 from table_context import prepare_table,render_packet,split_indices
 from evidence_rules import error_definitions,sampling_year_candidates,completeness_warnings
+from inventory_rules import repair_figure_routes,validate_result_groups,ensure_marginal_comparisons,bind_figure_region_coverage,descriptive_strata,preserve_current_study_table_rows
+from json_instance import decode_instance
 
 SITE=obj({'site_id':S,'site_name':S,'arm_ids':SS,'provenance':PROV})
 STRATUM=obj({'stratum_id':S,'stratum_label':S,'provenance':PROV})
@@ -35,13 +37,20 @@ def call(client,pid,phase,prompt,payload,schema,check=None,request_options=None)
         if reason in ('length','max_tokens','max_output_tokens'):raise OutputTruncated('Provider output truncated: '+reason)
         raise TransportFailure('Provider request failed; do not split source for a transport failure')
     try:
-        d=json.loads(r['content']);jsonschema.validate(d,schema)
+        d,syntax_repair=decode_instance(r['content'],schema)
+        if syntax_repair:save(OUT/'papers'/pid/'syntax_repairs'/(phase+'.json'),{**syntax_repair,'raw_content_sha256':hashtext(r['content']),'original_receipt_preserved':True})
         if check:check(d)
         return d
     except (ValueError,jsonschema.ValidationError) as e:raise InvalidOutput(str(e).split('\n')[0][:600])
 def compact_sources(b):return [{k:s[k] for k in ('source_id','physical_page','kind','text')} for s in b['sources'] if s['kind'] not in ('archived_v190_table','archived_v190_table_row')]
 def inv_check(d,b):
     validate_management_periods(d)
+    bind_figure_region_coverage(d,b)
+    repair_figure_routes(d)
+    preserve_current_study_table_rows(d,b)
+    validate_result_groups(d,b)
+    ensure_marginal_comparisons(d)
+    descriptive_strata(d)
     normalize_independent_design(d)
     arms={a['arm_id']:a for a in d['treatment_arms']};exps={e['experiment_id'] for e in d['experiments']};regions=[a['region_id'] for a in d['assets']]
     if len(arms)!=len(d['treatment_arms']) or any(a['experiment_id'] not in exps for a in arms.values()):raise ValueError('Arm/experiment registry mismatch')
@@ -109,10 +118,13 @@ def inventory_with_recovery(client,pid,b,prompt,payload):
         first=tuple(k for k in first if k in INV['properties'])
         rest=tuple(k for k in INV['properties'] if k not in first)
         design_schema=obj({k:INV['properties'][k] for k in first})
-        registry_schema=obj({k:INV['properties'][k] for k in rest})
+        registry_schema=obj({**{k:INV['properties'][k] for k in rest},'additional_treatment_arms':INV['properties']['treatment_arms'],'additional_comparisons':INV['properties']['comparisons']})
         options={'thinking':{'type':'disabled'},'reasoning_effort':'low','max_tokens':32768}
         design=call(client,pid,'inventory_design_recovery',prompt+'\nSTEP 1: return only design, arms, comparisons and admission. No asset registries.',{**payload,'prior_error':str(e)},design_schema,request_options=options)
-        registries=call(client,pid,'inventory_registry_recovery',prompt+'\nSTEP 2: return only assets and registries. Reuse supplied experiment/arm IDs exactly.',{**payload,'frozen_design_and_arms':design},registry_schema,request_options=options)
+        registries=call(client,pid,'inventory_registry_recovery',prompt+'\nSTEP 2: return assets and registries. Reuse supplied experiment/arm IDs exactly. Inspect EVERY management row/column heading in target result tables. If any reported marginal/main-effect/natural-reference group lacks an arm, append its full source-grounded record in additional_treatment_arms, then bind reported_arm_groups to that new ID. Do not mutate existing arms, do not omit a group because step 1 missed it, and never attach a marginal to a factorial cell. additional_comparisons may add corresponding tillage marginal comparisons. Do not add non-target outcomes.',{**payload,'frozen_design_and_arms':design},registry_schema,request_options={**options,'max_tokens':16384})
+        added=registries.pop('additional_treatment_arms');comp=registries.pop('additional_comparisons')
+        if {a['arm_id'] for a in added}&{a['arm_id'] for a in design['treatment_arms']}:raise InvalidOutput('Additional registry arms must have new IDs')
+        design['treatment_arms']+=added;design['comparisons']+=comp
         d={**design,**registries};jsonschema.validate(d,INV);inv_check(d,b);return d
 
 def normalize_independent_design(inv):
@@ -189,6 +201,7 @@ def validate_table_row(r,inv,t):
     r['model_table_figure_id']=r.get('table_figure_id','')
     r['table_figure_id']=t.get('table_figure_id','')
     r['printed_table_binding']=t.get('printed_table_binding')
+    r['table_particle_size_map']=t.get('particle_size_map',[])
     r['source_cell_binding']={'row':ri,'column':ci,'origin':row['cell_origins'][ci-1],'printed_cell':cell,'dispersion_rows':[x['row_index'] for x in tails]}
 def hydrate(row,inv,b,region,kind,index):
     row=copy.deepcopy(row);site=next((s for s in inv['site_registry'] if s['site_id']==row.get('site_id')),None);st=next((s for s in inv['stratum_registry'] if s['stratum_id']==row.get('stratum_id')),None)
@@ -211,12 +224,15 @@ def values(client,pid,inv,b):
             if not any(x['source_id']==sid for x in b['sources']):
                 b['sources'].append(dict(source_id=sid,physical_page=t['physical_page'],kind='archived_v190_table_row',parent_source_id=t['source_id'],text=' | '.join(row['group_titles']+row['cells']),span_expanded=True,cell_origins=row['cell_origins']))
         save(folder/'expanded_tables'/(a['region_id']+'.json'),t)
-        plans.append((a['region_id'],'table',[],t,[r['row_index'] for r in t['rows'] if r['role']=='data']))
+        selected=a.get('current_study_data_row_indices',[r['row_index'] for r in t['rows'] if r['role']=='data'])
+        plans.append((a['region_id'],'table',[],t,selected))
     save(folder/'source_bundle.json',b)
     splits=[];errors=[]
     def extract(name,kind,sources,t=None,indices=None,depth=0):
         part=folder/'text_parts'/f'{name}.json'
         if part.exists():return read(part)['observations']
+        if t is not None and not indices:
+            save(part,dict(observations=[],coverage_note='No numeric data rows in this source table; definitions retained in inventory',unresolved_items=[]));return []
         packet=render_packet(t,indices) if t else None
         if t:
             ids={t['source_id']+'_expanded_r'+str(r['row_index']).zfill(3) for r in packet['data_rows']+packet['group_tail_rows']}
