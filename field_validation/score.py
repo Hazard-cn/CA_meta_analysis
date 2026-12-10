@@ -54,13 +54,20 @@ For EACH check, return its index (0-based), t_id/c_id (actual supplied arm_obser
 def prepare(p,ref,d):
     obs=read_csv(d/"arm_observations.csv");pairs=read_csv(d/"pair_candidates.csv")
     comparisons={r["comparison_id"]:r for r in read_csv(d/"comparisons.csv")}
-    q=read_csv(d/"meta_review_queue.csv"); sources=read_csv(d/"source_coverage.csv")
+    released=d/"meta_inputs.csv"
+    q=read_csv(released if released.is_file() else d/"meta_review_queue.csv")
+    sources=read_csv(d/"source_coverage.csv")
     byid={o["arm_observation_id"]:o for o in obs}
     queue={r["observation_id"] for r in q}
+    queued={r["observation_id"]:r for r in q}
     def pair(r):
-        return dict(id=r["observation_id"],t=r["treatment_arm_observation_id"],c=r["control_arm_observation_id"],
+        item=dict(id=r["observation_id"],t=r["treatment_arm_observation_id"],c=r["control_arm_observation_id"],
           contrast=r["contrast"],in_queue=r["observation_id"] in queue,flags=r["flags"],
           reason=comparisons[r["comparison_id"]]["comparison_notes"][:350])
+        item.update({field:r[field] for field in ("estimand","tillage_alone_status","other_intervention_status","analysis_role","analysis_set",
+                     "assignment_design","management_evidence","management_limits","numeric_pair_hold") if r.get(field)})
+        item.update({k:v for k,v in queued.get(r["observation_id"],{}).items() if k in ("analysis_role","analysis_set") and v})
+        return item
     checks=[]
     for check in ref["checks"]:
         same=[o for o in obs if matches_doc(check,o,p)]
@@ -80,6 +87,7 @@ def prepare(p,ref,d):
     reverse=[dict(pair=pair(r),t=compact(byid[r["treatment_arm_observation_id"]],OBS),
                   c=compact(byid[r["control_arm_observation_id"]],OBS)) for r in rev]
     info=dict(census=[compact(r,SRC) for r in sources],checks=checks,reverse=reverse,queue_size=len(q))
+    if released.is_file():info["checks_forwarded_meta_inputs"]=True
     return info,byid,{r["observation_id"]:r for r in pairs},queue
 
 def decide(ref,result,info,obs,pairs,queue,missing):
@@ -107,6 +115,8 @@ def decide(ref,result,info,obs,pairs,queue,missing):
                 reasons.append(f"directed_class_{i}")
             else:
                 pair_count+=1;queue_count+=int(pair["observation_id"] in queue)
+                if info.get("checks_forwarded_meta_inputs") and ans.get("release_ok") is not True:
+                    reasons.append(f"meta_input_use_{i}")
     expected={i for i,s in enumerate(ref["sources"]) if s.get("role")=="target"}
     known={r["source"] for r in info["census"] if r.get("decision")!="exclude" and r.get("status")!="excluded"}
     got={r.get("i") for r in result.get("coverage",[]) if r.get("covered") is True and r.get("source_key") in known}
@@ -129,6 +139,16 @@ def decide(ref,result,info,obs,pairs,queue,missing):
                 confirmed_pairs=pair_count,confirmed_in_queue=queue_count,source_total=len(expected),
                 source_found=len(expected&got),reverse_count=len(reverse))
 
+def judging_prompt(protocol):
+    judge_prompt=JUDGE
+    if protocol in {"verified_source_v2","scoped_original_v3"}:
+        judge_prompt+="\nApply the project's actual management rules below. Classify by the managed factors being compared; randomization and remedies are separate design facts. Only declare unassessable if required information about a sampled check, sampled reverse item or target source census is lacking. Unsampled observations are outside this audit. A legitimate support-only result does not make a negative paper positive.\n"+policy()
+    if protocol=="scoped_original_v3":
+        judge_prompt+="\nRead the structured estimand, tillage_alone_status and other_intervention_status jointly. A rotation contrast explicitly excluded from tillage-only is not mislabelled tillage. A numerical pair held from meta use can still be correctly recorded in raw data. Distinguish material omission from a correctly documented repeat of exactly the same estimate at a secondary locator. Never replace a joint prose estimate by two separate crop estimates. If a frozen reference class is disputed cite each arm's original evidence. Do not award a pass solely for matching counts or agreeing models."
+        judge_prompt+="\n'in_queue' means forwarded to the separate meta_inputs file, not merely present for inspection. For each check set release_ok to a JSON boolean. It is true only if a substantiated comparable pair is forwarded in its appropriate estimand, or if there is an original-supported reason for holding an uncertain pair. Missing dispersion alone need not withhold descriptive unweighted comparisons. Flag an unsupported promotion or unjustified withholding as false. Reverse sampling assesses actually forwarded estimates."
+    return judge_prompt
+
+
 def score_one(folder,p):
     pid=p["id"];dest=folder/"scores"/(pid+".json")
     if dest.is_file():return
@@ -136,11 +156,10 @@ def score_one(folder,p):
     if not refpath.is_file() or not (data/"counts.json").exists():return
     doc=read_json(refpath);ref=doc["reference"]
     info,obs,pairs,queue=prepare(p,ref,data)
-    blocks,missing=packet(p,folder/"reference_evidence"/pid)
+    protocol=read_json(folder/"lock.json").get("reference_protocol")
+    blocks,missing=packet(p,folder/"reference_evidence"/pid,expanded=protocol=="scoped_original_v3")
     blocks.append(words(json.dumps(dict(frozen_reference=ref,comparison_data=info),ensure_ascii=False)))
-    judge_prompt=JUDGE
-    if read_json(folder/"lock.json").get("reference_protocol")=="verified_source_v2":
-        judge_prompt+="\nApply the project's actual management rules below. Classify by the managed factors being compared; randomization and remedies are separate design facts. Only declare unassessable if required information about a sampled check, sampled reverse item or target source census is lacking. Unsampled observations are outside this audit. A legitimate support-only result does not make a negative paper positive.\n"+policy()
+    judge_prompt=judging_prompt(protocol)
     result=review_request(pid,"blind_source_comparison_v1",judge_prompt,blocks,float(os.getenv("CA_BLIND_OPENAI_LIMIT","45")))
     if not isinstance(result.get("checks"),list):raise ValueError("Invalid grading schema")
     decision=decide(ref,result,info,obs,pairs,queue,missing)

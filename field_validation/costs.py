@@ -16,7 +16,8 @@ def expenses(n):
             records=db.execute("SELECT paper,stage,state,held,spent,elapsed,started FROM calls WHERE started>=?",(since,)).fetchall()
         for pid,s,state,held,spent,elapsed,when in records:
             if pid not in ids:continue
-            if s.startswith("verified_") and lock.get("engine")!="verified_sources":role="separate_development"
+            if s.startswith("management_evidence_"):role="separate_development"
+            elif s.startswith("verified_") and lock.get("engine")!="verified_sources":role="separate_development"
             elif s.startswith("blind_source_reference"):role="blinded_original"
             elif s.startswith("blind_source_comparison"):role="scoring"
             elif currency=="USD" and lock.get("engine","baseline")=="baseline":role="separate_development"

@@ -19,10 +19,15 @@ def predict_round(n,only=None):
         raise ValueError("Frozen visual extraction code changed")
     if any(digest((ROOT/"field_extract_verified"/name).read_bytes())!=sha for name,sha in lock.get("verified_extractor",{}).items()):
         raise ValueError("Frozen verified extraction code changed")
+    if any(digest((ROOT/"field_extract_scoped"/name).read_bytes())!=sha for name,sha in lock.get("scoped_extractor",{}).items()):
+        raise ValueError("Frozen scoped extraction code changed")
     if lock.get("management_policy_sha") and digest((ROOT/"reports/ca_management_evidence_20261206/保护性耕作管理差异_52项配对判定.md").read_bytes())!=lock["management_policy_sha"]:
         raise ValueError("Original management rules changed")
-    if lock.get("engine")=="verified_sources":
-        from field_extract_verified.run import one as verified_one
+    if lock.get("engine") in {"verified_sources","scoped_sources"}:
+        if lock["engine"]=="scoped_sources":
+            from field_extract_scoped.run import one as verified_one
+        else:
+            from field_extract_verified.run import one as verified_one
         from .blind_round import BOOK
         papers={p["id"]:p for p in read_json(BOOK)["papers"]}
     os.environ["CA_BLIND_TEST_PEAK_MANIFEST"]=str(folder/"lock.json")
@@ -30,7 +35,7 @@ def predict_round(n,only=None):
         dest=folder/"predictions"/pid
         if (dest/"counts.json").exists():return "cached"
         try:
-            if lock.get("engine")=="verified_sources":
+            if lock.get("engine") in {"verified_sources","scoped_sources"}:
                 verified_one(papers[pid],dest,float(os.environ["CA_BLIND_OPENAI_LIMIT"]))
             elif lock.get("engine")=="original_pages":
                 from field_extract_visual.run import run as visual_run

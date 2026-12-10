@@ -50,7 +50,7 @@ def photo(folder,data,label):
     if not p.exists():atomic(p,data)
     return [words(label+" image hash "+sha),{"type":"image_url","image_url":{"url":"data:image/jpeg;base64,"+base64.b64encode(data).decode()}}]
 
-def packet(p,folder):
+def packet(p,folder,expanded=False):
     blocks=[words("Locked source sampling rule: "+RULES["scope"]+"\nNumeric rules: "+RULES["numeric"])]
     missing=[]
     def add_doc(label,ext,raw,level=0):
@@ -81,6 +81,32 @@ def packet(p,folder):
                             im=Image.open(io.BytesIO(archive.read(f))).convert("RGB");im.thumbnail((2300,2300))
                             stream=io.BytesIO();im.save(stream,"JPEG",quality=92);blocks.extend(photo(folder,stream.getvalue(),label+" "+f))
                         except (OSError,ValueError):missing.append(label+" "+f+" unrendered drawing")
+        elif ext==".xlsx" and expanded:
+            from openpyxl import load_workbook
+            from xml.etree import ElementTree
+            workbook=load_workbook(io.BytesIO(raw),read_only=True,data_only=True)
+            try:
+                for sheet in workbook:
+                    lines=[]
+                    for number,values in enumerate(sheet.values,1):
+                        row=list(values)
+                        while row and row[-1] is None:row.pop()
+                        if row:lines.append(str(number)+" "+json.dumps(row,ensure_ascii=False,default=str,separators=(",",":")))
+                    blocks.append(words(label+" / native sheet "+sheet.title+"; row numbers; array starts at column A:\n"+"\n".join(lines)))
+            finally:workbook.close()
+            with ZipFile(io.BytesIO(raw)) as archive:
+                for name in archive.namelist():
+                    if name.startswith("xl/charts/chart") and name.endswith(".xml"):
+                        chart=ElementTree.fromstring(archive.read(name))
+                        refs=[v.text for v in chart.findall(".//{*}f") if v.text]
+                        blocks.append(words(label+" / "+name+" / chart source ranges: "+json.dumps(refs)))
+                        if not refs or any("[" in formula for formula in refs):
+                            missing.append(label+" "+name+" chart has unbound/external data")
+                    elif name.startswith("xl/media/"):
+                        try:
+                            im=Image.open(io.BytesIO(archive.read(name))).convert("RGB");stream=io.BytesIO()
+                            im.save(stream,"JPEG",quality=93);blocks.extend(photo(folder,stream.getvalue(),label+" "+name))
+                        except (OSError,ValueError):missing.append(label+" "+name+" unrendered drawing")
         elif ext==".zip" and level<2:
             with ZipFile(io.BytesIO(raw)) as archive:
                 for info in archive.infolist():
@@ -93,7 +119,14 @@ def packet(p,folder):
     for label,name,sha in [("main",p["pdf"],p["sha"])]+[(Path(a["path"]).name,a["path"],a["sha"]) for a in p["si"]]:
         path=Path(name);raw=path.read_bytes()
         if digest(raw)!=sha:raise ValueError("Changed source file "+label)
-        add_doc(label,path.suffix.lower(),raw)
+        if expanded and path.suffix.lower()==".doc":
+            from field_extract_scoped.legacy_doc import convert
+            try:converted=convert(path,sha)
+            except (OSError,ValueError,subprocess.SubprocessError) as error:
+                missing.append(label+" DOC conversion: "+type(error).__name__);continue
+            blocks.append(words(label+" original SHA256 "+sha+". Read-only conversion to native Word tables and embedded figures."))
+            add_doc(label,".docx",converted.read_bytes())
+        else:add_doc(label,path.suffix.lower(),raw)
     if missing:blocks.append(words("The following registered objects are unreadable; identify the limitation explicitly:\n"+json.dumps(missing)))
     return blocks,missing
 
@@ -124,13 +157,16 @@ def reader(n,only=None):
     def one(pid):
         dest=folder/"reference"/(pid+".json")
         if dest.exists():return "locked"
-        blocks,missing=packet(docs[pid],folder/"reference_evidence"/pid)
+        protocol=lock.get("reference_protocol")
+        blocks,missing=packet(docs[pid],folder/"reference_evidence"/pid,expanded=protocol=="scoped_original_v3")
         cap=float(os.getenv("CA_BLIND_OPENAI_LIMIT","45"))
         prompt=TASK
-        if lock.get("reference_protocol")=="verified_source_v2":
+        if protocol in {"verified_source_v2","scoped_original_v3"}:
             prompt+="\nUse the project direction and all supplied management rules.\n"+policy()
+        if protocol=="scoped_original_v3":
+            prompt+="\nIn each contrast reason explicitly separate the exposure (tillage, rotation, residue, cover crop or a package), applicability to tillage alone, and assignment-level quality. Do not reject an explicitly targeted rotation comparison merely because it cannot isolate tillage. Preserve actual arm means in a jointly reported ratio when its weighting cannot be reconstructed from other measures. One approximate joint summary is not independent data from multiple separate crops. List repeated sources with their primary source. Estimate the expected unique target-arm cell counts per source, with lower and upper bounds and actual axes, under quantity_bounds in each source entry."
         result=review_request(pid,"blind_source_reference_v1",prompt,blocks,cap)
-        if lock.get("reference_protocol")=="verified_source_v2":
+        if protocol in {"verified_source_v2","scoped_original_v3"}:
             save(folder/"preliminary_reference"/(pid+".json"),dict(pdf_sha=docs[pid]["sha"],reference=result))
             correction=review_request(pid,"blind_source_reference_revision",prompt+"\n"+GOLD_CHECK,
                     [*blocks,words(json.dumps(dict(preliminary_reading=result),ensure_ascii=False))],cap)

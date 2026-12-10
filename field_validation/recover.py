@@ -6,6 +6,7 @@ from concurrent.futures import ThreadPoolExecutor
 
 from field_extract.library import read_json
 from .blind_round import BASE
+from .transport_retry import interrupted as interrupted_transport
 
 
 def recover(number):
@@ -15,7 +16,7 @@ def recover(number):
         pid=error.stem
         if pid not in ids or (folder/"predictions"/pid/"counts.json").exists():return
         message=read_json(error).get("message","")
-        interrupted="response.completed" in message or any((folder/"transport_recoveries").glob(pid+"_*.json"))
+        interrupted=interrupted_transport(message) or any((folder/"transport_recoveries").glob(pid+"_*.json"))
         retryable=interrupted or any(code in message for code in ("429","500","502","503","504","520"))
         if not retryable:return
         args=[sys.executable,"-B","-X","utf8","-m","field_validation.run_predictions","--round",str(number),"--ids",pid]

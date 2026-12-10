@@ -28,7 +28,10 @@ def freeze_round(number,engine="baseline"):
     for name in manifest["excluded_manifests"]:
         prior.update(re.findall(r"CA\d{6}|[0-9a-f]{64}",(ROOT/name).read_text(encoding="utf-8-sig")))
     for prev in BASE.glob("round*/lock.json"):prior.update(read_json(prev)["ids"])
-    if engine=="verified_sources":
+    known_history=BASE/"历史数量参照/historical_matches.json"
+    if known_history.exists():prior.update(read_json(known_history))
+    revised=engine in {"verified_sources","scoped_sources"}
+    if revised:
         identity=lambda p:(p["doi"].strip().casefold(),re.sub(r"[^\w]","",p["title"].casefold()))
         prior_docs=[p for p in docs if p["id"] in prior or p["sha"] in prior]
         old_doi={identity(p)[0] for p in prior_docs}-{""}
@@ -38,12 +41,17 @@ def freeze_round(number,engine="baseline"):
     used={f for p in docs if p["id"] in prior or p["sha"] in prior for f in family(p)}
     seed=f"CA-fresh-blind50-20261209-v1-round{number}:"
     ranked=sorted(docs,key=lambda p:digest((seed+p["id"]).encode()))
-    selected=[];shas=set()
+    selected=[];shas=set();selected_doi=set();selected_titles=set()
     # Select the corpus-like SI fraction (nine of sixty); no filtering by article content.
     for with_si,quota in [(True,9),(False,51)]:
         pool=[]
         for p in ranked:
             if not p["independent"] or bool(p["si"])!=with_si or p["id"] in prior or p["sha"] in prior|shas or family(p)&used:continue
+            if revised:
+                doi,title=identity(p)
+                if (doi and doi in selected_doi) or (title and title in selected_titles):continue
+                if doi:selected_doi.add(doi)
+                if title:selected_titles.add(title)
             pool.append(p);shas.add(p["sha"]);used.update(family(p))
             if len(pool)==quota:break
         if len(pool)!=quota:raise ValueError("Insufficient fresh families")
@@ -54,15 +62,24 @@ def freeze_round(number,engine="baseline"):
              si={p["id"]:[a["sha"] for a in p["si"]] for p in selected if p["si"]},
              extractor={p.name:digest(p.read_bytes()) for p in (ROOT/"field_extract").glob("*.py")},
              prior_exclusion_count=len(prior),manifest_sha=digest(BOOK.read_bytes()))
-    if engine in {"original_pages","verified_sources"}:
+    if engine in {"original_pages","verified_sources","scoped_sources"}:
         doc["visual_extractor"]={p.name:digest(p.read_bytes()) for p in (ROOT/"field_extract_visual").glob("*.py")}
-    if engine=="verified_sources":
+    if revised:
         doc["verified_extractor"]={p.name:digest(p.read_bytes()) for p in (ROOT/"field_extract_verified").glob("*.py")}
         doc["management_policy_sha"]=digest((ROOT/"reports/ca_management_evidence_20261206/保护性耕作管理差异_52项配对判定.md").read_bytes())
         doc["reference_protocol"]="verified_source_v2"
         doc["rules"]=dict(RULES,blindness="Original-only vision reference and second original-only reference review before comparison. No extraction is shown in either prompt. Extraction and assessment use independent contexts; for some image calls models can belong to the same family. The original reference, correction, observations, source hashes and final adjudication remain visible. Human review is not implied.",
             cost="Maximum cumulative CNY 400 for paid DeepSeek calls. The blind cohort may use peak. Original-image API calls share the existing USD ledger with a maximum of USD 160.11 including unresolved charges. Report production separately from independent assessment.")
-        for module in ("field_extract_verified","field_extract_visual","field_extract","field_validation"):
+        modules=["field_extract_verified","field_extract_visual","field_extract","field_validation"]
+        if engine=="scoped_sources":
+            modules.append("field_extract_scoped")
+            doc["scoped_extractor"]={p.name:digest(p.read_bytes()) for p in (ROOT/"field_extract_scoped").glob("*.py")}
+            doc["reference_protocol"]="scoped_original_v3"
+            doc["rules"]["threshold"]="At least 50 independent papers with a source-adjudicated pass under this unchanged extractor. Never count historic matches, tuning cases or duplicate families. Report positive paired papers, positives without pairs and proven negatives separately; the user did not specify a positive quota."
+            doc["rules"]["quantity"]="Assess the original paper's target-source grid, ignoring author restatements as extra observations. v2.8.2 yields per paper and the older 425 paired positions calibrate scale, not a fixed per-paper quota. Compare each source's target-arm density to the frozen original census; unresolved estimates and minor ancillary discrepancies are reported separately. Material omissions, ineligible inclusions or wrong arm assignment preclude acceptance."
+            doc["rules"]["estimand"]="Separate the intervention studied from design quality and eligibility for tillage alone. Retaining a genuinely different rotation as a secondary comparison with tillage explicitly excluded is valid. Unresolved numerical or management rows can remain in raw tables; unsupported rows exported as usable indicate an error."
+            doc["rules"]["pass"]+=" For this version reverse-sample the forwarded meta_inputs file. Audit whether each sampled original-backed pair is correctly forwarded for its own estimand or held for a documented reason; an empty output cannot pass by suppressing supported pairs."
+        for module in modules:
             dest=out/"locked_code"/module
             dest.mkdir(parents=True,exist_ok=True)
             for source in (ROOT/module).glob("*.py"):
@@ -72,6 +89,6 @@ def freeze_round(number,engine="baseline"):
 
 if __name__=="__main__":
     ap=argparse.ArgumentParser();ap.add_argument("--round",type=int,required=True)
-    ap.add_argument("--engine",choices=["baseline","original_pages","verified_sources"],default="baseline")
+    ap.add_argument("--engine",choices=["baseline","original_pages","verified_sources","scoped_sources"],default="baseline")
     args=ap.parse_args();v=freeze_round(args.round,args.engine)
     print(len(v["ids"]),"papers locked;",len(v["si"]),"with SI;",v["time_utc"])
