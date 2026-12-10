@@ -4,6 +4,7 @@ import json
 import re
 from sources import normal
 from reasons import DEFER, normalize_reason
+from expansion import expansion_annotation
 
 TYPES = {'field_experiment', 'survey', 'mixed', 'other', 'unclear'}
 
@@ -159,7 +160,7 @@ def validate_decision(raw, packet):
             decision = 'uncertain'
     elif reason:
         warnings.append('non_exclusion_reason_cleared')
-    return {**obj, 'decision': decision, 'primary_reason': reason if decision == 'exclude' else '',
+    result = {**obj, 'decision': decision, 'primary_reason': reason if decision == 'exclude' else '',
             'model_decision': requested, 'model_primary_reason': original_reason,
             'normalized_reason': reason if requested == 'exclude' else '', 'evidence': evidence,
             'automatic_flags': sorted(set(warnings + blockers)), 'blocking_flags': sorted(set(blockers)),
@@ -167,6 +168,9 @@ def validate_decision(raw, packet):
             'evidence_audit_status': ('decisive_quote_located' if traced
                                       else 'model_source_assessment_unverified' if model_supported else 'unresolved'),
             'source_accuracy_verified': False, 'analysis_ready': False}
+    annotation = (expansion_annotation(result) if packet['stage'] == 'title_abstract'
+                  else expansion_annotation(ft=result))
+    return {**result, **annotation}
 
 
 def route(ta, ft, through_stage='full_text'):

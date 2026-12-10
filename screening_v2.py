@@ -1,4 +1,4 @@
-"""CA screening v2.3: immediate terminal exclusions and pipelined two-round screening."""
+"""CA screening v2.3.1: two-round screening with separate expansion-candidate flags."""
 from __future__ import annotations
 
 import argparse
@@ -18,6 +18,7 @@ import shutil
 
 from credentials import redact
 from decisions import validate_decision, route
+from expansion import expansion_annotation, FIELDS as EXPANSION_FIELDS, RULE_VERSION
 from reasons import stage_instruction
 from deepseek_client import DeepSeekClient, ProviderError
 from sources import (inventory, sample_rows, metadata, fulltext, audit_packet,
@@ -200,6 +201,11 @@ def one_stage(folder, row, packet, client, system, retry_failed=False):
             write_new(attempt / "model_content.json", {"content": redact(raw)})
             decision = validate_decision(raw, packet)
             result = {"status": "complete", "decision": decision, "audit": audit, "completed_utc": utc()}
+        if result['status'] == 'complete':
+            initial = latest(folder, pid, 'title_abstract') if stage == 'full_text' else None
+            td = initial.get('decision') if initial and initial.get('status') == 'complete' else None
+            result['decision'].update(expansion_annotation(result['decision']) if stage == 'title_abstract'
+                                      else expansion_annotation(td, result['decision']))
     except Exception as exc:
         result = {"status": "error", "error": redact(str(exc)),
                   "audit": getattr(exc, "audit", audit), "completed_utc": utc()}
@@ -302,6 +308,8 @@ def summarize(folder, through_stage=None):
                    else 'exclude' if td['decision'] == 'exclude' else 'retain')
         initial_label = ('排除' if initial == 'exclude' else '暂时保留' if initial == 'retain' and td['decision'] == 'uncertain'
                          else '候选保留' if initial == 'retain' else '重复PDF' if initial == 'duplicate' else '待运行或重试')
+        expansion = (expansion_annotation(td, fd) if state.startswith('excluded_')
+                     else expansion_annotation())
         records.append({**row, "title_abstract_decision": td.get("decision", "") if td else "",
             "title_abstract_primary_reason": td.get("primary_reason", "") if td else "",
             "full_text_decision": fd.get("decision", "") if fd else "",
@@ -316,7 +324,7 @@ def summarize(folder, through_stage=None):
             "blocking_flags": json.dumps(decision.get('blocking_flags', []), ensure_ascii=False),
             "warning_flags": json.dumps(decision.get('warning_flags', []), ensure_ascii=False),
             "rationale": decision.get("rationale", ""), "uncertainties": json.dumps(decision.get("uncertainties", []), ensure_ascii=False),
-            "source_accuracy_verified": False, "analysis_ready": False})
+            "source_accuracy_verified": False, "analysis_ready": False, **expansion})
     for path in sorted((folder / "papers").glob("*/*/attempt_*/result.json")):
         result = read(path)
         if result.get("audit", {}).get("model_calls") == 0:
@@ -338,7 +346,10 @@ def summarize(folder, through_stage=None):
     statuses = Counter(r["screening_status"] for r in records)
     retained = [r for r in records if r["screening_status"].startswith("retained")]
     initial_retained = [r for r in records if r['initial_screening_action'] == 'retain']
+    expandable = [r for r in records if r['potential_expansion']]
     summary = {"version": manifest["config"]["version"], "generated_utc": utc(),
+        "annotation_rule": RULE_VERSION, "potential_expansion_count": len(expandable),
+        "potential_expansion_by_stage": dict(Counter(r['potential_expansion_stage'] for r in expandable)),
         "library_pdf_count": manifest["library_pdf_count"], "sample_size": len(records),
         "sample_unique_pdf_count": manifest["sample_unique_sha256"], "sampling": manifest["sampling"],
         "through_stage": through_stage,
@@ -366,7 +377,10 @@ def summarize(folder, through_stage=None):
     fields += ['initial_screening_action', 'initial_screening_label', 'title_abstract_model_decision',
                'full_text_model_decision', 'screening_decision', 'evidence_audit_status',
                'model_assessment_accepted', 'blocking_flags', 'warning_flags']
+    fields += EXPANSION_FIELDS
     csv_new(target / "screening.csv", records, fields)
+    write_new(target / 'potential_expansion.json', {'rule_version': RULE_VERSION, 'records': expandable,
+              'note': '潜在可拓展文章仍为排除；单独保存供未来扩展目标结局时复核，不自动进入保留或提取队列。'})
     write_new(target / 'initial_retained.json', {'records': initial_retained,
               'note': '第一轮include与uncertain均保留；内含后续全文状态，不能将此清单当最终纳入。'})
     extraction_retained = retained if through_stage == 'full_text' else []
@@ -374,13 +388,14 @@ def summarize(folder, through_stage=None):
               "survey_records": [r for r in extraction_retained if r["study_type"] == "survey"],
               "note": "只完成第一轮时提取队列为空；survey不自动交给旧版仅干预试验提取。"})
     with (target / "运行摘要.md").open("x", encoding="utf-8") as f:
-        f.write(f"# 筛选 v2.2\n\n范围：{len(records)} / {manifest['library_pdf_count']} 份 PDF。完成到：{through_stage}。\n\n")
+        f.write(f"# 筛选 {manifest['config']['version']}\n\n范围：{len(records)} / {manifest['library_pdf_count']} 份 PDF。完成到：{through_stage}。\n\n")
         f.write(f"第一轮：{json.dumps(summary['initial_screening_labels'], ensure_ascii=False)}。\n\n")
         f.write(f"筛选状态：{json.dumps(dict(statuses), ensure_ascii=False)}。\n\n")
+        f.write(f"潜在可拓展文章：{len(expandable)} 篇，仍计入排除，单独清单见 potential_expansion.json。\n\n")
         f.write(f"保留类型：{json.dumps(summary['retained_by_study_type'], ensure_ascii=False)}。\n\n")
         f.write(f"模型请求 {len(usage_records)} 次，运行墙钟 {summary['wall_seconds']} 秒。\n\n")
         f.write(f"Token：{json.dumps(dict(totals), ensure_ascii=False)}。\n\n")
-        f.write("deepseek-flash，requested xhigh；官方实际映射 high。费用须结合实际计费档位或账户账单，不能将 token 数当成金额。\n\n")
+        f.write(f"{manifest['config']['provider']['model']}，requested {manifest['config']['provider']['reasoning_effort']}。费用须结合实际计费档位或账户账单，不能将 token 数当成金额。\n\n")
         f.write(summary["interpretation"] + "\n")
     print(json.dumps({"summary": str(target), **summary}, ensure_ascii=False), flush=True)
     return target
