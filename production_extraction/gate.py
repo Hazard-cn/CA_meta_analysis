@@ -15,7 +15,7 @@ def unit_info(unit):
     return u,1
 
 def identity(r,with_arm=True):
-    keys=['experiment_id','site_id','stratum_id','site_name_reported','stratum_label_reported','outcome_domain','outcome_metric','crop_name','measurement_year','season_label','timepoint_within_year','soil_depth_top_cm','soil_depth_bottom_cm','measurement_basis','is_marginal_mean']
+    keys=['experiment_id','pairing_unit_id','site_id','stratum_id','site_name_reported','stratum_label_reported','outcome_domain','outcome_metric','crop_name','measurement_year','season_label','timepoint_within_year','soil_depth_top_cm','soil_depth_bottom_cm','measurement_basis','is_marginal_mean']
     unresolved=(r.get('arm_observation_id'),) if r.get('pair_stratum_status')=='unresolved_multisite' else ()
     return tuple(norm(r.get(k)) for k in keys)+(unit_info(r.get('unit_reported',''))[0],)+unresolved+( (r.get('arm_id'),) if with_arm else () )
 

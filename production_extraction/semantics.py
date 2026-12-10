@@ -1,0 +1,63 @@
+"""Semantic keys with raw values retained; no paper-specific mappings."""
+import copy,re,unicodedata
+from common import hashtext
+def compact(s):return re.sub(r'[^\w]+|_', '',unicodedata.normalize('NFKC',str(s)).casefold())
+def arm_aliases(inv):return {compact(a['arm_label_reported']) for a in inv['treatment_arms']}|{compact(a['arm_id']) for a in inv['treatment_arms']}
+def location_has_armcode(value,inv):
+    if not value:return False
+    if compact(value) in arm_aliases(inv):return True
+    for arm in inv['treatment_arms']:
+        label=arm['arm_label_reported'].strip()
+        if len(label)>=2 and label==label.upper() and re.fullmatch(r'[A-Z]{1,6}[0-9]*(?:[_-][A-Z0-9]+)*',label):
+            if re.search(r'(?<!\w)'+re.escape(label)+r'(?!\w)',str(value),re.I):return True
+    return False
+def validate_locations(rows,inv):
+    aliases=arm_aliases(inv)
+    for r in rows:
+        for k in ('site_name_reported','stratum_label_reported'):
+            if location_has_armcode(r.get(k),inv):raise ValueError('Treatment code is forbidden in '+k+'; use geographic/site or real stratum registry')
+def normalize_unit(value):
+    s=unicodedata.normalize('NFKC',str(value or '')).replace('−','-').replace('–','-').replace('⁻','-').replace('μ','u').replace('µ','u')
+    clean=re.sub(r'[\s^{}$·\\]','',s)
+    if clean in ('Mg/ha','Mgha-1','MgCha-1','MgC/ha'):return 'Mg/ha'
+    if clean in ('mg/ha','mgha-1','mgCha-1','mgC/ha'):return 'mg/ha'
+    z=clean.lower();z=z.replace('soil','').replace('dry','').replace('of','')
+    z=z.replace('carbon','c')
+    mapping={'gkg-1':'g/kg','gckg-1':'g/kg','g/kg':'g/kg','mgkg-1':'mg/kg','mgckg-1':'mg/kg','mg/kg':'mg/kg','ugg-1':'mg/kg','ugcg-1':'mg/kg','kgha-1':'kg/ha','kg/ha':'kg/ha','tha-1':'Mg/ha','t/ha':'Mg/ha','mgcha-1':'Mg/ha','mgha-1':'Mg/ha','mg/ha':'Mg/ha','%':'%','dwt%':'%','%dwt':'%','gg-1':'g/g','m3m-3':'m3/m3','cm3cm-3':'m3/m3','mm':'mm','cm':'cm'}
+    return mapping.get(z,value or '')
+def metric_key(row):
+    domain=row['outcome_domain'];unit=normalize_unit(row.get('unit_reported'));text=' '.join(str(row.get(k,'')) for k in ('outcome_metric','outcome_name_reported','measurement_basis')).casefold()
+    if domain=='SOC' and unit in ('Mg/ha','kg/ha','mg/ha'):return 'soil_organic_carbon_stock','soil_area'
+    if domain=='SOC' and unit in ('g/kg','mg/kg','%'):return 'soil_organic_carbon_concentration','soil_mass'
+    if domain=='MBC':return 'microbial_biomass_carbon_concentration','soil_mass'
+    if domain=='SWC':
+        if 'wfps' in text or 'filled pore' in text:return 'water_filled_pore_space','pore_volume'
+        if unit in ('mm','cm'):return ('soil_water_storage_change' if row.get('is_change_score') else 'soil_water_storage'),'soil_profile_water'
+        if unit=='m3/m3' or 'volumetric' in text:return 'volumetric_soil_water_content','soil_volume'
+        if unit in ('%','g/g') and any(x in text for x in ('gravimetric','dwt','dry weight','moisture')):return 'gravimetric_soil_water_content','soil_mass'
+    if domain=='Yield' and not any(x in text for x in ('equivalent','straw','biomass','price')):return 'grain_yield','harvest_area'
+    return row.get('outcome_metric',''),row.get('measurement_basis','')
+def normalize_row(row,inv,legacy=False):
+    row=copy.deepcopy(row);fields=('site_id','site_name_reported','stratum_id','stratum_label_reported','outcome_metric','measurement_basis','unit_reported','season_label','timepoint_within_year');before={k:row.get(k) for k in fields}
+    aliases=arm_aliases(inv);misused=[k for k in ('site_name_reported','stratum_label_reported') if row.get(k) and compact(row[k]) in aliases]
+    if misused and not legacy:raise ValueError('Treatment code used as location')
+    if misused:
+        # A source-declared one-to-one field pair is an independent pairing key.
+        # This does not infer a geographic name or merge multi-district survey rows.
+        comps=[c for c in inv['comparisons'] if c.get('paired_design') and row['arm_id'] in (c['treatment_arm_id'],c['control_arm_id'])]
+        if len(comps)!=1:raise ValueError('Legacy arm-as-site has no unique documented field pair')
+        c=comps[0];row['pairing_unit_id']='pairctx_'+hashtext(c['comparison_id'])[:12]
+        for k in ('site_name_reported','stratum_label_reported','site_id','stratum_id'):row[k]=''
+        row['pair_context_basis']='unique_source_declared_field_pair; no geographic name inferred'
+    # Registry IDs are the authoritative cross-chunk keys, not newly phrased names.
+    if row.get('metric_id'):
+        record=next((m for m in inv.get('metric_registry',[]) if m['metric_id']==row['metric_id']),None)
+        if record:row.update(outcome_metric=record['outcome_metric'],measurement_basis=record['measurement_basis'])
+    else:row['outcome_metric'],row['measurement_basis']=metric_key(row)
+    row['unit_reported']=normalize_unit(row.get('unit_reported'))
+    for k in ('season_label','timepoint_within_year','measurement_year'):
+        if str(row.get(k,'')).lower() in ('unknown','not_reported','not reported','unclear','none'):row[k]=''
+    if row['outcome_domain']=='SWC' and any(x in str(before.get('measurement_basis','')).lower() for x in ('incubation','laboratory')):
+        row.setdefault('quality_flags',[]).append('ambiguous_field_water_basis_laboratory_condition')
+    row['semantic_original']=before;row['semantic_normalization_changes']={k:[before.get(k),row.get(k)] for k in fields if before.get(k)!=row.get(k)}
+    return row
