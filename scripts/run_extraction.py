@@ -367,6 +367,8 @@ def verify_prepared(record, folder, allow_generated=False):
             if not artifact.is_file() or sha256(artifact) != entry[f"{key}_sha256"]:
                 raise ValueError(f"渲染文件缺失或变化：{artifact.name}")
     # Only after all frozen inputs pass may runner publish a new delivery index.
+    from abstract_scope import verify_prepared_abstract
+    verify_prepared_abstract(record, folder)
     verify_frozen_bundle(record, folder, allow_generated)
 
 

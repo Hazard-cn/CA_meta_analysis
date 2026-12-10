@@ -49,6 +49,7 @@ def validate_visual_contract(folder, data, sidecars, review, required, errors,
     """
     result = {"generic_observation_ids": set(), "secondary_pairs": set(),
               "uncertainty_only_source_ids": set(), "counts": {}}
+    initial_issue_counts = (len(errors), len(blockers))
     if not required and not any(sidecars.get(name) for name in VISUAL_HEADERS):
         warnings.append("Legacy input: visual page/panel/position contract was not applied.")
         return result
@@ -58,7 +59,7 @@ def validate_visual_contract(folder, data, sidecars, review, required, errors,
         for field in ("visual_census_complete", "visual_positions_complete"):
             if type(review.get(field)) is not bool:
                 errors.append(f"paper_review.{field}: must be an explicit JSON boolean")
-            if review.get(field) is not True:
+            if review.get(field) is not True and field != "visual_positions_complete":
                 blockers.append(f"paper_review.{field}: visual review incomplete")
         for name in VISUAL_HEADERS:
             if not (folder / (name + ".csv")).is_file():
@@ -515,5 +516,16 @@ def validate_visual_contract(folder, data, sidecars, review, required, errors,
                 result["uncertainty_only_source_ids"].add(sid)
         if inventories.get(sid, {}).get("source_kind") == "figure_reference" and any(r.get("route") != "text_table_direct" for r in rows):
             errors.append(f"visual source {sid}: figure_reference is only for reconciled text_table_direct positions")
+    if required and review.get("visual_positions_complete") is not True:
+        # A complete, valid page census whose figures are all explicitly outside
+        # the frozen scope does not require every weather-curve point enumerated.
+        # Do not mutate the old global declaration or waive any source/scope error.
+        if (review.get("visual_positions_complete") is False
+                and review.get("visual_census_complete") is True
+                and set(panel_map) == excluded_panels
+                and (len(errors), len(blockers)) == initial_issue_counts):
+            warnings.append("visual_positions_complete=false retained: valid census has only explicitly excluded panels; exhaustive out-of-scope numerical positions are not required")
+        else:
+            blockers.append("paper_review.visual_positions_complete: visual review incomplete")
     warnings.append("Visual coverage is conditional on the declared census; automated checks do not discover unlisted figures/panels in PDF pixels or prove cross-source identity.")
     return result

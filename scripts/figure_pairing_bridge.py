@@ -57,14 +57,17 @@ def files_under(root):
 
 def freeze_papers(folders, output):
     """Copy source evidence into a fresh merged output and freeze every file."""
+    from abstract_scope import freeze_abstract_capsule, validate_abstract_output
     output = Path(output)
     records = []
     for source in folders:
         source = Path(source)
         paths = files_under(source)  # reject links before copying anything
+        abstract = validate_abstract_output(source)
+        if abstract["errors"]:
+            raise ValueError("Source abstract contract invalid before freezing: " + "; ".join(abstract["errors"]))
         target = output / "_evidence" / source.name
         target.mkdir(parents=True, exist_ok=False)
-        members = []
         for path in paths:
             relative = path.relative_to(source)
             dest = target / relative
@@ -73,7 +76,11 @@ def freeze_papers(folders, output):
             shutil.copyfile(path, dest)
             if digest(path) != expected or digest(dest) != expected:
                 raise ValueError(f"Evidence changed while freezing: {source.name}/{relative}")
-            members.append({"path": relative.as_posix(), "sha256": expected})
+        freeze_abstract_capsule(source, target)
+        # Include the newly derived portable anchor in the same immutable
+        # evidence inventory used by subsequent pairing validation.
+        members = [{"path": p.relative_to(target).as_posix(), "sha256": digest(p)}
+                   for p in files_under(target)]
         records.append({"paper_id": source.name, "root": target.relative_to(output).as_posix(),
                         "original_directory": str(source.resolve()), "files": members})
     manifest = {"format": FORMAT, "analysis_ready": False, "papers": records}

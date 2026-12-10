@@ -1033,6 +1033,10 @@ def validate_paper(folder: Path, schema_dir: Path | None = None) -> dict:
     scope_validation = validate_scope_contract(folder)
     errors.extend(scope_validation["errors"])
     blockers.extend(scope_validation["blockers"])
+    from abstract_scope import validate_abstract_output
+    abstract_validation = validate_abstract_output(folder)
+    errors.extend(abstract_validation["errors"])
+    blockers.extend(abstract_validation["blockers"])
     errors = list(dict.fromkeys(errors))
     blockers = list(dict.fromkeys(blockers))
     warnings = list(dict.fromkeys(warnings))
@@ -1042,6 +1046,7 @@ def validate_paper(folder: Path, schema_dir: Path | None = None) -> dict:
         "visual_contract_version": VISUAL_CONTRACT_VERSION if visual_contract_applied else "legacy_not_applied",
         "integrity_contract_version": INTEGRITY_CONTRACT_VERSION if integrity_contract_applied else "legacy_not_applied",
         "change_log_mode": change_manifest.get("mode") if isinstance(change_manifest, dict) else "legacy_unverified",
+        "abstract_scope_validation": abstract_validation,
         "visual_counts": visual["counts"],
         "row_counts": {table: len(rows) for table, rows in data.items()},
         "errors": errors, "blockers": blockers, "warnings": warnings,

@@ -50,14 +50,16 @@ APPROX_PREFIX = re.compile(r"^(?:(?:about|approximately|approx\.?|circa)\s+|[~�
 PRINTED_SOURCE_KINDS = {"table", "text", "figure_printed"}
 
 
-def parse_printed_number(value_raw):
+def parse_printed_number(value_raw, unit_reported=None):
     """Return status/mean/uncertainty/percent/approximate, with exact Decimals.
 
     Only a whole-string match is accepted. Letters after a numeric token are
     preserved as significance annotations; an incomplete exponent is rejected.
     Commas are accepted only as complete three-digit thousands groups, with a
     dot as the decimal separator. Decimal commas, malformed groups, ranges,
-    inequalities, parenthetic errors and unit-bearing prose remain unresolved.
+    inequalities and parenthetic errors remain unresolved. A trailing unit is
+    allowed only when it exactly matches the separately declared original unit
+    after spelling normalization. No dimensional or outcome inference is used.
     Only explicit letter significance markers are recognized; no punctuation,
     superscript numeral, sign or scientific exponent is discarded. This parser
     checks transcription, never repairs a suspected source typo (e.g. 1135c).
@@ -74,6 +76,19 @@ def parse_printed_number(value_raw):
         raw = raw[prefix.end():].strip()
     match = PRINTED.fullmatch(raw)
     if match is None:
+        # Separate only an entire declared unit suffix, never arbitrary prose.
+        # The hyphen separator covers source typography such as 4.09-g kg-1;
+        # ranges such as 4-9 g kg-1 still fail the numeric whole-string parser.
+        declared = normalize_unit(unit_reported)
+        if declared and re.search(r"[A-Za-zµμ%]", str(unit_reported)):
+            for separator in re.finditer(r"\s+|(?<=[0-9])-", raw):
+                expression, suffix = raw[:separator.start()].strip(), raw[separator.end():].strip()
+                if suffix and normalize_unit(suffix) == declared:
+                    parsed = parse_printed_number(expression)
+                    if parsed["status"] == "parsed":
+                        parsed["approximate"] = parsed["approximate"] or result["approximate"]
+                        parsed["matched_unit_suffix"] = suffix
+                        return parsed
         return result
     mean = decimal_value(match["mean"].replace(",", ""))
     uncertainty_token = match["uncertainty"]
@@ -226,7 +241,7 @@ def validate_printed_value(value_raw, value_reported, unit_reported, *,
     result = _issues()
     if not raw_is_printed:
         return result
-    parsed = parse_printed_number(value_raw)
+    parsed = parse_printed_number(value_raw, unit_reported)
     value = decimal_value(value_reported)
     if parsed["status"] != "parsed":
         result["blockers"].append(f"{label}: {parsed['reason']}; do not infer a point mean")
@@ -285,7 +300,7 @@ def validate_numeric_contract(core, evidence, ledger=None, conversion_evidence=N
     if raw_is_printed is None:
         raw_is_printed = evidence.get("source_kind") in PRINTED_SOURCE_KINDS
     if raw_is_printed and raw_mean:
-        parsed = parse_printed_number(core.get("value_raw", ""))
+        parsed = parse_printed_number(core.get("value_raw", ""), core.get("unit_reported"))
         if parsed["status"] != "parsed":
             result["blockers"].append("core value_raw: " + parsed["reason"] + "; do not infer a point mean")
         else:
@@ -302,7 +317,7 @@ def validate_numeric_contract(core, evidence, ledger=None, conversion_evidence=N
             ledger.get("unit_reported"), raw_is_printed=raw_is_printed,
             approximate=ledger.get("approximate"), label="ledger value_raw"))
         if raw_is_printed:
-            _extend(result, _validate_printed_uncertainty(parse_printed_number(ledger.get("value_raw")),
+            _extend(result, _validate_printed_uncertainty(parse_printed_number(ledger.get("value_raw"), ledger.get("unit_reported")),
                 core, evidence, factor, "ledger value_raw"))
         reported = decimal_value(ledger.get("value_reported"))
         ledger_factor = Decimal(1) if scale == "reported" else factor

@@ -13,7 +13,7 @@ from source_result_contract import RESULT_HEADERS, REVIEW_CONTRACT_VERSION
 from visual_extraction_contract import VISUAL_HEADERS, VISUAL_CONTRACT_VERSION
 
 SCHEMA_VERSION = "2.2"
-RELEASE_VERSION = "2.6.0"
+RELEASE_VERSION = "2.7.0"
 INTEGRITY_CONTRACT_VERSION = "2.5"
 TABLES = ("papers", "experiments", "treatment_arms", "comparisons", "arm_observations")
 PRIMARY_KEYS = dict(zip(TABLES, ("paper_id", "experiment_id", "arm_id", "comparison_id", "arm_observation_id")))

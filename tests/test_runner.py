@@ -84,8 +84,9 @@ class PreparationTests(unittest.TestCase):
             page_rows = list(csv.DictReader(handle))
         self.assertEqual([r["source_pdf_page"] for r in page_rows], ["1", "2"])
         self.assertTrue(all(r["review_status"] == "pending" and r["panel_ids"] == "[]" for r in page_rows))
-        self.assertIn("v2.6.0", (paper / "task_prompt.md").read_text(encoding="utf-8"))
-        self.assertEqual(runner.VERSION, "2.6.0")
+        self.assertIn("v" + runner.RELEASE_VERSION, (paper / "task_prompt.md").read_text(encoding="utf-8"))
+        from evidence_contract import RELEASE_VERSION
+        self.assertEqual(runner.VERSION, RELEASE_VERSION)
         self.assertEqual(json.loads((paper / "change_log_manifest.json").read_text())["mode"], "initial_extraction")
         self.assertEqual(record["release_version"], RELEASE_VERSION)
         self.assertEqual(record["schema_version"], SCHEMA_VERSION)

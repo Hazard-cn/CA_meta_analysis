@@ -29,6 +29,10 @@ def prepare_revision(input_dir, output_dir, source_version):
     source = requested_source.resolve(strict=True)
     if not source.is_dir():
         raise ValueError("input-dir must be a single paper directory")
+    from abstract_scope import freeze_abstract_capsule, validate_abstract_output
+    abstract = validate_abstract_output(source)
+    if abstract["errors"]:
+        raise ValueError("Source abstract contract invalid before revision: " + "; ".join(abstract["errors"]))
     if not isinstance(source_version, str) or not source_version.strip() or source_version != source_version.strip():
         raise ValueError("source-version must explicitly identify the input snapshot")
     destination = check_output_location(output_dir, inputs=(source,))
@@ -81,6 +85,9 @@ def prepare_revision(input_dir, output_dir, source_version):
     review["pending_items"] = pending
 
     shutil.copytree(source, destination, dirs_exist_ok=False)
+    # Freeze the original abstract authority before task files move into the
+    # revision history. The original decision stays unchanged at paper root.
+    freeze_abstract_capsule(source, destination)
     # Legacy inputs lack the newer frozen scope contract. Preserve a mappable
     # prior family selection; otherwise retain full coverage and pending review.
     # This creates no source exclusion decisions or source approval.

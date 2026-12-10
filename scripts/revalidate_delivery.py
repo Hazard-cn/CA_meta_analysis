@@ -40,10 +40,15 @@ def frozen_preparation_record(source):
 
 
 def revalidate(input_dirs, output_dir):
+    from abstract_scope import freeze_abstract_capsule, validate_abstract_output
     sources = [Path(p).resolve(strict=True) for p in input_dirs]
     ids = [p.name for p in sources]
     if not sources or len(set(ids)) != len(ids) or any(not re.fullmatch(r"A\d{4}", p) for p in ids):
         raise ValueError("Distinct A#### paper directories are required")
+    for source in sources:
+        abstract = validate_abstract_output(source)
+        if abstract["errors"]:
+            raise ValueError("Source abstract contract invalid before copying: " + "; ".join(abstract["errors"]))
     before = {str(p): {f.relative_to(p).as_posix(): digest(f) for f in files_under(p)} for p in sources}
     frozen_records = {str(p): frozen_preparation_record(p) for p in sources}
     out = new_directory(output_dir, inputs=(*sources, PACKAGE_DIR))
@@ -55,6 +60,7 @@ def revalidate(input_dirs, output_dir):
     for source in sources:
         target = batch / source.name
         shutil.copytree(source, target, ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))
+        freeze_abstract_capsule(source, target)
         # Input has been frozen above. The copy may gain only a missing root
         # collection manifest; no existing source/bundle is rewritten.
         manifest = json.loads((target / "source/render_manifest.json").read_text(encoding="utf-8-sig"))
