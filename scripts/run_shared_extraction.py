@@ -70,8 +70,12 @@ def successful_build(folder, effective_plan, reviewed):
     return max(candidates, key=lambda p: (p / "shared_materialization.json").stat().st_mtime_ns)
 
 
-def install_stage(folder, build, destination, entry, semantic_review=None):
-    """Immutable stage snapshot; both stages belong to the same initial extraction."""
+def install_stage(folder, build, destination, entry, semantic_review=None, audit_dir=None):
+    """Immutable stage snapshot; both stages belong to the same initial extraction.
+
+    audit_dir defaults to <destination parent>/audit (single-paper layout);
+    batch callers pass a per-paper directory to avoid collisions.
+    """
     started = time.perf_counter()
     destination = Path(destination)
     if destination.exists():
@@ -112,8 +116,8 @@ def install_stage(folder, build, destination, entry, semantic_review=None):
         "effective_plan_sha256": fingerprint(plan),
         "semantic_review": str(semantic_review) if semantic_review else None,
         "source_accuracy_verified": False, "analysis_ready": False})
-    audit = destination.parent / "audit"
-    audit.mkdir()
+    audit = Path(audit_dir) if audit_dir else destination.parent / "audit"
+    audit.mkdir(parents=bool(audit_dir))
     t = time.perf_counter()
     report = validate_paper(destination)
     validation_seconds = time.perf_counter() - t

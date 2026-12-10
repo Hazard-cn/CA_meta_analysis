@@ -9,6 +9,8 @@ import argparse, copy, csv, hashlib, itertools, json, re
 from pathlib import Path
 from compile_semantics import materialize, load, digest, normalize, CORE
 from shared_evidence import canonical, fingerprint, read_csv
+from source_uncertainty import binding_for
+from external_table_sources import load_packet, validate_evidence as external_evidence, labeled_statistic_components
 
 PACKAGE = Path(__file__).resolve().parents[1]
 NUMERIC = re.compile(r"^([+\-−]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+\-]?\d+)?)([A-Za-z*•·†]*)$")
@@ -84,6 +86,8 @@ def check_source_evidence(paper, evidence):
         raise ValueError("Evidence page image absent")
     if not evidence.get("locator") or not evidence.get("quote"):
         raise ValueError("Evidence locator and original quote or labelled paraphrase required")
+    if external_evidence(paper, evidence):
+        return page
     if evidence.get("exact_quote") is True:
         body = (Path(paper) / f"source/text/page_{page:04d}.txt").read_text(encoding="utf-8-sig")
         if normalize(str(evidence["quote"])) not in normalize(body):
@@ -98,7 +102,7 @@ def apply_review(plan, review, paper):
     logs = []
     for p in review.get("patches", []):
         path = p.get("path", "")
-        if not path.startswith("/") or path in ("/paper_id", "/packet_sha256", "/viewed_pages", "/figure_pages"):
+        if not path.startswith("/") or path in ("/paper_id", "/packet_sha256", "/external_table_package_sha256", "/viewed_pages", "/figure_pages"):
             raise ValueError("Protected/invalid plan patch path")
         if p.get("op") not in ("replace", "add", "remove") or not p.get("reason"):
             raise ValueError("Patch operation and reason required")
@@ -172,15 +176,24 @@ def verify_review_coverage(plan, review, paper):
             "independent_human_review": False}
 
 def expand_statistics(paper, plan):
-    packet = load(Path(paper) / "semantic_input/source_lines.json")
+    packet = load_packet(paper, plan)
     mean_cells = {(r["line"], c["index"]) for g in plan.get("table_groups", [])
                   for r in g["rows"] for c in g["columns"]}
+    uncertainty_cells = set()
+    for group in plan.get("table_groups", []):
+        for row in group["rows"]:
+            for column in group["columns"]:
+                binding = binding_for(group, row, column)
+                if isinstance(binding, dict) and binding.get("mode") == "separate_cell":
+                    uncertainty_cells.add((binding.get("line"), binding.get("index")))
     overrides = {}
     for o in plan.get("glyph_overrides", []):
         key = (o["line"], o["index"])
         if key in overrides:
             raise ValueError("Duplicate glyph override")
         original = packet["rows"][o["line"]]["cells"][o["index"]]["raw"]
+        if packet["rows"][o["line"]].get("origin") == "external_table":
+            raise ValueError("Accepted external glyphs are immutable; supply a new source package for corrections")
         first, second = NUMERIC.fullmatch(original), NUMERIC.fullmatch(o["raw"])
         if not first or not second or first.group(1) != second.group(1):
             raise ValueError("Glyph override may preserve numeric value and only repair a source-read marker")
@@ -198,13 +211,17 @@ def expand_statistics(paper, plan):
                 if type(index) is not int or not 0 <= index < len(line["cells"]):
                     raise ValueError("Statistics cell index out of range")
                 key = (row["line"], index)
-                if key in mean_cells:
+                if key in mean_cells or key in uncertainty_cells:
                     raise ValueError("One source cell cannot be both a treatment result and comparison statistic")
                 if key in seen:
                     raise ValueError("Statistical source cell selected twice")
                 seen.add(key)
                 raw = overrides.get(key, {}).get("raw", line["cells"][index]["raw"])
-                if raw.lower() != "ns" and NUMERIC.fullmatch(raw) is None:
+                if line["cells"][index].get("origin") == "external_table" and line["cells"][index].get("slot_status") != "anchor":
+                    raise ValueError("Covered/missing external cell cannot supply a statistic")
+                compound = (labeled_statistic_components(raw)
+                            if line["cells"][index].get("origin") == "external_table" else None)
+                if raw.lower() != "ns" and NUMERIC.fullmatch(raw) is None and not compound:
                     raise ValueError("Statistics must retain a source numeric/significance expression or ns")
                 item = {
                     "source_table": group["table"], "source_pdf_page": str(line["page"]),
@@ -400,6 +417,12 @@ def augment(paper, plan, output, review=None):
     stats = expand_statistics(paper, plan)
     write_csv(output / "table_comparison_statistics.csv", stats,
               list(stats[0]) if stats else ["source_table", "source_pdf_page", "row", "comparison", "outcome", "raw"])
+    compound_stats = [{**row, "components": labeled_statistic_components(row["raw"]),
+                       "external_table_package_sha256": plan["external_table_package_sha256"],
+                       "derived_sd_se": False}
+                      for row in stats if row["source_line"].startswith("xt_") and labeled_statistic_components(row["raw"])]
+    if compound_stats:
+        write_json(output / "external_statistic_components.json", compound_stats)
     metadata = []
     for i, fact in enumerate(plan.get("metadata_facts", [])):
         page = check_source_evidence(paper, fact["evidence"])

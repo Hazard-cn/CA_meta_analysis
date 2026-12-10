@@ -10,6 +10,8 @@ import argparse,csv,json,re,hashlib,itertools,collections,copy
 from decimal import Decimal,InvalidOperation
 from datetime import datetime,timezone
 from evidence_contract import RELEASE_VERSION
+from source_uncertainty import POLICY as UNCERTAINTY_POLICY, binding_for, read_binding
+from external_table_sources import load_packet, validate_evidence as external_evidence
 PACKAGE=Path(__file__).resolve().parents[1]
 NUM=re.compile(r'^([+\-−]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+\-]?\d+)?)([a-zA-Z*†]*)$')
 CORE=('papers','experiments','treatment_arms','comparisons','arm_observations')
@@ -55,7 +57,7 @@ def candidate_comparisons(pid,experiments,arm_ids,arm_factors):
 def materialize(paper,plan_path,output):
     paper=Path(paper).resolve();output=Path(output).resolve();plan=load(plan_path)
     if output.exists():raise FileExistsError('Use a fresh materialization directory')
-    packet=load(paper/'semantic_input/source_lines.json')
+    packet=load_packet(paper,plan)
     if plan.get('packet_sha256')!=digest(paper/'semantic_input/source_lines.json'):raise ValueError('Source packet fingerprint mismatch')
     if digest(packet['pdf'])!=packet['pdf_sha256']:raise ValueError('Original PDF changed')
     pid=load(paper/'task_paths.json')['paper_id'];who='codex_semantic_extraction'
@@ -63,8 +65,8 @@ def materialize(paper,plan_path,output):
     policy=plan.get('uncertainty_policy')
     if not policy and any('sd and se are not reported' in json.dumps(x,ensure_ascii=False).lower() for x in plan.get('source_limitations',[])):
         policy='not_reported_source_declared' # compatibility with the metered first semantic plan
-    if policy!='not_reported_source_declared':
-        raise ValueError('This mean-only route requires explicit source-declared absence of SD/SE; otherwise use the existing source-linked uncertainty route')
+    if policy not in ('not_reported_source_declared',UNCERTAINTY_POLICY):
+        raise ValueError('Declare source absence of SD/SE or opt in to source_linked_sd_se with explicit source-cell bindings')
     if plan.get('figure_pages'):
         raise ValueError('Figures require the existing verified digitization route; cannot silently replace them with text cells')
     if sorted(plan.get('viewed_pages',[]))!=list(range(1,packet['pages']+1)):
@@ -73,6 +75,7 @@ def materialize(paper,plan_path,output):
     for n in ('arm_scopes','observation_evidence','observation_result_types','source_inventory','source_result_ledger','metadata_evidence','visual_page_review'):
         tables[n]=[]
     headers={n:header(n) for n in tables};seen_cells=set();metadata_keys=set();raw_facts=[]
+    uncertainty_cells=set();uncertainty_bindings=[]
     def fields(name,d):
         bad=set(d)-set(headers[name])
         if bad:raise ValueError(f'Unknown {name} fields: {sorted(bad)}')
@@ -86,6 +89,7 @@ def materialize(paper,plan_path,output):
     def check_evidence(e):
         page=int(e['page']);image(page)
         if not e.get('quote') or not e.get('locator'):raise ValueError('Evidence quote and locator required')
+        if external_evidence(paper,e,packet):return page
         if e.get('exact_quote',False):
             txt=(paper/f'source/text/page_{page:04d}.txt').read_text(encoding='utf-8-sig')
             if normalize(e['quote']) not in normalize(txt):raise ValueError('Exact source quote not found on claimed page')
@@ -162,7 +166,7 @@ def materialize(paper,plan_path,output):
             outcome_family='multiple',in_scope='yes',review_status='reviewed',coverage_status='partial',expected_observation_count='0',
             arm_observation_ids='',evidence_image=image(page),notes='Semantic source mapping reviewed by extractor; independent/full-source review still pending.'))
         return sid
-    def emit(outcome,exp,selector,domain,field_overrides,contexts,page,loc,raw,kind,table,typ='mean',definition='',denominator='',evidences=(),source_cell=None):
+    def emit(outcome,exp,selector,domain,field_overrides,contexts,page,loc,raw,kind,table,typ='mean',definition='',denominator='',evidences=(),source_cell=None,uncertainty=None):
         od=plan['outcomes'][outcome];base=fields('arm_observations',od['fields']);evs=list(od.get('evidence',[]));sample=od.get('sample')
         if sample:
             if sample not in sample_keys:raise ValueError('Missing shared sample context '+sample)
@@ -170,11 +174,33 @@ def materialize(paper,plan_path,output):
         for ck in contexts:
             ctx=plan['contexts'][ck];base.update(fields('arm_observations',ctx['fields']));evs+=ctx.get('evidence',[])
         base.update(fields('arm_observations',field_overrides));evs+=list(evidences)
-        match=NUM.fullmatch(str(raw).replace('−','-'))
-        if not match:raise ValueError(f'Not a numeric outcome {loc}: {raw}; ns/LSD/blank must use statistics/pending')
-        value=match.group(1);suffix=match.group(2)
         if not base.get('unit_reported') or not base.get('outcome_name_reported') or not base.get('outcome_metric'):
             raise ValueError('Outcome unit, reported definition and metric required: '+loc)
+        error=read_binding(packet,policy,uncertainty,source_cell,base['unit_reported'],check_evidence)
+        has_error=error is not None and error['mode']!='not_reported'
+        if has_error:
+            if typ!='mean':raise ValueError('SD/SE bindings currently support reported means only')
+            if base.get('uncertainty_type') not in (None,'','none',error['type']):
+                raise ValueError('Conflicting uncertainty types in fields and source binding')
+            value,suffix=error['mean_value'],error['mean_annotation']
+            if error['mode']=='separate_cell':
+                error_key=(error['uncertainty_source']['line'],error['uncertainty_source']['index'])
+                if error_key in seen_cells or error_key in uncertainty_cells:
+                    raise ValueError('Uncertainty cell reused or also mapped as a mean: '+str(error_key))
+                uncertainty_cells.add(error_key)
+        else:
+            if error and base.get('uncertainty_type') not in (None,'','none'):
+                raise ValueError('not_reported declaration conflicts with an uncertainty type')
+            if source_cell and source_cell.get('origin')=='external_table':
+                from numeric_contract import parse_printed_number
+                parsed=parse_printed_number(raw,base['unit_reported'])
+                if parsed['status']!='parsed' or parsed['approximate'] or parsed['uncertainty'] is not None or (parsed['percent'] and base['unit_reported']!='%'):
+                    raise ValueError('External mean needs an unambiguous number and explicit SD/SE binding when reported; use native fallback for unsupported notation: '+loc)
+                value=str(parsed['mean']);suffix=parsed['mean_annotation']
+            else:
+                match=NUM.fullmatch(str(raw).replace('−','-'))
+                if not match:raise ValueError(f'Not a numeric outcome {loc}: {raw}; ns/LSD/blank must use statistics/pending')
+                value=match.group(1);suffix=match.group(2)
         if base.get('unit_conversion_factor') not in (None,'','1'):raise ValueError('This route preserves printed units; conversions require separate explicit evidence')
         sid,level,mem=scope(exp,selector,domain,page,loc,typ,definition)
         oid=f'{pid}_O{len(tables["arm_observations"])+1:04d}';rid=f'{pid}_R{len(tables["source_result_ledger"])+1:04d}'
@@ -190,6 +216,8 @@ def materialize(paper,plan_path,output):
         if independent_n:base['n']=str(independent_n)
         for k in ('uncertainty_value','sd_derived'):
             if base.get(k):raise ValueError('Uncertainty requires a source-linked uncertainty route, not this mean-only compiler')
+        if has_error:
+            base.update(uncertainty_type=error['type'],uncertainty_value=error['value'])
         if base.get('soil_depth_top_cm','')!='' or base.get('soil_depth_bottom_cm','')!='':
             try:top,bottom=Decimal(base['soil_depth_top_cm']),Decimal(base['soil_depth_bottom_cm'])
             except (KeyError,InvalidOperation) as e:raise ValueError('Incomplete numeric sample depth') from e
@@ -201,6 +229,17 @@ def materialize(paper,plan_path,output):
             source_row_or_text=loc,row_context=base.get('row_context') or base['outcome_name_reported'],column_context=base.get('column_context') or json.dumps(selector),
             extraction_method='direct_table' if kind=='table' else 'direct_text',sampling_event_id=event,effect_cluster_id=eid+'_plots')
         tables['arm_observations'].append(base)
+        if error:
+            uncertainty_bindings.append({'arm_observation_id':oid,'source_packet_sha256':plan['packet_sha256'],
+                                        'table_figure_id':table,'treatment_scope_id':sid,**error})
+            if packet.get('external_sources'):
+                uncertainty_bindings[-1]['external_table_package_sha256']=packet['external_sources']['package_sha256']
+            evidence=copy.deepcopy(error['evidence']);evidence['fields']=['uncertainty_type'];evs.append(evidence)
+            if has_error:
+                ec=error['uncertainty_source']
+                evs.append({'page':ec['page'],'locator':f'{table}; {ec["line"]} c{ec["index"]}; bbox={ec["bbox"]}',
+                    'quote':ec['raw'],'fields':['uncertainty_value'],
+                    'interpretation':'Original SD/SE from frozen source cell; type from separately cited header/footnote; no conversion.'})
         if independent_n:
             e=copy.deepcopy(experiments[exp]['n_evidence']);e['fields']=['n'];evs.append(e)
         # Explicit table headers/row context and shared method citations expand locally.
@@ -213,7 +252,7 @@ def materialize(paper,plan_path,output):
             source_locator=loc,evidence_image=image(page),review_status='reviewed',reviewer=who))
         basis=definition;depth=(base.get('soil_depth_top_cm','')+'–'+base.get('soil_depth_bottom_cm','')) if base.get('depth_basis')=='fixed_depth' else 'not_applicable'
         tables['observation_evidence'].append(dict(arm_observation_id=oid,paper_id=pid,source_kind=kind,source_locator=loc,evidence_image=image(page),
-            review_status='reviewed',reviewer=who,value_scale='reported',uncertainty_scale='none',uncertainty_unit='',n_basis='independent_experimental_units' if independent_n else 'not_reported',
+            review_status='reviewed',reviewer=who,value_scale='reported',uncertainty_scale='reported' if has_error else 'none',uncertainty_unit=error['unit'] if has_error else '',n_basis='independent_experimental_units' if independent_n else 'not_reported',
             statistic_level=level,definition_id=defid,measurement_basis=basis,study_setting=od.get('study_setting','field_sampled_lab_analyzed'),study_family_id=eid,sampling_event_id=event,dependency_group_id=eid+'_plots',cross_source_checked='no'))
         tables['observation_result_types'].append(dict(arm_observation_id=oid,result_type=typ,approximate='no',denominator=denominator,definition=definition,source_locator=loc,evidence_image=image(page),review_status='reviewed',reviewer=who))
         sourceid=source(page,table,kind)
@@ -221,22 +260,29 @@ def materialize(paper,plan_path,output):
             unit_reported=base['unit_reported'],result_type=typ,approximate='no',denominator=denominator,definition_id=defid,measurement_basis=basis,measurement_method=base.get('measurement_method',''),
             treatment_scope_id=sid,time_basis=base.get('measurement_year') or 'not reported explicitly; see source limitations',depth_basis=depth,statistic_level=level,disposition='core',arm_observation_id=oid,review_status='reviewed',reviewer=who))
         raw_facts.append({'observation_id':oid,'source_cell':source_cell,'page':page,'locator':loc,'outcome':outcome,'sample':sample,'selector':selector,'domain':domain,'raw_value':raw,'independent_n':independent_n})
+    source_providers={}
     for group in plan['table_groups']:
         for row in group['rows']:
             line=packet['rows'][row['line']];page=line['page'];table=group['table']
+            provider=line.get('origin','native_pdf')
+            previous=source_providers.setdefault((page,table),provider)
+            if previous!=provider:raise ValueError('Use one source provider per table/page; native fallback must not duplicate external results')
             for col in group['columns']:
                 idx=int(col['index']);cellkey=(row['line'],idx)
-                if cellkey in seen_cells:raise ValueError('Source cell mapped more than once: '+str(cellkey))
+                if cellkey in seen_cells or cellkey in uncertainty_cells:raise ValueError('Source cell mapped more than once or already used as uncertainty: '+str(cellkey))
                 if idx<0 or idx>=len(line['cells']):raise ValueError('Source cell index out of range: '+str(cellkey))
                 seen_cells.add(cellkey);cell=line['cells'][idx]
+                if cell.get('origin')=='external_table' and cell.get('slot_status')!='anchor':
+                    raise ValueError('Covered/missing external cell cannot supply a numeric observation')
                 outcome=col.get('outcome',row.get('outcome',group.get('outcome')))
                 if outcome not in plan['outcomes']:raise ValueError('Unknown outcome key '+str(outcome))
                 selector={**group.get('selector',{}),**row.get('selector',{}),**col.get('selector',{})}
                 overrides={**group.get('fields',{}),**row.get('fields',{}),**col.get('fields',{})}
                 ctx=group.get('contexts',[])+row.get('contexts',[])+col.get('contexts',[])
                 loc=f'{table}; {row["line"]} c{idx}; {line["text"]}; bbox={cell["bbox"]}'
+                if cell.get('origin')=='external_table':loc+='; bbox_scope=table_region_not_cell'
                 emit(outcome,group['experiment'],selector,group.get('domain',{}),overrides,ctx,page,loc,cell['raw'],'table',table,
-                     col.get('result_type',row.get('result_type',group.get('result_type','mean'))),evidences=group.get('evidence',[]),source_cell={'line':row['line'],'index':idx,**cell})
+                     col.get('result_type',row.get('result_type',group.get('result_type','mean'))),evidences=group.get('evidence',[]),source_cell={'line':row['line'],'index':idx,**cell},uncertainty=binding_for(group,row,col))
     counts=collections.Counter(r['table_figure_id'] for r in tables['arm_observations'])
     if not plan.get('table_expected_counts'):raise ValueError('Source-reviewed expected result counts for each table required')
     if dict(counts)!={k:int(v) for k,v in plan['table_expected_counts'].items()}:
@@ -246,14 +292,15 @@ def materialize(paper,plan_path,output):
         page=check_evidence(item);kind=item['result_type']
         if kind in ('mean','composition_ratio','relative_contrast') and item.get('interpretation_resolved',True):
             emit(item['outcome'],item['experiment'],item.get('selector',{}),item.get('domain',{}),item.get('fields',{}),item.get('contexts',[]),page,
-                item['locator']+'; '+item['quote'],text(item['value']),'text',item.get('table','Results text'),kind,item.get('definition',''),item.get('denominator',''),[item])
+                item['locator']+'; '+item['quote'],text(item['value']),'text',item.get('table','Results text'),kind,item.get('definition',''),item.get('denominator',''),[item],uncertainty=item.get('uncertainty'))
         else:
             # Unknown denominator, ranges and absolute differences are preserved,
             # never promoted to invented treatment means merely to fill a table.
             target=pending if not item.get('interpretation_resolved',True) else nonmeans
             target.append(item)
     for page in plan['viewed_pages']:
-        tables['visual_page_review'].append(dict(paper_id=pid,source_pdf_page=page,evidence_image=image(page),review_status='reviewed',reviewer=who,panel_ids='[]',notes='Page-image inspection declared by model; no figure declared; not independent human certification.'))
+        note=('Page text/context reading declared by semantic plan. User-accepted external table transcription/layout reused; no repeated table-image inspection or independent certification claimed.' if packet.get('external_sources') else 'Page-image inspection declared by model; no figure declared; not independent human certification.')
+        tables['visual_page_review'].append(dict(paper_id=pid,source_pdf_page=page,evidence_image=image(page),review_status='reviewed',reviewer=who,panel_ids='[]',notes=note))
     for s in tables['source_inventory']:
         ids=[r['arm_observation_id'] for r in tables['source_result_ledger'] if r['source_id']==s['source_id']]
         s.update(expected_observation_count=str(len(ids)),arm_observation_ids=';'.join(ids))
@@ -274,7 +321,7 @@ def materialize(paper,plan_path,output):
     for lineid in sorted({r['line'] for g in plan['table_groups'] for r in g['rows']}):
         line=packet['rows'][lineid]
         for idx,cell in enumerate(line['cells']):
-            if (lineid,idx) not in seen_cells:
+            if (lineid,idx) not in seen_cells and (lineid,idx) not in uncertainty_cells:
                 auxiliary.append({'line':lineid,'cell':idx,'page':line['page'],'raw':cell['raw'],'source_text':line['text'],
                     'disposition':'retained_auxiliary_not_treatment_mean','classification':'factor_or_comparison_statistic_requires_context','bbox':cell['bbox']})
     output.mkdir(parents=True)
@@ -283,6 +330,15 @@ def materialize(paper,plan_path,output):
             w=csv.DictWriter(f,fieldnames=headers[name],lineterminator='\n');w.writeheader();w.writerows(rows)
     for name,data in [('expanded_source_facts.json',raw_facts),('narrative_nonmean_registry.json',nonmeans),('narrative_pending_registry.json',pending),('auxiliary_table_cells.json',auxiliary),('source_limitations.json',plan.get('source_limitations',[]))]:
         (output/name).write_text(json.dumps(data,ensure_ascii=False,indent=2),encoding='utf-8')
+    if policy==UNCERTAINTY_POLICY:
+        (output/'uncertainty_source_bindings.json').write_text(json.dumps(uncertainty_bindings,ensure_ascii=False,indent=2),encoding='utf-8')
+    if packet.get('external_sources'):
+        provenance={'external_table_package_sha256':packet['external_sources']['package_sha256'],
+            'acceptance':packet['external_sources']['acceptance'],
+            'bindings':[{'observation_id':f['observation_id'],'source_cell':f['source_cell']} for f in raw_facts if f['source_cell'] and f['source_cell'].get('origin')=='external_table'],
+            'fallback':packet['external_sources']['fallback'],'repeat_visual_review_performed':False,
+            'scientific_semantics_and_grades_approved_by_import':False}
+        (output/'external_table_source_bindings.json').write_text(json.dumps(provenance,ensure_ascii=False,indent=2),encoding='utf-8')
     result={'release_version':RELEASE_VERSION,'paper_id':pid,'plan_sha256':digest(plan_path),'source_packet_sha256':digest(paper/'semantic_input/source_lines.json'),
         'row_counts':{k:len(v) for k,v in tables.items()},'table_source_cells':len(seen_cells),'narrative_nonmeans':len(nonmeans),'narrative_pending':len(pending),
         'source_accuracy_verified':False,'analysis_ready':False,'materialization_complete':True,'full_contract_complete':False}

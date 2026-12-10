@@ -23,7 +23,7 @@ def usage_total(usages):
     out['noncached_input_plus_output_tokens']=out['uncached_input_tokens']+out['output_tokens'] if out['uncached_input_tokens'] is not None and out['output_tokens'] is not None else None
     return out
 
-def run(workdir,prompt,output,model='gpt-6.1-terra',reasoning='xhigh',tier='default',codex='codex',stage='extraction',attempt_reason='initial_run'):
+def run(workdir,prompt,output,model='gpt-6.1-terra',reasoning='xhigh',tier='default',codex='codex',stage='extraction',attempt_reason='initial_run',timeout_seconds=None):
     workdir=Path(workdir).resolve(strict=True);prompt=Path(prompt).resolve(strict=True);output=Path(output).resolve()
     if output.exists():raise FileExistsError('Use a new attempt directory; previous costs must be retained')
     executable=shutil.which(codex)
@@ -37,7 +37,7 @@ def run(workdir,prompt,output,model='gpt-6.1-terra',reasoning='xhigh',tier='defa
     meta={'started_at_utc':started,'stage':stage,'attempt_reason':attempt_reason,
           'workdir':str(workdir),'prompt':str(prompt),'prompt_sha256':sha256(prompt),'command':command,
           'cli_version':version,'model_requested':model,'reasoning_effort_requested':reasoning,'service_tier_requested':tier,
-          'timeout_seconds':None,'token_limit':None,'usage_source':'Codex exec JSON turn.completed events',
+          'timeout_seconds':timeout_seconds,'token_limit':None,'usage_source':'Codex exec JSON turn.completed events',
           'usage_semantics':'input includes cached input; output includes reasoning; throughput=input+output',
           'stage_attribution':'Whole CLI invocation; no fabricated internal function or HTTP-request allocation',
           'scope':'Subprocess only; parent development/review conversation tracked separately',
@@ -51,11 +51,13 @@ def run(workdir,prompt,output,model='gpt-6.1-terra',reasoning='xhigh',tier='defa
     for stream,name in ((process.stdout,'stdout'),(process.stderr,'stderr')):
         threading.Thread(target=pump,args=(stream,name),daemon=True).start()
     process.stdin.write(prompt.read_bytes());process.stdin.close()
-    closed=set();last_heartbeat=start
+    closed=set();last_heartbeat=start;timed_out=False
     with (output/'codex_events.jsonl').open('xb') as raw,(output/'codex_stderr.log').open('xb') as err,(output/'timestamped_events.jsonl').open('x',encoding='utf-8') as journal:
         while len(closed)<2:
             try:name,line,stamp,when=q.get(timeout=1)
             except queue.Empty:
+                if timeout_seconds and not timed_out and time.monotonic()-start>=timeout_seconds:
+                    timed_out=True;errors.append({'type':'timeout','after_seconds':time.monotonic()-start});process.kill()
                 if time.monotonic()-last_heartbeat>=30:
                     (output/'live_status.json').write_text(json.dumps({'pid':process.pid,'elapsed_seconds':time.monotonic()-start,'event_count':len(events),'last_event':events[-1] if events else None,'completed_turns':len(usages),'usage_so_far':usage_total(usages),'status':'running'},ensure_ascii=False,indent=2),encoding='utf-8');last_heartbeat=time.monotonic()
                 continue
@@ -83,7 +85,7 @@ def run(workdir,prompt,output,model='gpt-6.1-terra',reasoning='xhigh',tier='defa
         record['observed_duration_seconds']=record.get('completed_seconds',record['last_seen_seconds'])-record.get('started_seconds',record['first_seen_seconds'])
     summary={**meta,'ended_at_utc':utc(),'duration_seconds':duration,'process_exit_code':code,'thread_id':thread_id,
              'first_event_seconds':first_event,'event_count':len(events),'completed_turns':len(usages),'raw_usage_events':usages,
-             **totals,'usage_complete':bool(usages) and code==0 and not any(e.get('type')=='turn.failed' for e in errors),
+             **totals,'timed_out':timed_out,'usage_complete':bool(usages) and code==0 and not timed_out and not any(e.get('type')=='turn.failed' for e in errors),
              'errors':errors,'wall_throughput_tokens_per_second':totals['total_throughput_tokens']/duration if totals['total_throughput_tokens'] is not None else None,
              'wall_output_tokens_per_second':totals['output_tokens']/duration if totals['output_tokens'] is not None else None,
              'per_request_usage_available':False,'api_http_latency_available':False,
