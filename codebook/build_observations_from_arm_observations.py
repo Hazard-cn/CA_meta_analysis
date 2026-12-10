@@ -1,0 +1,474 @@
+#!/usr/bin/env python3
+"""v2.1: build auditable, review-only pairs; never estimate effects.
+
+Usage:
+  python build_observations_from_arm_observations.py --input-dir INPUT --output-dir NEW_DIR
+
+INPUT contains the five v1.7 core tables, observation_evidence.csv, and optional
+metadata_evidence.csv. Definition/n provenance is required before those values
+can be used. NEW_DIR must not exist. All source files are opened read-only.
+The legacy three-positional-argument interface intentionally fails closed.
+"""
+from __future__ import annotations
+
+import argparse
+import csv
+import json
+import math
+import sys
+from collections import Counter, defaultdict
+from pathlib import Path
+
+SCRIPTS_DIR = Path(__file__).resolve().parents[1] / "scripts"
+if str(SCRIPTS_DIR) not in sys.path:
+    sys.path.insert(0, str(SCRIPTS_DIR))
+from path_safety import check_output_location
+
+OBSERVATIONS_HEADER = [
+    "observation_id", "paper_id", "experiment_id", "comparison_id",
+    "treatment_arm_id", "control_arm_id",
+    "treatment_arm_observation_id", "control_arm_observation_id",
+    "effect_cluster_id", "shared_control_id", "sampling_event_id",
+    "outcome_id", "outcome_domain", "outcome_name_standard", "outcome_name_reported", "outcome_metric",
+    "higher_is_beneficial", "direction_multiplier",
+    "crop_name", "crop_stage", "measurement_year", "years_since_adoption",
+    "season_label", "timepoint_within_year", "measurement_start_date", "measurement_end_date",
+    "soil_depth_top_cm", "soil_depth_bottom_cm", "depth_basis",
+    "unit_reported", "unit_standard",
+    "treatment_mean", "treatment_uncertainty_value", "treatment_uncertainty_type",
+    "treatment_significance_letter", "treatment_n", "treatment_sd_derived",
+    "control_mean", "control_uncertainty_value", "control_uncertainty_type",
+    "control_significance_letter", "control_n", "control_sd_derived",
+    "paired_or_repeated", "within_pair_correlation", "zero_or_negative_flag",
+    "effect_size_method", "effect_size_raw", "effect_size_benefit_direction", "sampling_variance",
+    "pairing_status", "match_confidence", "analysis_readiness", "synthesis_scope",
+    "human_verification_status", "generation_notes",
+]
+CORE_MATCH_FIELDS = [
+    "paper_id", "experiment_id", "outcome_id", "outcome_metric", "crop_name",
+    "crop_stage", "measurement_year", "season_label", "timepoint_within_year",
+    "measurement_start_date", "measurement_end_date", "soil_depth_top_cm",
+    "soil_depth_bottom_cm", "depth_basis", "measurement_method", "unit_standard",
+]
+EVIDENCE_MATCH_FIELDS = [
+    "definition_id", "statistic_level", "measurement_basis", "study_setting",
+    "study_family_id", "sampling_event_id", "dependency_group_id",
+]
+EVIDENCE_FIELDS = [
+    "arm_observation_id", "paper_id", "source_kind", "source_locator", "evidence_image",
+    "review_status", "reviewer", "value_scale", "uncertainty_scale", "uncertainty_unit",
+    "n_basis", "statistic_level", "definition_id", "measurement_basis", "study_setting",
+    "study_family_id", "sampling_event_id", "dependency_group_id",
+    "missing_reason_standard", "cross_source_checked", "digitization_id",
+]
+REVIEW_HEADER = [
+    "observation_id", "paper_id", "experiment_id", "comparison_id", "pairing_status", "reason",
+    "treatment_candidate_ids", "control_candidate_ids", "match_context_json",
+    "treatment_provenance_json", "control_provenance_json", "shared_control_id", "multiarm_set_id",
+]
+CORE_REQUIRED = {
+    "papers": ["paper_id"],
+    "experiments": ["experiment_id", "paper_id", "experiment_family_id", "experimental_unit"],
+    "treatment_arms": ["arm_id", "paper_id", "experiment_id", "arm_role_default"],
+    "comparisons": ["comparison_id", "paper_id", "experiment_id", "treatment_arm_id", "control_arm_id",
+                    "comparator_eligible", "shared_control_id", "multiarm_set_id"],
+    "arm_observations": list(dict.fromkeys([
+        "arm_observation_id", "arm_id", *CORE_MATCH_FIELDS, "unit_reported", "unit_conversion_factor",
+        "mean_value", "uncertainty_value", "uncertainty_type", "n", "effect_cluster_id", "sampling_event_id",
+    ])),
+}
+PKS = {"papers": "paper_id", "experiments": "experiment_id", "treatment_arms": "arm_id",
+       "comparisons": "comparison_id", "arm_observations": "arm_observation_id"}
+UNSPECIFIED = {"", "unclear", "unknown", "not_reported", "pending", "na", "n/a"}
+
+
+def clean(value):
+    return str(value if value is not None else "").strip()
+
+
+def number(value, field):
+    """Reject non-finite input instead of letting NaN silently pass comparisons."""
+    try:
+        result = float(value)
+    except (TypeError, ValueError):
+        raise ValueError(f"{field}: expected a finite number") from None
+    if not math.isfinite(result):
+        raise ValueError(f"{field}: expected a finite number")
+    return result
+
+
+def read_csv(path, required=()):
+    with Path(path).open("r", encoding="utf-8-sig", newline="") as handle:
+        reader = csv.DictReader(handle)
+        header = reader.fieldnames or []
+        if len(header) != len(set(header)):
+            raise ValueError(f"{path}: duplicate column names")
+        missing = sorted(set(required) - set(header))
+        if missing:
+            raise ValueError(f"{path}: missing columns: {', '.join(missing)}")
+        rows = []
+        for line, row in enumerate(reader, 2):
+            if None in row or any(v is None for v in row.values()):
+                raise ValueError(f"{path}:{line}: malformed CSV row")
+            if any(clean(v) for v in row.values()):
+                rows.append({k: clean(v) for k, v in row.items()})
+        return rows
+
+
+def unique_index(rows, field, table):
+    result = {}
+    for row in rows:
+        key = row.get(field, "")
+        if not key or key in result:
+            raise ValueError(f"{table}: missing or duplicate {field}: {key!r}; merge/reconcile first")
+        result[key] = row
+    return result
+
+
+def metadata_index(rows):
+    result = defaultdict(list)
+    for row in rows:
+        result[(row.get("table"), row.get("record_id"), row.get("field"))].append(row)
+    return result
+
+
+def reviewed_metadata(meta, row_id, field, expected, numeric=False):
+    """An agreed identifier alone is not evidence; preserve the complete definition."""
+    candidates = meta.get(("arm_observations", row_id, field), [])
+    accepted = []
+    for item in candidates:
+        if (item.get("review_status") != "reviewed" or not item.get("reviewer")
+                or not item.get("definition") or not item.get("source_locator")
+                or not item.get("source_pdf_page")):
+            continue
+        value = item.get("normalized_value", "")
+        if numeric:
+            try:
+                matches = number(value, field) == number(expected, field)
+            except ValueError:
+                matches = False
+        else:
+            matches = value == expected
+        if matches:
+            accepted.append(item)
+    # Multiple independently recorded sources are acceptable only if definitions agree.
+    definitions = {item["definition"] for item in accepted}
+    if len(definitions) != 1:
+        return None
+    # Unresolved metadata must never be silently ignored in favour of a convenient source.
+    if len(accepted) != len(candidates):
+        return None
+    return accepted[0] if accepted else None
+
+
+def standardize(row, evidence, meta):
+    """Return standard-scale values and notes. Never trust precomputed sd_derived."""
+    mean = number(row.get("mean_value"), "mean_value")
+    scale = evidence.get("value_scale")
+    unc_scale = evidence.get("uncertainty_scale")
+    if scale not in {"reported", "standard"}:
+        raise ValueError("value_scale must explicitly be reported or standard")
+    if unc_scale not in {"reported", "standard", "none"}:
+        raise ValueError("uncertainty_scale must explicitly be reported, standard or none")
+    reported, standard = row.get("unit_reported", ""), row.get("unit_standard", "")
+    if not standard or (scale == "reported" and not reported):
+        raise ValueError("missing value unit")
+    needs_factor = scale == "reported" or (row.get("uncertainty_value") and unc_scale == "reported")
+    factor = number(row.get("unit_conversion_factor"), "unit_conversion_factor") if needs_factor else 1.0
+    if factor <= 0:
+        raise ValueError("unit_conversion_factor must be positive")
+    if needs_factor and reported == standard and factor != 1:
+        raise ValueError("same reported/standard units require factor=1")
+    result = {"mean": mean * (factor if scale == "reported" else 1), "uncertainty_value": "",
+              "uncertainty_type": "", "n": "", "sd_derived": ""}
+    notes = []
+    raw_n = row.get("n", "")
+    n_evidence = None
+    if raw_n:
+        n = number(raw_n, "n")
+        if n < 1 or not n.is_integer():
+            raise ValueError("n must be a positive integer of independent experimental units")
+        n_evidence = reviewed_metadata(meta, row["arm_observation_id"], "n", raw_n, numeric=True)
+        if evidence.get("n_basis") == "independent_experimental_units" and n_evidence:
+            result["n"] = n
+        else:
+            notes.append("n withheld: independent experimental-unit source not verified")
+    raw_unc = row.get("uncertainty_value", "")
+    kind = row.get("uncertainty_type", "").upper()
+    if not raw_unc:
+        if unc_scale != "none":
+            raise ValueError("blank uncertainty requires uncertainty_scale=none")
+        notes.append("uncertainty not reported; no imputation")
+    else:
+        unc = number(raw_unc, "uncertainty_value")
+        if unc < 0:
+            raise ValueError("uncertainty_value must not be negative")
+        if kind in {"LSD", "BLSD"}:
+            notes.append(f"{kind} is a comparison statistic; omitted from arm-level uncertainty")
+        else:
+            if kind not in {"SD", "SE", "SEM", "VARIANCE"}:
+                raise ValueError("uncertainty type is not supported as arm-level uncertainty")
+            if unc_scale not in {"reported", "standard"}:
+                raise ValueError("reported uncertainty needs an explicit scale")
+            source_unit = reported if unc_scale == "reported" else standard
+            acceptable_units = {f"({source_unit})^2", f"{source_unit}^2"} if kind == "VARIANCE" else {source_unit}
+            if not source_unit or evidence.get("uncertainty_unit") not in acceptable_units:
+                raise ValueError("uncertainty_unit incompatible with its explicit scale/type")
+            factor_unc = factor if unc_scale == "reported" else 1
+            unc *= factor_unc ** (2 if kind == "VARIANCE" else 1)
+            result["uncertainty_value"] = unc
+            result["uncertainty_type"] = kind
+            if kind == "SD":
+                result["sd_derived"] = unc
+            elif kind == "VARIANCE":
+                result["sd_derived"] = math.sqrt(unc)
+            elif result["n"] != "":
+                result["sd_derived"] = unc * math.sqrt(result["n"])
+            else:
+                notes.append("SE-to-SD conversion withheld: independent n source not verified")
+    if any(isinstance(v, float) and not math.isfinite(v) for v in result.values()):
+        raise ValueError("standardization overflowed; inspect original value and conversion factor")
+    return result, notes
+
+
+def prepare(row, ev, meta, indexes):
+    reasons = []
+    pid, eid, aid = row.get("paper_id"), row.get("experiment_id"), row.get("arm_id")
+    experiment, arm = indexes["experiments"].get(eid), indexes["treatment_arms"].get(aid)
+    if pid not in indexes["papers"] or not experiment or experiment.get("paper_id") != pid:
+        reasons.append("observation paper/experiment relationship invalid")
+    if not arm or (arm.get("paper_id"), arm.get("experiment_id")) != (pid, eid):
+        reasons.append("observation arm relationship invalid")
+    if not ev:
+        reasons.append("missing observation_evidence")
+        ev = {}
+    if ev.get("paper_id") != pid:
+        reasons.append("evidence paper_id mismatch")
+    for key in EVIDENCE_MATCH_FIELDS:
+        if clean(ev.get(key)).lower() in UNSPECIFIED:
+            reasons.append(f"unresolved {key}")
+    if ev.get("statistic_level") not in {"arm_mean", "marginal_mean", "interaction_cell", "pooled_across_years", "other"}:
+        reasons.append("invalid statistic_level")
+    if ev.get("study_setting") not in {"field_in_situ", "field_sampled_lab_analyzed", "ex_situ_lab"}:
+        reasons.append("unresolved study_setting")
+    if ev.get("source_kind") not in {"table", "text", "figure_printed", "figure_digitized"}:
+        reasons.append("source is missing or figure is not digitized")
+    if not ev.get("source_locator") or ev.get("review_status") != "reviewed" or not ev.get("reviewer"):
+        reasons.append("source review incomplete")
+    if ev.get("cross_source_checked") != "yes":
+        reasons.append("cross-source reconciliation incomplete")
+    if ev.get("source_kind") in {"figure_printed", "figure_digitized"} and not ev.get("evidence_image"):
+        reasons.append("figure evidence image missing")
+    if ev.get("source_kind") == "figure_digitized" and not ev.get("digitization_id"):
+        reasons.append("digitization provenance missing")
+    if row.get("sampling_event_id") and row["sampling_event_id"] != ev.get("sampling_event_id"):
+        reasons.append("sampling_event_id differs between source and sidecar")
+    if experiment and experiment.get("experiment_family_id") and experiment["experiment_family_id"] != ev.get("study_family_id"):
+        reasons.append("study_family_id differs from experiment family")
+    if ev.get("missing_reason_standard"):
+        reasons.append("observation has unresolved/missing value reason")
+    if not row.get("outcome_id") or not row.get("outcome_metric"):
+        reasons.append("outcome identity/metric missing; name fallback is disabled")
+    definition_meta = reviewed_metadata(meta, row["arm_observation_id"], "definition_id", ev.get("definition_id"))
+    if not definition_meta:
+        reasons.append("definition lacks consistent reviewed source metadata")
+    definition = definition_meta["definition"] if definition_meta else ""
+    context = {key: row.get(key, "") for key in CORE_MATCH_FIELDS}
+    context.update({key: ev.get(key, "") for key in EVIDENCE_MATCH_FIELDS})
+    context["definition_text"] = definition
+    context["effect_cluster_id"] = row.get("effect_cluster_id", "")
+    values, notes = {}, []
+    try:
+        values, notes = standardize(row, ev, meta)
+    except (ValueError, OverflowError) as exc:
+        reasons.append(str(exc))
+    return {"row": row, "evidence": ev, "context": context, "reasons": reasons,
+            "values": values, "notes": notes}
+
+
+def comparison_issues(comp, indexes, control_use):
+    issues = []
+    pid, eid = comp.get("paper_id"), comp.get("experiment_id")
+    t, c = comp.get("treatment_arm_id"), comp.get("control_arm_id")
+    if not t or not c or t == c:
+        issues.append("comparison requires two distinct arms")
+    if comp.get("comparator_eligible") != "yes":
+        issues.append("comparator_eligible is not yes")
+    experiment = indexes["experiments"].get(eid)
+    if pid not in indexes["papers"] or not experiment or experiment.get("paper_id") != pid:
+        issues.append("comparison paper/experiment relationship invalid")
+    for aid in (t, c):
+        arm = indexes["treatment_arms"].get(aid)
+        if not arm or (arm.get("paper_id"), arm.get("experiment_id")) != (pid, eid):
+            issues.append(f"comparison arm {aid} belongs to a different or absent paper/experiment")
+    control = indexes["treatment_arms"].get(c, {})
+    if control.get("arm_role_default") not in {"intervention", "comparator", "either"}:
+        issues.append("control arm_role_default is background_reference, missing, or invalid")
+    if control_use[(pid, eid, c)] > 1 and not comp.get("shared_control_id"):
+        issues.append("shared control requires explicit shared_control_id")
+    return issues
+
+
+def provenance(candidates):
+    return [{"arm_observation_id": r["row"]["arm_observation_id"], "source": r["evidence"],
+             "issues": r["reasons"], "conversion_notes": r["notes"],
+             "reported_mean": r["row"].get("mean_value"),
+             "reported_uncertainty": r["row"].get("uncertainty_value"),
+             "reported_n": r["row"].get("n"), "ignored_precomputed_sd": r["row"].get("sd_derived", "")}
+            for r in candidates]
+
+
+def make_pair(comp, ts, cs, obs_id, status, reason, context, indexes):
+    out = {field: "" for field in OBSERVATIONS_HEADER}
+    out.update({field: comp.get(field, "") for field in ["paper_id", "experiment_id", "comparison_id",
+                "treatment_arm_id", "control_arm_id", "shared_control_id"]})
+    out.update(observation_id=obs_id, pairing_status=status, analysis_readiness="not_ready",
+               synthesis_scope="review_only", human_verification_status="requires_pair_and_source_review",
+               generation_notes=reason)
+    if status == "matched":
+        (t,), (c,) = ts, cs
+        src = t["row"]
+        for field in ["outcome_id", "outcome_domain", "outcome_name_standard", "outcome_name_reported",
+                      "outcome_metric", "higher_is_beneficial", "direction_multiplier", "crop_name", "crop_stage",
+                      "measurement_year", "years_since_adoption", "season_label", "timepoint_within_year",
+                      "measurement_start_date", "measurement_end_date", "soil_depth_top_cm", "soil_depth_bottom_cm",
+                      "depth_basis", "unit_standard"]:
+            out[field] = src.get(field, "")
+        if src.get("unit_reported") == c["row"].get("unit_reported"):
+            out["unit_reported"] = src.get("unit_reported", "")
+        out["effect_cluster_id"] = src.get("effect_cluster_id") or t["evidence"]["dependency_group_id"]
+        out["sampling_event_id"] = t["evidence"]["sampling_event_id"]
+        experiment = indexes["experiments"][comp["experiment_id"]]
+        out["paired_or_repeated"] = experiment.get("repeated_measurement", "")
+        for side, record in [("treatment", t), ("control", c)]:
+            out[f"{side}_arm_observation_id"] = record["row"]["arm_observation_id"]
+            for field, value in record["values"].items():
+                out[f"{side}_{field}"] = value
+            out[f"{side}_significance_letter"] = record["row"].get("significance_letter", "")
+        out["zero_or_negative_flag"] = "yes" if min(t["values"]["mean"], c["values"]["mean"]) <= 0 else "no"
+        out["match_confidence"] = "exact_context_match_pending_human_pair_review"
+        out["generation_notes"] = "; ".join([reason, "means and eligible uncertainty use unit_standard; no effect estimation",
+                                            *t["notes"], *c["notes"]])
+    # Nonmatched records deliberately have no selected observation IDs or numeric values.
+    audit = {"observation_id": obs_id, "paper_id": comp.get("paper_id", ""),
+             "experiment_id": comp.get("experiment_id", ""), "comparison_id": comp.get("comparison_id", ""),
+             "pairing_status": status, "reason": reason,
+             "treatment_candidate_ids": json.dumps([r["row"]["arm_observation_id"] for r in ts], ensure_ascii=False),
+             "control_candidate_ids": json.dumps([r["row"]["arm_observation_id"] for r in cs], ensure_ascii=False),
+             "match_context_json": json.dumps(context, ensure_ascii=False, sort_keys=True),
+             "treatment_provenance_json": json.dumps(provenance(ts), ensure_ascii=False),
+             "control_provenance_json": json.dumps(provenance(cs), ensure_ascii=False),
+             "shared_control_id": comp.get("shared_control_id", ""), "multiarm_set_id": comp.get("multiarm_set_id", "")}
+    return out, audit
+
+
+def build_pairs(tables, evidence_rows, metadata_rows=()):
+    indexes = {name: unique_index(tables[name], PKS[name], name) for name in CORE_REQUIRED}
+    ev_index = unique_index(evidence_rows, "arm_observation_id", "observation_evidence")
+    unknown = set(ev_index) - set(indexes["arm_observations"])
+    if unknown:
+        raise ValueError("orphan observation_evidence IDs: " + ", ".join(sorted(unknown)))
+    meta = metadata_index(metadata_rows)
+    by_arm = defaultdict(list)
+    for row in sorted(tables["arm_observations"], key=lambda r: r["arm_observation_id"]):
+        by_arm[row.get("arm_id")].append(prepare(row, ev_index.get(row["arm_observation_id"]), meta, indexes))
+    control_use = Counter((c.get("paper_id"), c.get("experiment_id"), c.get("control_arm_id"))
+                          for c in tables["comparisons"] if c.get("comparator_eligible") == "yes")
+    output, review = [], []
+    for comp in sorted(tables["comparisons"], key=lambda r: r["comparison_id"]):
+        ts_all, cs_all = by_arm.get(comp.get("treatment_arm_id"), []), by_arm.get(comp.get("control_arm_id"), [])
+        issues = comparison_issues(comp, indexes, control_use)
+        groups = []
+        if issues:
+            groups.append((ts_all, cs_all, "invalid_comparison", "; ".join(issues), {}))
+        else:
+            t_by_key, c_by_key = defaultdict(list), defaultdict(list)
+            for source, target in ((ts_all, t_by_key), (cs_all, c_by_key)):
+                for item in source:
+                    key = json.dumps({k: v for k, v in item["context"].items() if k != "definition_text"},
+                                     ensure_ascii=False, sort_keys=True)
+                    target[key].append(item)
+            for key in sorted(set(t_by_key) | set(c_by_key)):
+                ts, cs = t_by_key.get(key, []), c_by_key.get(key, [])
+                blockers = sorted({reason for item in ts + cs for reason in item["reasons"]})
+                definitions = sorted({item["context"]["definition_text"] for item in ts + cs})
+                if len(definitions) != 1:
+                    blockers.append("same definition_id has conflicting full semantic definitions")
+                if len(ts) > 1 or len(cs) > 1:
+                    status, reason = "ambiguous_multiple_candidates", "all candidates retained; no source selected"
+                    if blockers:
+                        reason += "; " + "; ".join(blockers)
+                elif blockers:
+                    status, reason = "requires_evidence_review", "; ".join(blockers)
+                elif len(ts) == 1 and len(cs) == 1:
+                    status, reason = "matched", "unique pair with identical explicit context and reviewed definition"
+                else:
+                    status, reason = "unmatched_needs_review", "no unique counterpart with identical context"
+                context = json.loads(key)
+                context["definition_texts"] = definitions
+                groups.append((ts, cs, status, reason, context))
+            if not groups:
+                groups.append(([], [], "unmatched_needs_review", "comparison has no arm observations", {}))
+        for serial, (ts, cs, status, reason, context) in enumerate(groups, 1):
+            obs_id = f"{comp['comparison_id']}-O{serial:04d}"
+            out, audit = make_pair(comp, ts, cs, obs_id, status, reason, context, indexes)
+            output.append(out)
+            review.append(audit)
+    return output, review
+
+
+def write_csv(path, fields, rows):
+    with path.open("x", encoding="utf-8-sig", newline="") as handle:
+        writer = csv.DictWriter(handle, fieldnames=fields)
+        writer.writeheader()
+        writer.writerows(rows)
+
+
+def run(input_dir, output_dir):
+    source = Path(input_dir).resolve(strict=True)
+    output = check_output_location(output_dir, inputs=(source,))
+    if not source.is_dir():
+        raise ValueError("input-dir must be a directory")
+    if output.exists() or output.is_symlink():
+        raise FileExistsError("output-dir must not exist; existing files/directories are never overwritten")
+    if not output.parent.is_dir():
+        raise ValueError("output-dir parent must already exist")
+    if output == source or output in source.parents or source in output.parents:
+        raise ValueError("output-dir must be separate from the input directory tree")
+    tables = {name: read_csv(source / f"{name}.csv", fields) for name, fields in CORE_REQUIRED.items()}
+    evidence = read_csv(source / "observation_evidence.csv", EVIDENCE_FIELDS)
+    meta_path = source / "metadata_evidence.csv"
+    metadata = read_csv(meta_path, ["table", "record_id", "field", "normalized_value", "definition",
+                                  "source_pdf_page", "source_locator", "review_status", "reviewer"]) if meta_path.exists() else []
+    rows, review = build_pairs(tables, evidence, metadata)
+    summary = {"version": "2.1", "analysis_ready": False, "effect_estimation_performed": False,
+               "input_dir": str(source), "output_dir": str(output), "input_counts": {k: len(v) for k, v in tables.items()},
+               "observation_rows": len(rows), "pairing_status_counts": dict(Counter(r["pairing_status"] for r in rows)),
+               "verification_boundary": "Structural/source-ledger checks only; no PDF review or visual validation is performed by this script.",
+               "unreferenced_arm_observation_ids": sorted(set(r["arm_observation_id"] for r in tables["arm_observations"]) -
+                    {rid for audit in review for field in ("treatment_candidate_ids", "control_candidate_ids") for rid in json.loads(audit[field])})}
+    # Atomic directory reservation plus exclusive file creation also protects side reports.
+    output.mkdir(exist_ok=False)
+    write_csv(output / "observations.csv", OBSERVATIONS_HEADER, rows)
+    write_csv(output / "pairing_review.csv", REVIEW_HEADER, review)
+    with (output / "build_summary.json").open("x", encoding="utf-8") as handle:
+        json.dump(summary, handle, ensure_ascii=False, indent=2, allow_nan=False)
+        handle.write("\n")
+    return summary
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("--input-dir", required=True)
+    parser.add_argument("--output-dir", required=True, help="new directory; must not exist")
+    args = parser.parse_args(argv)
+    try:
+        summary = run(args.input_dir, args.output_dir)
+    except (OSError, ValueError, csv.Error) as exc:
+        parser.exit(2, f"安全停止 / stopped safely: {exc}\n")
+    print(json.dumps(summary, ensure_ascii=False, indent=2))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

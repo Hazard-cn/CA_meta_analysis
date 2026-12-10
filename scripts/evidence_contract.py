@@ -1,0 +1,77 @@
+"""Versioned sidecar contract; the five v1.7 core CSV headers stay unchanged.
+
+`reviewed` is an auditable declaration, never proof of source accuracy. All
+evidence paths are relative to the individual paper folder. Semicolon separates
+IDs and CI bounds. Raw source material is never modified by these helpers.
+"""
+from __future__ import annotations
+
+import csv
+import json
+from pathlib import Path
+
+SCHEMA_VERSION = "2.1"
+TABLES = ("papers", "experiments", "treatment_arms", "comparisons", "arm_observations")
+PRIMARY_KEYS = dict(zip(TABLES, ("paper_id", "experiment_id", "arm_id", "comparison_id", "arm_observation_id")))
+SIDECAR_HEADERS = {
+    "observation_evidence": "arm_observation_id,paper_id,source_kind,source_locator,evidence_image,review_status,reviewer,value_scale,uncertainty_scale,uncertainty_unit,n_basis,statistic_level,definition_id,measurement_basis,study_setting,study_family_id,sampling_event_id,dependency_group_id,missing_reason_standard,cross_source_checked,digitization_id".split(","),
+    "source_inventory": "source_id,paper_id,source_pdf_page,table_figure_id,source_kind,outcome_family,in_scope,expected_observation_count,arm_observation_ids,coverage_status,evidence_image,review_status,notes".split(","),
+    "digitization_log": "digitization_id,paper_id,arm_observation_ids,tool,tool_version,source_pdf_page,table_figure_id,evidence_image,calibration_file,legend_mapping_file,data_file,error_bar_type,error_bar_notes,first_reader,independent_reader,independent_read_file,independent_review_status,tolerance_rule,review_status,notes".split(","),
+    "metadata_evidence": "table,record_id,field,reported_value,normalized_value,definition,source_pdf_page,source_locator,evidence_image,review_status,reviewer".split(","),
+}
+CHANGE_LOG_HEADER = "source_version,table,record_id,field,old_value,new_value,source_pdf_page,table_figure_id,reason,review_status".split(",")
+SOURCE_KINDS = {"table", "text", "figure_printed", "figure_digitized", "figure_pending"}
+REVIEW_STATUSES = {"pending", "reviewed", "unresolved"}
+MISSING_REASONS = {"not_reported", "not_applicable", "unclear", "figure_not_digitized", "not_extractable", "author_contact_pending"}
+OBS_ENUMS = {
+    "source_kind": SOURCE_KINDS,
+    "review_status": REVIEW_STATUSES,
+    "value_scale": {"reported", "standard"},
+    "uncertainty_scale": {"reported", "standard", "none"},
+    "n_basis": {"independent_experimental_units", "observational_independent_units", "subsamples", "repeated_measurements", "not_reported", "unclear"},
+    "statistic_level": {"arm_mean", "marginal_mean", "interaction_cell", "pooled_across_years", "other", "unclear"},
+    "study_setting": {"field_in_situ", "field_sampled_lab_analyzed", "ex_situ_lab", "mixed", "unclear"},
+    "missing_reason_standard": MISSING_REASONS,
+    "cross_source_checked": {"yes", "no"},
+}
+DESIGN_SETTINGS = {"field_experiment", "farmer_observation", "pot_or_simulation", "other", "unclear"}
+METADATA_FIELDS = {
+    "experiments": {"latitude", "longitude", "soil_classification_reported", "start_year", "end_year", "measurement_context", "experimental_unit", "experiment_family_id"},
+    "treatment_arms": {"soil_inversion", "arm_established_year"},
+    "arm_observations": {"n", "measurement_year", "years_since_adoption", "soil_depth_top_cm", "soil_depth_bottom_cm", "measurement_start_date", "measurement_end_date"},
+}
+METADATA_EXTRA_FIELDS = {"definition_id", "measurement_basis", "statistic_level", "study_setting", "n_basis", "study_family_id", "dependency_group_id", "study_design_setting"}
+PAPER_REVIEW_TEMPLATE = {
+    "schema_version": SCHEMA_VERSION,
+    "paper_id": "",
+    "include_observational": False,
+    "pdf_page_count": 0,
+    "reviewed_pdf_pages": [],
+    "inventory_complete": False,
+    "full_text_crosscheck_complete": False,
+    "metadata_review_complete": False,
+    "review_status": "pending",
+    "reviewer": "",
+    "scope_outcome_families": [],
+    "pending_items": ["Populate the inventory and review source pages before claiming completion."],
+    "notes": "Completion statements are declarations; source_accuracy_verified and analysis_ready remain false.",
+}
+
+
+def create_templates(destination: Path) -> None:
+    """Create sidecar templates exclusively; never replace an existing file."""
+    destination.mkdir(parents=True, exist_ok=True)
+    for name, header in {**SIDECAR_HEADERS, "change_log": CHANGE_LOG_HEADER}.items():
+        with (destination / f"{name}.csv").open("x", encoding="utf-8", newline="") as handle:
+            csv.writer(handle, lineterminator="\n").writerow(header)
+    with (destination / "paper_review.json").open("x", encoding="utf-8") as handle:
+        json.dump(PAPER_REVIEW_TEMPLATE, handle, ensure_ascii=False, indent=2)
+        handle.write("\n")
+
+
+if __name__ == "__main__":
+    import argparse
+    from path_safety import new_directory
+    parser = argparse.ArgumentParser(description="Create the v2.1 sidecar templates in a new directory.")
+    parser.add_argument("--output-dir", type=Path, required=True)
+    create_templates(new_directory(parser.parse_args().output_dir))
