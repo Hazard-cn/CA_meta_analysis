@@ -245,5 +245,8 @@ def normalize_row(row,inv,legacy=False):
         if str(row.get(k,'')).lower() in ('unknown','not_reported','not reported','unclear','none'):row[k]=''
     if row['outcome_domain']=='SWC' and any(x in str(before.get('measurement_basis','')).lower() for x in ('incubation','laboratory')):
         row.setdefault('quality_flags',[]).append('ambiguous_field_water_basis_laboratory_condition')
+    from tillage_timing import annotate_tillage_timing
+    arm=next((a for a in inv.get('treatment_arms',[]) if a.get('arm_id')==row.get('arm_id')),{})
+    row=annotate_tillage_timing(row,arm)
     row['semantic_original']=before;row['semantic_normalization_changes']={k:[before.get(k),row.get(k)] for k in fields if before.get(k)!=row.get(k)}
     return row

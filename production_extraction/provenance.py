@@ -96,6 +96,33 @@ def adjacent_page_match(quote,bundle,page):
             hits.append(dict(physical_pages=[first,first+1],native_pdf_margin_exclusion_fraction=[.075,.96],excluded_floating_asset_boxes=[list(x) for x in exclusions(first)+exclusions(first+1)],quote_match_method='exact_native_adjacent_page_body_fragments'))
     return hits[0] if len(hits)==1 else None
 
+TILLAGE_DEFINITION_TERMS={
+    'conventional_inversion':r'\b(?:moldboard|mouldboard)\s+pl(?:ow|ough)(?:ing|ed)?\b|\bconventional\s+tillage\b',
+    'no_till':r'\bno[ -]?till(?:age)?\b|\bdirect\s+drill(?:ing|ed)?\b',
+    'reduced_noninversion':r'\bchisel(?:ing|ling|ed)?\b|\bshallow(?:\s+surface)?\s+tillage\b|\breduced\s+tillage\b',
+}
+
+def treatment_definition_anchor(row,quote):
+    # Called only after a quote has been located. A category must match THIS
+    # arm, and a bare letter or a generic method word is not a new identity.
+    label=str(row.get('arm_label_reported','')).strip()
+    definition=r'tillage|no.?till|direct drill|plou?gh|plow|chisel|mould.?board|mold.?board|treatment|management|(?:burn|incorporat|remov|retain)(?:ed|ing)'
+    if not re.search(definition,quote,re.I):return False
+    if label and re.search(r'(?<!\w)'+re.escape(label)+r'(?!\w)',quote,re.I):return True
+    # A multi-arm definition sentence cannot identify an absent label by one
+    # category alone; keep the previous wrong-arm regression conservative.
+    categories={k for k,pattern in TILLAGE_DEFINITION_TERMS.items() if re.search(pattern,quote,re.I)}
+    if len(categories)>1:return False
+    terms=TILLAGE_DEFINITION_TERMS.get(row.get('tillage_category'))
+    if terms and re.search(terms,quote,re.I):
+        # Negated methods must not establish the opposite tillage identity.
+        hit=re.search(terms,quote,re.I)
+        if not re.search(r'\b(?:no|not|without)\s+(?:any\s+)?$',quote[max(0,hit.start()-25):hit.start()],re.I):return True
+    for key in ('tillage_name_reported','arm_definition','tillage_definition'):
+        phrase=str(row.get(key,'')).strip(' .;')
+        if len(re.findall(r'\b\w+\b',phrase))>=3 and len(canonical(phrase))>=15 and single_match(phrase,quote)[0]:return True
+    return False
+
 def bind_provenance(row,bundle,arms=None):
     sources={s['source_id']:s for s in bundle['sources']};bound=[]
     for original in row.get('provenance',[]):
@@ -123,7 +150,7 @@ def bind_provenance(row,bundle,arms=None):
     if 'tillage_category' in row and 'arm_id' in row and 'mean_value' not in row:
         label=str(row.get('arm_label_reported','')).strip()
         definition=r'tillage|no.?till|plou?gh|plow|chisel|mould.?board|mold.?board|treatment|management|(?:burn|incorporat|remov|retain)(?:ed|ing)'
-        anchors=[e for e in bound if e['quote_match'] and label and re.search(r'(?<!\w)'+re.escape(label)+r'(?!\w)',e['quote'],re.I) and re.search(definition,e['quote'],re.I)]
+        anchors=[e for e in bound if e['quote_match'] and treatment_definition_anchor(row,e['quote'])]
         if anchors:
             row['core_evidence_located']=True
             row['arm_definition_anchor_source_ids']=sorted({e['source_id'] for e in anchors})

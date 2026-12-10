@@ -39,6 +39,8 @@ def numeric_located(r):
 
 def mean_issues(r):
     issues=list(r.get('inventory_mean_blockers',[]))
+    if r.get('pre_intervention_tillage_timing') is True or r.get('intervention_applied_before_sampling') is False or 'pre_intervention_tillage_timing' in r.get('quality_flags',[]):
+        issues.append('tillage_not_applied_before_sampling')
     if r.get('local_validation_errors'):issues.append('local_observation_validation_unresolved')
     top,bottom=r.get('soil_depth_top_cm'),r.get('soil_depth_bottom_cm')
     if (top is None)!=(bottom is None) or (top is not None and bottom is not None and (not finite(top) or not finite(bottom) or not 0<=top<bottom)):issues.append('invalid_local_observation_depth')

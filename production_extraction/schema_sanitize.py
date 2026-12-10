@@ -1,4 +1,4 @@
-"""Lossless representation cleanup, driven only by the declared JSON schema."""
+"""Schema-driven cleanup; original values and stripped keys remain in audit."""
 import copy,math,re
 from decimal import Decimal,InvalidOperation
 EMPTY={'','na','n/a','none','null','not reported','unknown'}
@@ -26,6 +26,9 @@ def sanitize(value,schema,path=()):
         for key,item in value.items():
             if key in schema.get('properties',{}):
                 result[key],notes=sanitize(item,schema['properties'][key],path+(key,));audit+=notes
+            elif schema.get('additionalProperties') is False and 'properties' in schema:
+                del result[key]
+                audit.append(dict(path=list(path+(key,)),original=item,normalized=None,rule='strip_undeclared_extra_property'))
     elif isinstance(value,list) and 'items' in schema:
         for i,item in enumerate(value):result[i],notes=sanitize(item,schema['items'],path+(i,));audit+=notes
     return result,audit
