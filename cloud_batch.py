@@ -11,7 +11,7 @@ RUNTIME = ['geometry.py','audit.py','structure.py','tiling.py','validation.py','
            'region_processing.py','crop_evidence.py','run_vl_tables.py','l4_support.py',
            'benchmark_support.py','scan_local.py','run_local.py','gpu_runtime.py',
            'output_checks.py','numeric_tokens.py','region_review.py','table_shape_guard.py',
-           'native_recovery.py','number_comparison.py']
+           'native_recovery.py','number_comparison.py','multiline_values.py','layout_coverage.py','scope_validation.py','panel_header_recovery.py','panel_tail_recovery.py','header_partitions.py','semantic_roles.py']
 
 
 def digest(path):
@@ -78,9 +78,9 @@ def main():
     ap=argparse.ArgumentParser()
     ap.add_argument('--bundle',type=Path,default=Path(__file__).parent)
     ap.add_argument('--output',type=Path,required=True)
-    ap.add_argument('--python',type=Path,default=Path('/content/ocr_v183_env/bin/python'))
-    ap.add_argument('--local',type=Path,default=Path('/content/ocr_v183_work'))
-    ap.add_argument('--model-root',type=Path,default=Path('/content/ocr_v183_models'))
+    ap.add_argument('--python',type=Path,default=Path('/content/ocr_v190_env/bin/python'))
+    ap.add_argument('--local',type=Path,default=Path('/content/ocr_v190_work'))
+    ap.add_argument('--model-root',type=Path,default=Path('/content/ocr_v190_models'))
     ap.add_argument('--execute',action='store_true')
     ap.add_argument('--prior-archive',type=Path)
     ap.add_argument('--batch-papers',type=int,default=4)
@@ -92,7 +92,7 @@ def main():
     manifest=read(a.bundle/'full_manifest.json');prior=read(a.bundle/'reuse_index.json')
     todo,reused=select_pending(manifest['papers'],prior)
     batches=list(bounded_batches(todo,a.batch_papers,a.batch_pages))
-    plan={'version':'1.8.3-dev','manifest_sha256':digest(a.bundle/'full_manifest.json'),
+    plan={'version':'1.9.0-dev','manifest_sha256':digest(a.bundle/'full_manifest.json'),
           'papers':len(manifest['papers']),'reused':len(reused),'pending':len(todo),'batches':len(batches),
           'max_batches_this_invocation':a.max_batches,'execute':a.execute,
           'source_accuracy_verified':False,'analysis_ready':False}

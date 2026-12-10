@@ -161,12 +161,14 @@ def scan(config):
             result.save_to_json(str(pd/'layout.json'))
             targets = [b for b in result['boxes'] if b['label'] == 'table']
             targets.sort(key=lambda b:(round(float(b['coordinate'][1])/60), float(b['coordinate'][0])))
+            page_targets=[];page_figures=[]
             for i, target in enumerate(targets, 1):
                 identifier = f'p{page_num:02d}_table_{i:02d}'
                 coordinate = [float(v) for v in target['coordinate']]
                 item = {'id': identifier, 'pdf_page': page_num, 'kind': 'table', 'detection_score': float(target['score']), 'detected_bbox_px': coordinate}
                 item.update(crop_table(page, coordinate, dpi, pd, identifier))
                 manifest['targets'].append(item)
+                page_targets.append(item)
             figures = [b for b in result['boxes'] if b['label'] in {'image', 'chart', 'figure'}]
             figures.sort(key=lambda b: (float(b['coordinate'][1]), float(b['coordinate'][0])))
             for fi, box in enumerate(figures, 1):
@@ -177,9 +179,17 @@ def scan(config):
                 figure.update(crop_table(page, list(map(float,box['coordinate'])), dpi, pd, fid))
                 figure['native_region_text'] = page.get_textbox(pymupdf.Rect(figure['source_bbox_points']))
                 manifest.setdefault('figures', []).append(figure)
-            manifest['pages'].append({'pdf_page': page_num, 'targets': len(targets), 'figure_regions':len(figures), 'seconds': time.perf_counter()-start})
+                page_figures.append(figure)
+            from layout_coverage import supplement_page
+            extra,coverage_events=supplement_page(page,model,page_figures,page_targets,dpi,pd,crop_table)
+            manifest['targets'].extend(extra)
+            manifest.setdefault('localization_coverage',[]).append({'pdf_page':page_num,'events':coverage_events,
+                'supplement_count':len(extra),'source_accuracy_verified':False})
+            manifest['pages'].append({'pdf_page': page_num, 'targets': len(targets)+len(extra),
+                'primary_targets':len(targets),'supplement_targets':len(extra),
+                'figure_regions':len(figures), 'seconds': time.perf_counter()-start})
             dump(pdir/'targets.json', manifest)
-            print(source['code'], '第', page_num, '页，表格区域:', len(targets), flush=True)
+            print(source['code'], '第', page_num, '页，表格区域:', len(targets)+len(extra), flush=True)
         doc.close()
         status['papers'].append({'paper': source['code'], 'targets': len(manifest['targets'])})
         paddle.device.cuda.empty_cache()

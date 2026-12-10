@@ -8,7 +8,7 @@ from geometry import infer,collect_glyphs,make_rows
 from audit import check,parse,canonical
 from output_checks import output_checks
 
-VERSION='1.8.3-dev'
+VERSION='1.9.0-dev'
 
 def raster_structure(image):
     """Describe visible rulings / text bands without claiming text recognition."""
@@ -82,6 +82,14 @@ def validate(raw,page,bbox,clockwise=0,image=None,geometry=None):
     # Geometry mismatch itself is NEVER asserted to be an OCR error.
     if d.get('differences'):out['suspected_content_conflicts'].append({'kind':'native_cell_conflicts','items':d['differences']})
     out['output_shape_alerts']=output_checks(raw)
+    from semantic_roles import role_review
+    out['semantic_role_review']=role_review(raw)
+    if out['semantic_role_review']['alerts']:
+        out['capability_limits'].append('parent_header_statistical_marker_or_wrapped_row_scope_requires_review')
+    from scope_validation import scope_alerts
+    out['numeric_merge_scope_alerts']=scope_alerts(raw)
+    if out['numeric_merge_scope_alerts']:
+        out['capability_limits'].append('numeric_merged_cell_scope_requires_source_review')
     from number_comparison import source_literal_alerts
     out['literal_interpretation_alerts']=source_literal_alerts(raw)
     if out['literal_interpretation_alerts']:
