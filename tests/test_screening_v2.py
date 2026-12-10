@@ -59,7 +59,7 @@ class FakeClient:
              "usage": {"prompt_tokens": 10, "completion_tokens": 5, "total_tokens": 15}}
 
 
-@pytest.mark.parametrize("code", ["TA01", "TA02", "TA03", "TA04", "TA05", "TA06", "TA07", "TA08"])
+@pytest.mark.parametrize("code", ["TA01", "TA02", "TA03", "TA04", "TA06", "TA07", "TA08"])
 def test_ta_supported_exclusion(code):
     out = validate_decision(answer("title_abstract", reason=code), packet("title_abstract"))
     assert out["decision"] == "exclude"

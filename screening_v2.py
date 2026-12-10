@@ -1,4 +1,4 @@
-"""CA screening v2.3.1: two-round screening with separate expansion-candidate flags."""
+"""CA screening v2.3.2: RR crop scope and abstract outcome deferral."""
 from __future__ import annotations
 
 import argparse
@@ -64,7 +64,7 @@ def output_guard(output, inputs):
 
 def package_hashes():
     paths = [*PACKAGE.glob("*.py"), PACKAGE / "config.json", PACKAGE / "prompts/screening.md",
-             PACKAGE / "legacy_manifest.json", PACKAGE / "frozen_analysis_scope.json"]
+             PACKAGE / "legacy_manifest.json", PACKAGE / "frozen_analysis_scope.json", PACKAGE / "frozen_crop_scope.json"]
     return {p.relative_to(PACKAGE).as_posix(): sha256(p) for p in paths}
 
 
@@ -233,6 +233,7 @@ def run(folder, workers=12, retry_failed=False, client=None, through_stage=None)
     client = client or DeepSeekClient(config)
     system = (PACKAGE / "prompts/screening.md").read_text(encoding="utf-8")
     system += "\n冻结的目标范围配置：\n" + (PACKAGE / "frozen_analysis_scope.json").read_text(encoding="utf-8")
+    system += "\n冻结的RR作物范围配置：\n" + (PACKAGE / "frozen_crop_scope.json").read_text(encoding="utf-8")
     # Exclusive run lock prevents double billing by simultaneous resume commands.
     lock = folder / "running.lock"
     fd = os.open(lock, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
@@ -323,6 +324,9 @@ def summarize(folder, through_stage=None):
             "model_assessment_accepted": decision.get('model_assessment_accepted', False),
             "blocking_flags": json.dumps(decision.get('blocking_flags', []), ensure_ascii=False),
             "warning_flags": json.dumps(decision.get('warning_flags', []), ensure_ascii=False),
+            "crop_status": decision.get("crop_assessment", {}).get("status", ""),
+            "crops": json.dumps(decision.get("crop_assessment", {}).get("crops", []), ensure_ascii=False),
+            "crop_basis": decision.get("crop_assessment", {}).get("basis", ""),
             "rationale": decision.get("rationale", ""), "uncertainties": json.dumps(decision.get("uncertainties", []), ensure_ascii=False),
             "source_accuracy_verified": False, "analysis_ready": False, **expansion})
     for path in sorted((folder / "papers").glob("*/*/attempt_*/result.json")):
@@ -377,6 +381,7 @@ def summarize(folder, through_stage=None):
     fields += ['initial_screening_action', 'initial_screening_label', 'title_abstract_model_decision',
                'full_text_model_decision', 'screening_decision', 'evidence_audit_status',
                'model_assessment_accepted', 'blocking_flags', 'warning_flags']
+    fields += ["crop_status", "crops", "crop_basis"]
     fields += EXPANSION_FIELDS
     csv_new(target / "screening.csv", records, fields)
     write_new(target / 'potential_expansion.json', {'rule_version': RULE_VERSION, 'records': expandable,

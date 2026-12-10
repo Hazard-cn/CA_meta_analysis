@@ -57,7 +57,8 @@ def test_later_comparison_rejection_overrides_initial_present():
 def test_final_decision_and_non_model_flag_are_used():
     raw,p = assessed('title_abstract','TA05')
     raw['initial_assessment']['direct_comparison'] = 'present'
-    assert validate_decision(raw,p)['potential_expansion']
+    assert validate_decision(raw,p)['decision'] == 'uncertain'
+    assert not validate_decision(raw,p)['potential_expansion']
     p['complete'] = False
     result = validate_decision(raw,p)
     assert result['decision'] == 'uncertain' and not result['potential_expansion']
@@ -65,7 +66,7 @@ def test_final_decision_and_non_model_flag_are_used():
     assert not validate_decision(raw,p)['potential_expansion']
 
 
-@pytest.mark.parametrize('terminal_stage', ['title_abstract','full_text'])
+@pytest.mark.parametrize('terminal_stage', ['full_text'])
 def test_end_to_end_flag_export_does_not_trigger_extraction(tmp_path, monkeypatch, terminal_stage):
     folder = prepared(tmp_path)
     class OutcomeClient(FakeClient):

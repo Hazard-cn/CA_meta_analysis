@@ -104,6 +104,15 @@ def validate_decision(raw, packet):
             warnings.append('evidence_not_located_in_text')
         elif located['located_source_id'] != item['source_id']:
             warnings.append('evidence_source_relocated')
+    crop = obj.get('crop_assessment', {})
+    if not isinstance(crop, dict):
+        raise ValueError('crop_assessment_not_object')
+    if crop:
+        if (crop.get('status') not in {'target_present','mixed_with_target','out_of_scope','unclear','not_applicable'}
+                or not isinstance(crop.get('crops'), list)
+                or not all(isinstance(x, str) for x in crop['crops'])
+                or not isinstance(crop.get('basis'), str)):
+            raise ValueError('crop_assessment_invalid')
     requested = obj['decision']
     decision, original_reason = requested, obj['primary_reason']
     reason, supported = normalize_reason(original_reason, packet['stage'])
@@ -156,10 +165,27 @@ def validate_decision(raw, packet):
                 blockers.append('incomplete_source_for_scope_assessment')
             else:
                 warnings.append('explicit_disqualifier_despite_source_gap')
+        # Explicit v2.3.2 policy: outcome-only abstract exclusions must see full text.
+        if packet['stage'] == 'title_abstract':
+            assessment = obj.get('initial_assessment') or {}
+            if original_reason in {'TA05', 'E06'} or reason == 'TA05':
+                blockers.append('abstract_outcome_requires_fulltext')
+            elif (reason == 'TA10' and assessment.get('direct_comparison') == 'present'
+                  and assessment.get('target_outcome_scope') == 'clearly_outside'):
+                blockers.append('abstract_other_code_cannot_bypass_outcome_deferral')
+        if reason in {'TA11','E21'}:
+            if (crop.get('status') != 'out_of_scope' or not crop.get('crops')
+                    or not crop.get('basis', '').strip()
+                    or (packet['stage'] == 'title_abstract' and obj.get('decision_basis') != 'explicit_disqualifier')):
+                blockers.append('crop_exclusion_not_confirmed_outside')
         if blockers:
             decision = 'uncertain'
     elif reason:
         warnings.append('non_exclusion_reason_cleared')
+    if requested == 'include' and packet['stage'] == 'full_text' and crop:
+        if crop.get('status') not in {'target_present','mixed_with_target'}:
+            decision = 'uncertain'
+            blockers.append('fulltext_target_crop_not_confirmed')
     result = {**obj, 'decision': decision, 'primary_reason': reason if decision == 'exclude' else '',
             'model_decision': requested, 'model_primary_reason': original_reason,
             'normalized_reason': reason if requested == 'exclude' else '', 'evidence': evidence,
