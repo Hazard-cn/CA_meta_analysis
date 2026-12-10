@@ -31,7 +31,7 @@ def progress(folder):
             hashes[name]=sha256(p)
     return {'counts':counts,'hashes':hashes}
 
-def continue_batch(batch,model='gpt-6.1-terra',reasoning='xhigh',tier='priority',once=False):
+def continue_batch(batch,model='gpt-6.1-terra',reasoning='xhigh',tier='default',once=False):
     batch=Path(batch).resolve(strict=True)
     prep=json.loads((batch/'batch_preparation.json').read_text(encoding='utf-8-sig'))
     if prep.get('execution_route')!='cost_optimized_v283':raise ValueError('Optimized batch required')
@@ -98,6 +98,6 @@ def continue_batch(batch,model='gpt-6.1-terra',reasoning='xhigh',tier='priority'
 
 def main():
     p=argparse.ArgumentParser(description=__doc__);p.add_argument('--prepared-dir',type=Path,required=True)
-    p.add_argument('--model',default='gpt-6.1-terra');p.add_argument('--reasoning',default='xhigh');p.add_argument('--tier',default='priority');p.add_argument('--once',action='store_true')
+    p.add_argument('--model',default='gpt-6.1-terra');p.add_argument('--reasoning',default='xhigh');p.add_argument('--tier',default='default');p.add_argument('--once',action='store_true')
     a=p.parse_args();continue_batch(a.prepared_dir,a.model,a.reasoning,a.tier,a.once)
 if __name__=='__main__':main()

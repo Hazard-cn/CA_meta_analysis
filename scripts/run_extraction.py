@@ -425,7 +425,7 @@ def execute_batch(batch, codex="codex", model=None, timeout=1800):
         paper_dir = batch / entry["folder"]
         started = time.monotonic()
         status, process_code, error = "execution_failed", None, ""
-        command = [executable, "-a", "never", "exec", "-C", str(paper_dir), "-s", "workspace-write",
+        command = [executable, "-a", "never", "-c", 'service_tier="default"', "exec", "-C", str(paper_dir), "-s", "workspace-write",
                    "--skip-git-repo-check", "--ephemeral", "--color", "never",
                    "-o", str(paper_dir / "last_message.txt")]
         if model:

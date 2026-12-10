@@ -23,7 +23,7 @@ def usage_total(usages):
     out['noncached_input_plus_output_tokens']=out['uncached_input_tokens']+out['output_tokens'] if out['uncached_input_tokens'] is not None and out['output_tokens'] is not None else None
     return out
 
-def run(workdir,prompt,output,model='gpt-6.1-terra',reasoning='xhigh',tier='priority',codex='codex',stage='extraction',attempt_reason='initial_run'):
+def run(workdir,prompt,output,model='gpt-6.1-terra',reasoning='xhigh',tier='default',codex='codex',stage='extraction',attempt_reason='initial_run'):
     workdir=Path(workdir).resolve(strict=True);prompt=Path(prompt).resolve(strict=True);output=Path(output).resolve()
     if output.exists():raise FileExistsError('Use a new attempt directory; previous costs must be retained')
     executable=shutil.which(codex)
@@ -98,7 +98,7 @@ def run(workdir,prompt,output,model='gpt-6.1-terra',reasoning='xhigh',tier='prio
 def main():
     p=argparse.ArgumentParser(description=__doc__)
     for key in ('workdir','prompt','output'):p.add_argument('--'+key,type=Path,required=True)
-    p.add_argument('--model',default='gpt-6.1-terra');p.add_argument('--reasoning',default='xhigh');p.add_argument('--tier',default='priority');p.add_argument('--codex',default='codex');p.add_argument('--stage',default='extraction');p.add_argument('--attempt-reason',default='initial_run')
+    p.add_argument('--model',default='gpt-6.1-terra');p.add_argument('--reasoning',default='xhigh');p.add_argument('--tier',default='default');p.add_argument('--codex',default='codex');p.add_argument('--stage',default='extraction');p.add_argument('--attempt-reason',default='initial_run')
     a=p.parse_args();r=run(a.workdir,a.prompt,a.output,a.model,a.reasoning,a.tier,a.codex,a.stage,a.attempt_reason)
     raise SystemExit(r['process_exit_code'])
 

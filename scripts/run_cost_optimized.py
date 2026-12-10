@@ -27,7 +27,7 @@ def prepare(pdf_dir,output,papers,dpi=180):
     (batch/'batch_preparation.json').write_text(json.dumps(record,ensure_ascii=False,indent=2),encoding='utf-8')
     return batch,record
 
-def execute(batch,model='gpt-6.1-terra',reasoning='xhigh',tier='priority'):
+def execute(batch,model='gpt-6.1-terra',reasoning='xhigh',tier='default'):
     batch=Path(batch).resolve(strict=True)
     record=json.loads((batch/'batch_preparation.json').read_text(encoding='utf-8-sig'))
     if record.get('execution_route')!='cost_optimized_v283':raise ValueError('Not an optimized prepared batch')
@@ -74,7 +74,7 @@ def main():
     p=argparse.ArgumentParser(description=__doc__);s=p.add_mutually_exclusive_group(required=True)
     s.add_argument('--pdf-dir',type=Path);s.add_argument('--prepared-dir',type=Path)
     p.add_argument('--output-dir',type=Path);p.add_argument('--paper-ids',nargs='+',default=[]);p.add_argument('--dpi',type=int,default=180)
-    p.add_argument('--execute',action='store_true');p.add_argument('--model',default='gpt-6.1-terra');p.add_argument('--reasoning',default='xhigh');p.add_argument('--tier',default='priority')
+    p.add_argument('--execute',action='store_true');p.add_argument('--model',default='gpt-6.1-terra');p.add_argument('--reasoning',default='xhigh');p.add_argument('--tier',default='default')
     a=p.parse_args()
     if a.pdf_dir:
         if not a.output_dir:p.error('--output-dir required')
