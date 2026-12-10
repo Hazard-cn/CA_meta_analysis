@@ -77,8 +77,15 @@ class PreparationTests(unittest.TestCase):
         self.assertFalse(review["inventory_complete"])
         self.assertEqual(review["pdf_page_count"], 2)
         self.assertEqual(review["reviewed_pdf_pages"], [])
-        self.assertIn("v2.3.1", (paper / "task_prompt.md").read_text(encoding="utf-8"))
-        self.assertEqual(runner.VERSION, "2.3.1")
+        self.assertEqual(review["visual_contract_version"], "1")
+        self.assertFalse(review["visual_census_complete"])
+        self.assertFalse(review["visual_positions_complete"])
+        with (paper / "visual_page_review.csv").open(encoding="utf-8-sig", newline="") as handle:
+            page_rows = list(csv.DictReader(handle))
+        self.assertEqual([r["source_pdf_page"] for r in page_rows], ["1", "2"])
+        self.assertTrue(all(r["review_status"] == "pending" and r["panel_ids"] == "[]" for r in page_rows))
+        self.assertIn("v2.4.0", (paper / "task_prompt.md").read_text(encoding="utf-8"))
+        self.assertEqual(runner.VERSION, "2.4.0")
         self.assertEqual(record["release_version"], RELEASE_VERSION)
         self.assertEqual(record["schema_version"], SCHEMA_VERSION)
         self.assertEqual(record["schema_version"], "2.2")
@@ -133,6 +140,21 @@ class PreparationTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 runner.execute_batch(batch)
         self.assertFalse((batch / "execution_started.json").exists())
+
+    def test_visual_marker_and_prepopulated_page_review_are_protected(self):
+        batch, record = runner.prepare_batch(self.source, self.root / "prepared", dpi=72)
+        paper = batch / "A0011"
+        review_path = paper / "paper_review.json"
+        original = review_path.read_text(encoding="utf-8")
+        review = json.loads(original); review.pop("visual_contract_version")
+        review_path.write_text(json.dumps(review), encoding="utf-8")
+        with self.assertRaisesRegex(ValueError, "图像逐项覆盖契约"):
+            runner.verify_prepared(record["papers"][0], paper)
+        review_path.write_text(original, encoding="utf-8")
+        page_path = paper / "visual_page_review.csv"
+        page_path.write_text(page_path.read_text(encoding="utf-8").replace("pending", "reviewed"), encoding="utf-8")
+        with self.assertRaisesRegex(ValueError, "逐页待审清单已改变"):
+            runner.verify_prepared(record["papers"][0], paper)
 
     def test_execution_rejects_missing_old_or_wrong_preparation_release(self):
         batch, record = runner.prepare_batch(self.source, self.root / "prepared", dpi=72)

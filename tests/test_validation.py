@@ -94,7 +94,7 @@ def complete_fixture(parent: Path, paper_id="A9999") -> Path:
     review = copy.deepcopy(PAPER_REVIEW_TEMPLATE)
     # Existing regression fixtures represent legacy schema-2.2 input. New-run
     # source-result fixtures explicitly opt into the v2.3 contract separately.
-    for field in ("release_version", "review_contract_version", "source_result_ledger_complete", "source_result_inventory_complete"):
+    for field in ("release_version", "review_contract_version", "source_result_ledger_complete", "source_result_inventory_complete", "visual_contract_version", "visual_census_complete", "visual_positions_complete"):
         review.pop(field, None)
     review.update(paper_id=paper_id, pdf_page_count=1, reviewed_pdf_pages=[1], inventory_complete=True,
         full_text_crosscheck_complete=True, metadata_review_complete=True, review_status="reviewed",

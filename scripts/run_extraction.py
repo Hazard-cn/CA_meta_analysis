@@ -15,7 +15,7 @@ from pathlib import Path, PurePosixPath, PureWindowsPath
 
 from path_safety import check_output_location, new_directory
 from prepare_pdf import prepare_pdf, sha256
-from evidence_contract import RELEASE_VERSION, SCHEMA_VERSION, REVIEW_CONTRACT_VERSION
+from evidence_contract import RELEASE_VERSION, SCHEMA_VERSION, REVIEW_CONTRACT_VERSION, VISUAL_CONTRACT_VERSION, SIDECAR_HEADERS
 
 PACKAGE = Path(__file__).resolve().parents[1]
 TABLES = ("papers", "experiments", "treatment_arms", "comparisons", "arm_observations")
@@ -87,6 +87,8 @@ def read_figure_bundle(directory):
         raise ValueError("图形证据bundle清单必须是JSON对象")
     if manifest.get("schema_version") != SCHEMA_VERSION:
         raise ValueError("图形证据bundle版本必须为2.2")
+    if manifest.get("bundle_format", "bar_sd_v1") not in {"bar_sd_v1", "xy_v1"}:
+        raise ValueError("不支持的图形读点bundle格式")
     if not re.fullmatch(r"A\d{4}", manifest.get("paper_id", "")):
         raise ValueError("图形证据bundle缺少合法paper_id")
     if not re.fullmatch(r"[a-fA-F0-9]{64}", manifest.get("source_pdf_sha256", "")):
@@ -120,6 +122,11 @@ def read_figure_bundle(directory):
             raise ValueError(f"图形证据文件缺失或越界：{relative}")
         if sha256(source) != entry.get("sha256", "").lower():
             raise ValueError(f"图形证据文件与SHA256不符：{relative}")
+    if manifest.get("bundle_format") == "xy_v1":
+        from digitize_xy_points import validate_bundle
+        issues = validate_bundle(root)
+        if issues:
+            raise ValueError("通用坐标bundle未通过复算：" + "; ".join(issues))
     return root, manifest, sha256(manifest_path)
 
 
@@ -149,6 +156,7 @@ def freeze_figure_bundle(bundle, paper_folder):
               "note": "图形来源证据的冻结输入；复用的原始读点不属于本轮独立盲读。来源声明不等于数值正确，仍须对图、处理、精度和统计定义核对。"}
     write_json_new(target / "freeze_manifest.json", freeze)
     return {"path": "figure_bundle", "generation_id": manifest["generation_id"],
+            "bundle_format": manifest.get("bundle_format", "bar_sd_v1"),
             "provenance_status": manifest["provenance_status"],
             "freeze_manifest_sha256": sha256(target / "freeze_manifest.json")}
 
@@ -216,7 +224,18 @@ def prepare_batch(pdf_dir, output_dir, selected=(), dpi=180, include_observation
             with (folder / f"{table}.csv").open("x", encoding="utf-8", newline="") as handle:
                 csv.writer(handle, lineterminator="\n").writerow(header)
         for template in sorted((PACKAGE / "templates").glob("*.csv")):
+            if template.name == "visual_page_review.csv":
+                continue
             shutil.copyfile(template, folder / template.name)
+        # One pending declaration per actual physical page. Empty panel_ids
+        # are not a claim that the page has no figures or has been viewed.
+        with (folder / "visual_page_review.csv").open("x", encoding="utf-8", newline="") as handle:
+            writer = csv.DictWriter(handle, fieldnames=SIDECAR_HEADERS["visual_page_review"], lineterminator="\n")
+            writer.writeheader()
+            for page in manifest["pages"]:
+                writer.writerow({"paper_id": paper, "source_pdf_page": page["page"],
+                                 "evidence_image": "source/" + page["image"], "panel_ids": "[]",
+                                 "review_status": "pending", "reviewer": "", "notes": "尚未查看页图；逐页检查后登记所有面板或无图理由。"})
         review = json.loads(json.dumps(PAPER_REVIEW_TEMPLATE))
         review.update(paper_id=paper, pdf_page_count=manifest["page_count"],
                       include_observational=include_observational)
@@ -224,20 +243,24 @@ def prepare_batch(pdf_dir, output_dir, selected=(), dpi=180, include_observation
         task_paths = {
             "paper_id": paper, "release_version": VERSION, "schema_version": SCHEMA_VERSION,
             "review_contract_version": REVIEW_CONTRACT_VERSION,
+            "visual_contract_version": VISUAL_CONTRACT_VERSION,
             "pdf_read_only": str(pdf), "output_dir": str(folder),
             "schema_dir_read_only": str(PACKAGE / "codebook"),
             "render_manifest": str(folder / "source" / "render_manifest.json"),
             "templates_read_only": str(PACKAGE / "templates"),
             "scripts_read_only": str(PACKAGE / "scripts"),
             "digitization_tool_read_only": str(PACKAGE / "scripts" / "digitize_from_points.py"),
+            "digitization_xy_tool_read_only": str(PACKAGE / "scripts" / "digitize_xy_points.py"),
+            "visual_queue_tool_read_only": str(PACKAGE / "scripts" / "plan_figure_extraction.py"),
+            "visual_contract_instruction": "先逐页查看原图登记visual_page_review与visual_panels，再按真实位置建立visual_value_positions。缺项、空占位、图内印刷数值、正文同口径值、冲突分别处理；范围或定义不同不能替代。均值与误差独立路由。横向剖面/非SD误差用digitize_xy_points.py；该工具输出只是候选，仍须来源、身份、单位及scope核对。不得按现有AO反向生成覆盖清单或把曲线数当观测数。",
             "figure_bundle_read_only": str(folder / "figure_bundle") if frozen_bundle else None,
             "new_figure_bundle_output_dir": None if frozen_bundle else str(folder / "figure_bundle"),
-            "figure_bundle_instruction": ("读取冻结bundle_manifest及工具输出，对照源图、校准、图例和第二读点。按provenance_status区分新数字化与既有源图读点复用；复用不属于本轮独立盲读。按panel_id/series_id/year/outcome/unit匹配后导入核心观测；保留已有印刷均值并关联图中误差，不能另造重复观测。将图形SD精度警示和未辨误差逐项传入结果。不得修改figure_bundle/；来源声明或工具status不是原文核验。"
-                                          if frozen_bundle else "无预制数字化输入；遇到无印刷数字的图，须实际建立校准与读点文件并调用数字化工具。"),
+            "figure_bundle_instruction": ("读取冻结bundle_manifest及工具输出，对照源图、校准、每个面板图例和第二读点。按bundle_format选择旧bar/SD或xy_v1入口；按provenance_status区分新数字化与既有源图读点复用。逐一核对panel/series/context/definition/unit；保留已有印刷均值，误差单独关联，不能另造重复观测。保留精度警示与不可辨误差；不得修改figure_bundle/。来源声明或工具status不是原文核验。"
+                                          if frozen_bundle else "无预制数字化输入；图内清晰印刷数字先抄录核对；真正需读坐标的点才建立校准/逐面板图例/双读文件，选择旧bar-SD或通用XY工具。不能用未报SD阻挡可读均值，也不能伪标SD运行旧工具。"),
             "scope": ("完整登记原codebook结局；纳入农户观察提取，但研究设计分层保留，不能自动作因果或独立随机试验比较"
                       if include_observational else
                       "完整登记原codebook结局；survey仅登记范围与排除理由，本轮不纳入分析"),
-            "mandatory": "打开渲染页图逐页检查，填写证据台账；不得以渲染完成充当视觉核验。不得修改source/、预置figure_bundle/、task_paths.json、task_prompt.md、规则包或源PDF。保留paper_review中的release_version和review_contract_version。无预置bundle时，可用工具在指定new_figure_bundle_output_dir新建本轮数字化证据。不计算效应量。不得写runner保留的validation_after_run.json/execution_result.json；自检报告使用根目录新文件validation_selfcheck01.json。"
+            "mandatory": "打开渲染页图逐页检查，填写证据台账；不得以渲染完成充当视觉核验。不得修改source/、预置figure_bundle/、task_paths.json、task_prompt.md、规则包或源PDF。保留paper_review中的release_version、review_contract_version和visual_contract_version。无预置bundle时，可用工具在指定new_figure_bundle_output_dir新建本轮数字化证据。不计算效应量。不得写runner保留的validation_after_run.json/execution_result.json；自检报告使用根目录新文件validation_selfcheck01.json。"
         }
         write_json_new(folder / "task_paths.json", task_paths)
         prompt = base_prompt + "\n\n## 本次任务的实际路径\n\n" + json.dumps(task_paths, ensure_ascii=False, indent=2) + "\n"
@@ -247,12 +270,15 @@ def prepare_batch(pdf_dir, output_dir, selected=(), dpi=180, include_observation
                          "render_manifest_sha256": sha256(folder / "source" / "render_manifest.json"),
                          "task_prompt_sha256": sha256(folder / "task_prompt.md"),
                          "task_paths_sha256": sha256(folder / "task_paths.json"),
+                         "visual_page_seed_sha256": sha256(folder / "visual_page_review.csv"),
                          "review_contract_version": REVIEW_CONTRACT_VERSION,
+                         "visual_contract_version": VISUAL_CONTRACT_VERSION,
                          "include_observational": include_observational,
                          "figure_bundle": frozen_bundle,
                          "status": "prepared_not_extracted"})
     record = {"schema_version": SCHEMA_VERSION, "release_version": VERSION,
-              "review_contract_version": REVIEW_CONTRACT_VERSION, "created_at_utc": datetime.now(timezone.utc).isoformat(),
+              "review_contract_version": REVIEW_CONTRACT_VERSION, "visual_contract_version": VISUAL_CONTRACT_VERSION,
+              "created_at_utc": datetime.now(timezone.utc).isoformat(),
               "package": str(PACKAGE), "prompt_sha256": sha256(prompt_path),
               "status": "prepared_not_extracted", "papers": prepared, "ignored_files": ignored,
               "include_observational": include_observational,
@@ -278,6 +304,10 @@ def verify_prepared(record, folder, allow_generated=False):
             or review.get("review_contract_version") != REVIEW_CONTRACT_VERSION
             or record.get("review_contract_version") != REVIEW_CONTRACT_VERSION):
         raise ValueError("逐篇提取版本契约与准备快照不一致，不能降级绕过本版检查")
+    if review.get("visual_contract_version") != VISUAL_CONTRACT_VERSION or record.get("visual_contract_version") != VISUAL_CONTRACT_VERSION:
+        raise ValueError("图像逐项覆盖契约与准备快照不一致，不能删除或降级")
+    if not allow_generated and sha256(folder / "visual_page_review.csv") != record.get("visual_page_seed_sha256"):
+        raise ValueError("逐页待审清单已改变，不能覆盖已开始的视觉复核；请另建批次")
     if review.get("include_observational") is not record["include_observational"]:
         raise ValueError("逐篇提取范围与准备时授权范围不一致")
     manifest = json.loads(manifest_path.read_text(encoding="utf-8-sig"))
@@ -326,6 +356,10 @@ def execute_batch(batch, codex="codex", model=None, timeout=1800):
         for data_file in folder.glob("*.csv"):
             if data_file.resolve().parent != folder.resolve():
                 raise ValueError(f"数据文件指向文章目录之外：{data_file}")
+            if data_file.name == "visual_page_review.csv":
+                # Its exact untouched pending rows were verified against the
+                # preparation fingerprint above. Other existing data is barred.
+                continue
             with data_file.open(encoding="utf-8-sig", newline="") as handle:
                 reader = csv.reader(handle)
                 next(reader, None)

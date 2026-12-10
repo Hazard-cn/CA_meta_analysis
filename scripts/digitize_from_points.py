@@ -19,7 +19,7 @@ import uuid
 from path_safety import new_directory
 from graph_precision import compute_precision_records, PRECISION_FIELDS
 
-VERSION = "2.3.1"
+VERSION = "2.4.0"
 POINT_FIELDS = "panel_id,series_id,year,reader_id,x,mean_y,upper_y,lower_y,mean_status,error_status,error_bar_type,notes".split(",")
 VALUE_FIELDS = "point_id,panel_id,series_id,year,crop,outcome,unit,mean_value,sd_value,mean_status,sd_status,first_mean,second_mean,first_sd,second_sd,mean_lower_bound,mean_upper_bound,sd_lower_bound,sd_upper_bound,mean_tolerance,sd_tolerance,source_pdf_page,table_figure_id,error_bar_type,first_reader,independent_reader,notes".split(",")
 
@@ -117,6 +117,8 @@ def read_points(path):
 
 
 def read_one(row, panel):
+    if row.get("error_bar_type") != "SD":
+        raise ValueError("The bar reader requires source-confirmed SD, including direct Python calls")
     value_at = calibration(panel)
     x = finite(row["x"])
     if not 0 <= x < panel["width"]:
@@ -153,6 +155,47 @@ def compute(cal, points, independent_cal=None, independent_points=None):
     if len(panels) != len(cal["panels"]):
         raise ValueError("Duplicate panel IDs")
     others = {p["panel_id"]:p for p in (independent_cal or cal)["panels"]}
+    if len(others) != len((independent_cal or cal)["panels"]) or set(others) != set(panels):
+        raise ValueError("Independent calibration must contain the same unique panels")
+    if independent_cal is not None:
+        for field in ("paper_id", "source_pdf_sha256"):
+            if cal.get(field) != independent_cal.get(field):
+                raise ValueError(f"Independent calibration source differs: {field}")
+        # Recalibration may adjust anchors, never the scientific meaning of a
+        # point, the source image, or the panel-specific legend mapping.
+        for pid, first_panel in panels.items():
+            second_panel = others[pid]
+            for field in ("crop", "outcome", "unit", "source_pdf_page", "table_figure_id", "image", "sha256", "width", "height", "axis_scale"):
+                default = "linear" if field == "axis_scale" else None
+                if first_panel.get(field, default) != second_panel.get(field, default):
+                    raise ValueError(f"Independent panel identity differs: {pid}.{field}")
+            def legends(spec):
+                items = spec.get("legend", [])
+                keys = [item.get("series_id", "") for item in items]
+                if not all(keys) or len(keys) != len(set(keys)):
+                    raise ValueError(f"Duplicate or blank legend series: {pid}")
+                result = {}
+                for item in items:
+                    identity = dict(item)
+                    # Old bundles describe hatch/colour styles in free text.
+                    # Normalize only word order and explicit morphological
+                    # variants; never fuzzy-match labels, treatments or colours.
+                    if isinstance(identity.get("pattern"), str):
+                        words = re.findall(r"[\w]+", identity["pattern"].casefold())
+                        words = ["hatch" if word in {"hatched", "hatching"} else word for word in words]
+                        # Sort only plain style descriptors. Relation/negation
+                        # words retain order (black over white != white over black).
+                        descriptors = {"white", "black", "solid", "unfilled", "horizontal", "vertical", "hatch", "dotted", "dashed", "red", "blue", "green", "gray", "grey", "orange", "yellow", "diagonal"}
+                        identity["pattern"] = sorted(words) if set(words) <= descriptors else words
+                    result[item["series_id"]] = identity
+                return result
+            if legends(first_panel) != legends(second_panel):
+                raise ValueError(f"Independent panel legend mapping differs: {pid}")
+            # Legacy independent calibrations may omit this optional list.
+            # Both readings still have identical keys and are checked against
+            # the first inventory below; a second declared list must agree.
+            if second_panel.get("expected_point_ids") is not None and first_panel.get("expected_point_ids") != second_panel.get("expected_point_ids"):
+                raise ValueError(f"Independent panel expected positions differ: {pid}")
     if independent_points is not None and set(points) != set(independent_points):
         raise ValueError("Independent readings must cover the same semantic keys")
     for pid, panel in panels.items():

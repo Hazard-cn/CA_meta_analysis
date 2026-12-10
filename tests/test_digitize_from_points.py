@@ -1,4 +1,5 @@
 import importlib.util
+import copy
 from pathlib import Path
 import sys
 import unittest
@@ -70,6 +71,50 @@ class DigitizationTests(unittest.TestCase):
     def test_collinear_anchors_rejected(self):
         spec=panel();spec['anchors']=[{'x':10,'y':y,'value':110-y} for y in (10,50,110)]
         with self.assertRaises(ValueError):calibration(spec)
+
+    def test_matching_numbers_do_not_hide_second_reader_unit_or_outcome_swap(self):
+        key=('F1A','A','1991')
+        for field, value in [('unit','percent'),('outcome','SOC_stock'),('crop','wheat'),('table_figure_id','Fig2A')]:
+            with self.subTest(field=field):
+                first={'panels':[panel()]}; second=copy.deepcopy(first)
+                second['panels'][0][field]=value
+                with self.assertRaisesRegex(ValueError,'identity differs'):
+                    compute(first,{key:point()},second,{key:point('reader2')})
+
+    def test_matching_numbers_do_not_hide_second_reader_legend_swap(self):
+        key=('F1A','A','1991'); first={'panels':[panel()]}
+        first['panels'][0]['legend']=[{'series_id':'A','treatment':'NT'}]
+        second=copy.deepcopy(first); second['panels'][0]['legend'][0]['treatment']='CT'
+        with self.assertRaisesRegex(ValueError,'legend mapping differs'):
+            compute(first,{key:point()},second,{key:point('reader2')})
+
+    def test_missing_or_duplicate_independent_panel_rejected(self):
+        key=('F1A','A','1991'); first={'panels':[panel()]}
+        for second in [{'panels':[]},{'panels':[panel(),panel()]}]:
+            with self.assertRaisesRegex(ValueError,'same unique panels'):
+                compute(first,{key:point()},second,{key:point('reader2')})
+
+    def test_style_word_order_is_compatible_but_colour_swap_is_not(self):
+        key=('F1A','A','1991'); first={'panels':[panel()]}
+        first['panels'][0]['legend']=[{'series_id':'A','label':'NT','pattern':'white horizontal hatch'}]
+        second=copy.deepcopy(first)
+        second['panels'][0]['legend'][0]['pattern']='horizontal hatching white'
+        self.assertEqual(compute(first,{key:point()},second,{key:point('reader2')})[0]['mean_status'],'cross_read_agree')
+        second['panels'][0]['legend'][0]['pattern']='black horizontal hatch'
+        with self.assertRaises(ValueError):compute(first,{key:point()},second,{key:point('reader2')})
+
+    def test_relation_words_in_pattern_cannot_be_reordered(self):
+        key=('F1A','A','1991'); first={'panels':[panel()]}
+        first['panels'][0]['legend']=[{'series_id':'A','label':'NT','pattern':'black over white'}]
+        second=copy.deepcopy(first); second['panels'][0]['legend'][0]['pattern']='white over black'
+        with self.assertRaises(ValueError):compute(first,{key:point()},second,{key:point('reader2')})
+
+    def test_python_api_cannot_relabel_se_as_sd(self):
+        row=point();row['error_bar_type']='SE'
+        with self.assertRaisesRegex(ValueError,'source-confirmed SD'):read_one(row,panel())
+        key=('F1A','A','1991');other=point('reader2');other['error_bar_type']='SE'
+        with self.assertRaisesRegex(ValueError,'source-confirmed SD'):
+            compute({'panels':[panel()]},{key:row},{'panels':[panel()]},{key:other})
 
 
 if __name__=='__main__':unittest.main()

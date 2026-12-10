@@ -18,6 +18,7 @@ from decimal import Decimal
 from pathlib import Path
 from path_safety import check_output_location, new_file
 from source_result_contract import REVIEW_CONTRACT_VERSION, contract_required, validate_result_contract
+from visual_extraction_contract import VISUAL_CONTRACT_VERSION, visual_contract_required, validate_visual_contract
 
 from evidence_contract import (
     COVERAGE_STATUSES, DESIGN_SETTINGS, METADATA_EXTRA_FIELDS, METADATA_FIELDS, OBS_ENUMS, SCOPE_TYPES,
@@ -375,6 +376,7 @@ def validate_paper(folder: Path, schema_dir: Path | None = None) -> dict:
             errors.extend(marker_issues)
             run_markers.append(marker)
     result_contract_applied = contract_required(initial_review, run_markers)
+    visual_contract_applied = visual_contract_required(initial_review, run_markers)
     include_observational = initial_review.get("include_observational") is True
     data: dict[str, list[dict[str, str]]] = {}
     for table in TABLES:
@@ -423,6 +425,9 @@ def validate_paper(folder: Path, schema_dir: Path | None = None) -> dict:
         if header != expected:
             errors.append(f"{table}.csv: sidecar header differs from v{SCHEMA_VERSION} contract")
         sidecars[table] = rows
+    visual = validate_visual_contract(folder, data, sidecars, initial_review,
+                                     visual_contract_applied, errors, blockers, warnings, check_file)
+    generic_observations = visual["generic_observation_ids"]
     scopes = sidecars["arm_scopes"]
     errors.extend(validate_relations(data, scopes))
     validate_values(data, schema_dir, errors, blockers, warnings, sidecars["observation_evidence"])
@@ -490,6 +495,8 @@ def validate_paper(folder: Path, schema_dir: Path | None = None) -> dict:
         if reason == "figure_not_digitized" and row.get("missing_reason") != "not_extractable":
             errors.append(f"{oid}: figure_not_digitized must map to v1.7 not_extractable")
         source_kind = ev.get("source_kind")
+        if source_kind == "figure_reference":
+            errors.append(f"{oid}: figure_reference is inventory-only and cannot be an observation mean source")
         if source_kind == "figure_pending":
             blockers.append(f"{oid}: figure digitization pending")
             if mean:
@@ -500,7 +507,7 @@ def validate_paper(folder: Path, schema_dir: Path | None = None) -> dict:
             errors.append(f"{oid}: figure observation requires an explicit figure evidence category")
         if row.get("extraction_method") == "digitized_figure" and source_kind != "figure_digitized":
             errors.append(f"{oid}: digitized_figure method requires figure_digitized evidence")
-        if source_kind == "figure_digitized" and (not ev.get("digitization_id") or row.get("extraction_method") != "digitized_figure"):
+        if source_kind == "figure_digitized" and ((not ev.get("digitization_id") and oid not in generic_observations) or row.get("extraction_method") != "digitized_figure"):
             blockers.append(f"{oid}: digitized figure needs digitization_id and digitized_figure method")
         if source_kind == "figure_printed" and not mean:
             blockers.append(f"{oid}: printed figure number has not been transcribed")
@@ -540,7 +547,7 @@ def validate_paper(folder: Path, schema_dir: Path | None = None) -> dict:
     inventory_counts = Counter(row.get("source_id", "") for row in inventory)
     source_links = sidecars["observation_source_links"]
     source_link_counts = Counter((row.get("source_id", ""), row.get("arm_observation_id", "")) for row in source_links)
-    corroborating_pairs: set[tuple[str, str]] = set()
+    corroborating_pairs: set[tuple[str, str]] = set(visual["secondary_pairs"])
     for link in source_links:
         sid, oid = link.get("source_id", ""), link.get("arm_observation_id", "")
         label = f"source link {sid}/{oid}"
@@ -611,6 +618,7 @@ def validate_paper(folder: Path, schema_dir: Path | None = None) -> dict:
             oid in obs and is_secondary_sd_source(entry, oid)
             for oid in split_ids(entry.get("arm_observation_ids", "")))
     }
+    secondary_uncertainty_sources.update(visual["uncertainty_only_source_ids"])
     corroborating_pairs.update(validate_result_contract(
         folder, data, sidecars, initial_review, result_contract_applied,
         errors, blockers, warnings, check_file, secondary_uncertainty_sources))
@@ -626,6 +634,8 @@ def validate_paper(folder: Path, schema_dir: Path | None = None) -> dict:
             errors.append(f"{sid}: inventory paper_id mismatch")
         if entry.get("source_kind") not in SOURCE_KINDS:
             errors.append(f"{sid}: invalid inventory source_kind")
+        if entry.get("source_kind") == "figure_reference" and sid not in visual["uncertainty_only_source_ids"]:
+            blockers.append(f"{sid}: figure_reference requires reconciled visual text_table_direct positions")
         if entry.get("in_scope") not in {"yes", "no"}:
             errors.append(f"{sid}: in_scope must be yes/no")
         if entry.get("coverage_status") not in COVERAGE_STATUSES:
@@ -697,7 +707,7 @@ def validate_paper(folder: Path, schema_dir: Path | None = None) -> dict:
     for ev in evidences:
         # A text/table mean may have its SD read from a graph. Keep its mean source
         # category and still enforce the linked digitization's full evidence gate.
-        if ev.get("source_kind") == "figure_digitized" or ev.get("digitization_id"):
+        if (ev.get("source_kind") == "figure_digitized" or ev.get("digitization_id")) and ev.get("arm_observation_id") not in generic_observations:
             record = digit_map.get(ev.get("digitization_id", ""))
             if record is None or ev.get("arm_observation_id") not in split_ids(record.get("arm_observation_ids", "")):
                 blockers.append(f"{ev.get('arm_observation_id')}: no matching digitization log")
@@ -992,6 +1002,8 @@ def validate_paper(folder: Path, schema_dir: Path | None = None) -> dict:
     return {
         "schema_version": SCHEMA_VERSION, "release_version": RELEASE_VERSION, "paper_id": folder.name, "input_dir": str(folder),
         "review_contract_version": REVIEW_CONTRACT_VERSION if result_contract_applied else "legacy_not_applied",
+        "visual_contract_version": VISUAL_CONTRACT_VERSION if visual_contract_applied else "legacy_not_applied",
+        "visual_counts": visual["counts"],
         "row_counts": {table: len(rows) for table, rows in data.items()},
         "errors": errors, "blockers": blockers, "warnings": warnings,
         "structure_valid": not errors,
