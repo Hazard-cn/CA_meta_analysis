@@ -1,4 +1,4 @@
-"""CA screening v2: prepare -> title/abstract -> full text -> optional extraction handoff."""
+"""CA screening v2.2: provisional first-round retention and model-led full-text screening."""
 from __future__ import annotations
 
 import argparse
@@ -119,7 +119,7 @@ def verify_run(folder):
 
 
 def prepare_same_sample(baseline_dir, output_dir):
-    """Reuse only identities and source packets, never previous model decisions."""
+    """Keep PDF identities; rebuild bounded abstracts without reusing old decisions."""
     baseline_dir = Path(baseline_dir).resolve()
     old = read(baseline_dir / 'run_manifest.json')
     config = read(PACKAGE / 'config.json')
@@ -133,7 +133,14 @@ def prepare_same_sample(baseline_dir, output_dir):
     selected = []
     for original in old['papers']:
         row = dict(original)
-        packet = check_metadata_quality(read(baseline_dir / 'papers' / row['paper_id'] / 'metadata.json'))
+        try:
+            packet = metadata(row)
+            row['metadata_error'] = ''
+        except Exception as exc:
+            packet = {'paper_id': row['paper_id'], 'stage': 'title_abstract', 'sources': [],
+                      'complete': False, 'limitations': [type(exc).__name__], 'images': []}
+            row['metadata_error'] = type(exc).__name__
+        row['title'] = next((x['text'] for x in packet['sources'] if x['source_id'] == 'title'), '')
         dest = output / 'papers' / row['paper_id'] / 'metadata.json'
         write_new(dest, packet)
         row['metadata_sha256'] = sha256(dest)
@@ -141,10 +148,11 @@ def prepare_same_sample(baseline_dir, output_dir):
     manifest = {**old, 'created_utc': utc(), 'config': config, 'papers': selected,
                 'package_sha256': package_hashes(), 'baseline_run': str(baseline_dir),
                 'baseline_manifest_sha256': sha256(baseline_dir / 'run_manifest.json'),
-                'comparison_design': 'identical_PDFs_and_metadata_content; readability_annotations_added; fresh_model_calls'}
+                'comparison_design': 'identical_PDFs; v2.2_bounded_metadata_rebuilt; no_prior_decisions_reused'}
     write_new(output / 'run_manifest.json', manifest)
     shutil.copyfile(baseline_dir / 'inventory.csv', output / 'inventory.csv')
-    shutil.copyfile(baseline_dir / 'sample.csv', output / 'sample.csv')
+    csv_new(output / 'sample.csv', selected, ['paper_id', 'relative_path', 'stratum', 'bytes', 'pdf_path',
+            'pdf_sha256', 'duplicate_of', 'title', 'metadata_error'])
     return output
 
 
@@ -202,10 +210,13 @@ def stage_wave(folder, rows_packets, client, system, workers, retry_failed):
             print(f"{index}/{len(futures)} {futures[future]} {label}", flush=True)
 
 
-def run(folder, workers=6, retry_failed=False, client=None):
+def run(folder, workers=6, retry_failed=False, client=None, through_stage=None):
     folder = Path(folder).resolve()
     manifest = verify_run(folder)
     config = manifest["config"]
+    through_stage = through_stage or config.get('default_through_stage', 'full_text')
+    if through_stage not in {'title_abstract', 'full_text'}:
+        raise ValueError('未知筛选终点')
     client = client or DeepSeekClient(config)
     system = (PACKAGE / "prompts/screening.md").read_text(encoding="utf-8")
     system += "\n冻结的目标范围配置：\n" + (PACKAGE / "frozen_analysis_scope.json").read_text(encoding="utf-8")
@@ -222,7 +233,7 @@ def run(folder, workers=6, retry_failed=False, client=None):
         print(f"title_abstract stage: {len(ta_packets)} papers; workers={workers}", flush=True)
         stage_wave(folder, ta_packets, client, system, workers, retry_failed)
         ft_packets = []
-        for r in unique:
+        for r in unique if through_stage == 'full_text' else []:
             ta = latest(folder, r["paper_id"], "title_abstract")
             if not ta or ta["status"] != "complete" or ta["decision"]["decision"] == "exclude":
                 continue
@@ -235,35 +246,57 @@ def run(folder, workers=6, retry_failed=False, client=None):
                 packet = {"paper_id": r["paper_id"], "stage": "full_text", "complete": False,
                           "sources": [], "images": [], "limitations": [type(exc).__name__]}
             ft_packets.append((r, packet))
-        print(f"full_text stage: {len(ft_packets)} papers", flush=True)
-        stage_wave(folder, ft_packets, client, system, workers, retry_failed)
+        if through_stage == 'full_text':
+            print(f"full_text stage: {len(ft_packets)} papers", flush=True)
+            stage_wave(folder, ft_packets, client, system, workers, retry_failed)
         verify_run(folder)
         session_dir = folder / "sessions" / datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S%f")
         write_new(session_dir / "session.json", {"started_utc": started, "finished_utc": utc(),
-                  "wall_seconds": round(time.monotonic() - start, 3), "workers": workers})
-        return summarize(folder)
+                  "wall_seconds": round(time.monotonic() - start, 3), "workers": workers,
+                  "through_stage": through_stage})
+        return summarize(folder, through_stage)
     finally:
         lock.unlink(missing_ok=True)
 
 
-def summarize(folder):
+def completed_through_stage(folder, manifest=None):
+    manifest = manifest or read(Path(folder) / 'run_manifest.json')
+    sessions = sorted((Path(folder) / 'sessions').glob('*/session.json'))
+    return (read(sessions[-1]).get('through_stage', 'full_text') if sessions
+            else manifest['config'].get('default_through_stage', 'full_text'))
+
+
+def summarize(folder, through_stage=None):
     folder = Path(folder)
     manifest = read(folder / "run_manifest.json")
+    through_stage = through_stage or completed_through_stage(folder, manifest)
     records, usage_records = [], []
     for row in manifest["papers"]:
         ta = latest(folder, row["paper_id"], "title_abstract")
-        ft = latest(folder, row["paper_id"], "full_text")
+        ft = latest(folder, row["paper_id"], "full_text") if through_stage == 'full_text' else None
         td = ta.get("decision") if ta else None
         fd = ft.get("decision") if ft else None
-        state = "duplicate_pdf_in_sample" if row["duplicate_of"] else route(td, fd)
+        state = "duplicate_pdf_in_sample" if row["duplicate_of"] else route(td, fd, through_stage)
         if not row["duplicate_of"] and ((ta and ta["status"] != "complete") or (ft and ft["status"] != "complete")):
             state = "pending_retry"
         decision = fd or td or {}
+        initial = ('duplicate' if row['duplicate_of'] else 'pending' if not td or ta['status'] != 'complete'
+                   else 'exclude' if td['decision'] == 'exclude' else 'retain')
+        initial_label = ('排除' if initial == 'exclude' else '暂时保留' if initial == 'retain' and td['decision'] == 'uncertain'
+                         else '候选保留' if initial == 'retain' else '重复PDF' if initial == 'duplicate' else '待运行或重试')
         records.append({**row, "title_abstract_decision": td.get("decision", "") if td else "",
             "title_abstract_primary_reason": td.get("primary_reason", "") if td else "",
             "full_text_decision": fd.get("decision", "") if fd else "",
             "full_text_primary_reason": fd.get("primary_reason", "") if fd else "",
             "study_type": decision.get("study_type", "unclear"), "screening_status": state,
+            "initial_screening_action": initial, "initial_screening_label": initial_label,
+            "title_abstract_model_decision": td.get('model_decision', td.get('decision', '')) if td else '',
+            "full_text_model_decision": fd.get('model_decision', fd.get('decision', '')) if fd else '',
+            "screening_decision": decision.get('decision', ''),
+            "evidence_audit_status": decision.get('evidence_audit_status', ''),
+            "model_assessment_accepted": decision.get('model_assessment_accepted', False),
+            "blocking_flags": json.dumps(decision.get('blocking_flags', []), ensure_ascii=False),
+            "warning_flags": json.dumps(decision.get('warning_flags', []), ensure_ascii=False),
             "rationale": decision.get("rationale", ""), "uncertainties": json.dumps(decision.get("uncertainties", []), ensure_ascii=False),
             "source_accuracy_verified": False, "analysis_ready": False})
     for path in sorted((folder / "papers").glob("*/*/attempt_*/result.json")):
@@ -286,10 +319,16 @@ def summarize(folder):
     sessions = [read(p) for p in (folder / "sessions").glob("*/session.json")]
     statuses = Counter(r["screening_status"] for r in records)
     retained = [r for r in records if r["screening_status"].startswith("retained")]
+    initial_retained = [r for r in records if r['initial_screening_action'] == 'retain']
     summary = {"version": manifest["config"]["version"], "generated_utc": utc(),
         "library_pdf_count": manifest["library_pdf_count"], "sample_size": len(records),
         "sample_unique_pdf_count": manifest["sample_unique_sha256"], "sampling": manifest["sampling"],
+        "through_stage": through_stage,
         "statuses": dict(statuses), "retained_by_study_type": dict(Counter(r["study_type"] for r in retained)),
+        "initial_screening_actions": dict(Counter(r['initial_screening_action'] for r in records)),
+        "initial_screening_labels": dict(Counter(r['initial_screening_label'] for r in records)),
+        "exclusions_with_unresolved_quote_audit": sum(r['screening_decision'] == 'exclude' and
+            'model_exclusion_kept_quote_audit_unresolved' in r['warning_flags'] for r in records),
         "title_abstract_decisions": dict(Counter(r["title_abstract_decision"] or "not_run" for r in records)),
         "full_text_decisions": dict(Counter(r["full_text_decision"] or "not_run" for r in records)),
         "model_requests": len(usage_records), "usage_missing_requests": sum(not r.get("usage_available") for r in usage_records),
@@ -297,7 +336,7 @@ def summarize(folder):
         "request_seconds_median": round(statistics.median(durations), 3) if durations else None,
         "wall_seconds": round(sum(s["wall_seconds"] for s in sessions), 3),
         "source_accuracy_verified": False, "analysis_ready": False,
-        "interpretation": "100篇速度与用量试跑；自动筛选保留数不是最终meta纳入数；survey单列；未逐篇人工认证。"}
+        "interpretation": "初筛uncertain暂留；可完成两轮；模型范围判断与引文定位审核分开。保留不是正式Meta纳入，survey单列，未逐篇人工认证。"}
     stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S%f")
     target = folder / "summaries" / stamp
     target.mkdir(parents=True, exist_ok=False)
@@ -306,12 +345,19 @@ def summarize(folder):
     fields = ["paper_id", "relative_path", "title", "stratum", "pdf_path", "pdf_sha256", "duplicate_of",
               "title_abstract_decision", "title_abstract_primary_reason", "full_text_decision", "full_text_primary_reason",
               "study_type", "screening_status", "rationale", "uncertainties", "source_accuracy_verified", "analysis_ready"]
+    fields += ['initial_screening_action', 'initial_screening_label', 'title_abstract_model_decision',
+               'full_text_model_decision', 'screening_decision', 'evidence_audit_status',
+               'model_assessment_accepted', 'blocking_flags', 'warning_flags']
     csv_new(target / "screening.csv", records, fields)
-    write_new(target / "extraction_queue.json", {"records": [r for r in retained if r["study_type"] != "survey"],
-              "survey_records": [r for r in retained if r["study_type"] == "survey"],
-              "note": "survey保留但不自动送入旧版仅干预试验提取；旧比较/分级规则不变。"})
+    write_new(target / 'initial_retained.json', {'records': initial_retained,
+              'note': '第一轮include与uncertain均保留；内含后续全文状态，不能将此清单当最终纳入。'})
+    extraction_retained = retained if through_stage == 'full_text' else []
+    write_new(target / "extraction_queue.json", {"records": [r for r in extraction_retained if r["study_type"] != "survey"],
+              "survey_records": [r for r in extraction_retained if r["study_type"] == "survey"],
+              "note": "只完成第一轮时提取队列为空；survey不自动交给旧版仅干预试验提取。"})
     with (target / "运行摘要.md").open("x", encoding="utf-8") as f:
-        f.write(f"# 筛选 v2 试跑\n\n范围：{len(records)} / {manifest['library_pdf_count']} 份 PDF。\n\n")
+        f.write(f"# 筛选 v2.2\n\n范围：{len(records)} / {manifest['library_pdf_count']} 份 PDF。完成到：{through_stage}。\n\n")
+        f.write(f"第一轮：{json.dumps(summary['initial_screening_labels'], ensure_ascii=False)}。\n\n")
         f.write(f"筛选状态：{json.dumps(dict(statuses), ensure_ascii=False)}。\n\n")
         f.write(f"保留类型：{json.dumps(summary['retained_by_study_type'], ensure_ascii=False)}。\n\n")
         f.write(f"模型请求 {len(usage_records)} 次，运行墙钟 {summary['wall_seconds']} 秒。\n\n")
@@ -337,6 +383,8 @@ def main():
     execute.add_argument("--run-dir", required=True, type=Path)
     execute.add_argument("--workers", type=int, default=6)
     execute.add_argument("--retry-failed", action="store_true", help="显式重试失败或中断阶段，可能再次计费")
+    execute.add_argument('--through-stage', choices=['title_abstract', 'full_text'],
+                         help='默认完成两轮；title_abstract只做第一轮并保留所有待定')
     execute.add_argument("--prepare-extraction", action="store_true", help="筛选后衔接原v3.1提取准备，不执行提取模型")
     execute.add_argument("--extraction-output", type=Path)
     report = sub.add_parser("summary")
@@ -351,7 +399,9 @@ def main():
             p.error("workers must be between 1 and 16")
         if args.prepare_extraction and not args.extraction_output:
             p.error("--prepare-extraction requires --extraction-output")
-        summary = run(args.run_dir, args.workers, args.retry_failed)
+        if args.prepare_extraction and args.through_stage == 'title_abstract':
+            p.error('仅第一轮初筛不能直接准备提取；先完成full_text')
+        summary = run(args.run_dir, args.workers, args.retry_failed, through_stage=args.through_stage)
         if args.prepare_extraction:
             from extraction_bridge import prepare_extraction
             prepare_extraction(args.run_dir, args.extraction_output, summary)

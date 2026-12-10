@@ -33,6 +33,7 @@ def packet(stage="full_text", complete=True):
 def answer(stage="full_text", decision="exclude", reason="E13", kind="other"):
     return {"paper_id": "S001", "stage": stage, "decision": decision, "primary_reason": reason,
             "study_type": kind, "rationale": "来源明确说明研究类型", "uncertainties": [],
+            "initial_assessment": {"direct_comparison": "absent", "target_outcome_scope": "clearly_outside"},
             "evidence": [{"source_id": "p0001", "quote": "This review summarizes published tillage experiments.", "role": "decisive", "supports_reason": True}]}
 
 
@@ -51,6 +52,7 @@ class FakeClient:
         a = {"paper_id": p["paper_id"], "stage": p["stage"], "decision": dec,
              "primary_reason": ("TA06" if p["stage"] == "title_abstract" else "E13") if dec == "exclude" else "",
              "study_type": self.kind, "rationale": "合成筛选结果，仅用于路由测试", "uncertainties": [],
+             "initial_assessment": {"direct_comparison": "absent" if dec == "exclude" else "unclear", "target_outcome_scope": "unclear"},
              "evidence": [{"source_id": src["source_id"], "quote": src["text"], "role": "decisive", "supports_reason": True}]}
         return json.dumps(a), {"request_model": "deepseek-flash", "response_model": "deepseek-flash",
              "duration_seconds": 1.0, "usage_available": True,
@@ -64,15 +66,16 @@ def test_ta_supported_exclusion(code):
     assert out["analysis_ready"] is False
 
 
-@pytest.mark.parametrize("code", ["E03", "E07", "E08", "E09", "E10", "E11", "E14", "TA09", "made_up"])
+@pytest.mark.parametrize("code", ["E03", "E07", "E08", "E09", "E10", "E11", "E14", "TA99", "made_up"])
 def test_unsupported_or_unconfirmed_exclusion_is_uncertain(code):
     assert validate_decision(answer(reason=code), packet())["decision"] == "uncertain"
 
 
 @pytest.mark.parametrize("code", ["E01", "E02", "E03", "E12"])
 @pytest.mark.parametrize("kind", ["survey", "mixed"])
-def test_survey_retained(code, kind):
-    assert validate_decision(answer(reason=code, kind=kind), packet())["decision"] == "uncertain"
+def test_survey_label_does_not_block_supported_exclusion(code, kind):
+    expected = "uncertain" if code == "E03" else "exclude"
+    assert validate_decision(answer(reason=code, kind=kind), packet())["decision"] == expected
 
 
 def test_unmatched_quote_and_partial_input_never_exclude():

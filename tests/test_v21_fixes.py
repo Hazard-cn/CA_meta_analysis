@@ -72,8 +72,9 @@ def test_stage_local_catalog_and_other_reason_remains_pending():
 
 @pytest.mark.parametrize('reason', ['E17','TA04','TA07','E02','E12'])
 @pytest.mark.parametrize('kind', ['survey','mixed'])
-def test_survey_protection_including_normalized_codes(reason, kind):
-    assert validate_decision(answer(reason=reason,kind=kind),packet())['decision'] == 'uncertain'
+def test_survey_label_is_not_an_exemption_from_actual_comparison(reason, kind):
+    expected = 'uncertain' if reason == 'TA07' else 'exclude'
+    assert validate_decision(answer(reason=reason,kind=kind),packet())['decision'] == expected
 
 
 def test_unreadable_text_cannot_support_exclusion():
@@ -109,8 +110,8 @@ def test_same_sample_keeps_ids_hashes_and_no_old_decisions(tmp_path):
     assert len(fresh.calls)==4
 
 
-def test_scientific_prompt_block_unchanged():
-    baseline = app.PACKAGE.parent/'CA_meta_screening_v2/prompts/screening.md'
+def test_frozen_outcomes_and_legacy_extractor_preserved():
+    baseline = app.PACKAGE.parent/'CA_meta_screening_v2_1/frozen_analysis_scope.json'
     if not baseline.is_file(): pytest.skip('Independent distribution without baseline')
-    def scope(p): return p.read_text(encoding='utf-8').split('## 沿用的范围')[1].split('## 两阶段边界')[0]
-    assert scope(baseline) == scope(app.PACKAGE/'prompts/screening.md')
+    assert baseline.read_bytes() == (app.PACKAGE/'frozen_analysis_scope.json').read_bytes()
+    assert (baseline.parent/'legacy_manifest.json').read_bytes() == (app.PACKAGE/'legacy_manifest.json').read_bytes()

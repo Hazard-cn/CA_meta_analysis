@@ -50,11 +50,32 @@ def text_quality(text):
 
 
 def check_metadata_quality(packet):
-    packet['text_quality'] = text_quality('\n'.join(x['text'] for x in packet['sources']))
-    if packet['text_quality']['suspect']:
+    for source in packet['sources']:
+        source['text_quality'] = text_quality(source['text'])
+        source['text_usable'] = not source['text_quality']['suspect']
+    scientific = [x for x in packet['sources'] if x['source_id'] != 'publication_metadata']
+    packet['text_quality'] = text_quality('\n'.join(x['text'] for x in scientific))
+    if packet['text_quality']['suspect'] or any(not x['text_usable'] for x in scientific):
         packet['complete'] = False
-        packet['limitations'] = sorted(set(packet['limitations'] + ['unreadable_metadata_use_fulltext_images']))
+        packet['limitations'] = sorted(set(packet['limitations'] + ['unreadable_metadata_provisionally_retain']))
     return packet
+
+
+ABSTRACT_START = re.compile(r'(?im)^\s*(?:a\s*b\s*s\s*t\s*r\s*a\s*c\s*t|summary|摘要)\s*[:：]?\s*')
+ABSTRACT_END = re.compile(r'(?im)^\s*(?:(?:\d+[.\s]+)?(?:introduction|background)\b|key\s*words?\b|关键词|引言|©|copyright\b)')
+
+
+def bounded_abstract(text):
+    """Do not silently use body text when the abstract end cannot be located."""
+    start = ABSTRACT_START.search(text)
+    if not start:
+        return '', 'abstract_heading_not_found'
+    tail = text[start.end():]
+    stop = ABSTRACT_END.search(tail)
+    if not stop or stop.start() > 12000:
+        return '', 'abstract_end_not_confirmed'
+    abstract = normal(tail[:stop.start()])
+    return (abstract, '') if abstract else ('', 'abstract_empty')
 
 
 def inventory(root):
@@ -92,30 +113,31 @@ def metadata(row):
     """Only first two pages; an uncertain boundary never becomes absence evidence."""
     p = Path(row["pdf_path"])
     units, full, title_parts = [], [], []
+    publication = ''
     with fitz.open(p) as doc:
         if doc.needs_pass:
             raise ValueError("encrypted_pdf")
         for i in range(min(2, len(doc))):
             page = doc[i]
-            text = page.get_text(sort=True)
+            # Native PDF block order avoids vertical interleaving of two columns.
+            text = page.get_text(sort=False)
             full.append(text)
             if i == 0:
+                lines = [line for block in page.get_text('dict')['blocks'] for line in block.get('lines', [])]
+                abstract_y = next((line['bbox'][1] for line in lines
+                    if ABSTRACT_START.match(' '.join(s['text'] for s in line['spans']).strip())), page.rect.height * .55)
+                publication = normal(page.get_text(clip=fitz.Rect(0, 0, page.rect.width,
+                    min(abstract_y, page.rect.height * .3)), sort=False))
                 for block in page.get_text("dict")["blocks"]:
                     for line in block.get("lines", []):
                         raw = " ".join(s["text"] for s in line["spans"]).strip()
-                        if len(raw) > 5 and line["bbox"][1] < page.rect.height * .55:
+                        if len(raw) > 5 and line["bbox"][1] < abstract_y:
                             size = max(s["size"] for s in line["spans"])
                             if not re.search(r"journal|www\.|https?://|contents|elsevier|springer|wiley", raw, re.I):
                                 title_parts.append((size, line["bbox"][1], raw))
         page_count = len(doc)
     text = "\n".join(full)
-    # Explicit abstract heading, including letter-spaced PDF headings.
-    start = re.search(r"(?im)^\s*(?:a\s*b\s*s\s*t\s*r\s*a\s*c\s*t|summary|摘要)\s*[:：]?\s*", text)
-    abstract = ""
-    if start:
-        tail = text[start.end():]
-        stop = re.search(r"(?im)^\s*(?:(?:\d+[.\s]+)?(?:introduction|background)|key\s*words?\s*[:：]|关键词|引言)\b", tail)
-        abstract = normal(tail[:stop.start()] if stop else tail[:6000])
+    abstract, boundary_problem = bounded_abstract(text)
     if title_parts:
         largest = max(x[0] for x in title_parts)
         title = normal(" ".join(x[2] for x in sorted(title_parts, key=lambda x: x[1]) if x[0] >= largest * .93))
@@ -126,10 +148,14 @@ def metadata(row):
     for name, value in values.items():
         if value:
             units.append({"source_id": name, "text": value, "physical_pages": list(range(1, min(2, page_count) + 1))})
+    if publication:
+        units.append({'source_id': 'publication_metadata', 'text': publication, 'physical_pages': [1],
+                      'allowed_use': 'publication_type_only'})
     return check_metadata_quality({"paper_id": row["paper_id"], "stage": "title_abstract", "sources": units,
-            "complete": bool(title and abstract), "metadata_method": "explicit_heading_and_font_heuristic_unreviewed",
+            "complete": bool(title and abstract), "metadata_method": "bounded_abstract_native_block_order_unreviewed",
+            "abstract_boundary_confirmed": bool(abstract),
             "filename_hint": re.sub(r"^\d{4}\s+", "", p.stem), "pdf_page_count": page_count,
-            "limitations": [] if title and abstract else ["title_or_abstract_not_located"], "images": []})
+            "limitations": ([boundary_problem] if boundary_problem else []) + ([] if title else ['title_not_located']), "images": []})
 
 
 def fulltext(row, config):
@@ -139,7 +165,7 @@ def fulltext(row, config):
     with fitz.open(row["pdf_path"]) as doc:
         if doc.needs_pass:
             raise ValueError("encrypted_pdf")
-        page_texts = [page.get_text(sort=True) for page in doc]
+        page_texts = [page.get_text(sort=False) for page in doc]
         document_suspect = sum(text_quality(t)['suspect'] for t in page_texts) >= max(2, len(doc) / 2)
         for i, page in enumerate(doc, 1):
             raw = page_texts[i - 1]

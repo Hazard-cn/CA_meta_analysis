@@ -9,7 +9,7 @@ import subprocess
 import sys
 
 from decisions import route
-from screening_v2 import PACKAGE, read, write_new, csv_new, verify_run, latest, output_guard
+from screening_v2 import PACKAGE, read, write_new, csv_new, verify_run, latest, output_guard, completed_through_stage
 from sources import sha256
 
 
@@ -24,6 +24,8 @@ def verify_release(release):
 
 def accepted_rows(folder, manifest):
     accepted, survey = [], []
+    if completed_through_stage(folder, manifest) != 'full_text':
+        return accepted, survey
     for row in manifest["papers"]:
         if row["duplicate_of"]:
             continue
@@ -41,6 +43,8 @@ def accepted_rows(folder, manifest):
 def prepare_extraction(run_dir, output_dir, summary_dir=None, release_override=None, runner=subprocess.run):
     folder = Path(run_dir).resolve()
     manifest = verify_run(folder)
+    if completed_through_stage(folder, manifest) != 'full_text':
+        raise ValueError('当前仅完成第一轮初筛，尚不能衔接数据提取')
     release = verify_release(release_override or manifest["config"]["extraction_release"])
     accepted, survey = accepted_rows(folder, manifest)
     output = output_guard(output_dir, [folder, manifest["source_root"], PACKAGE, release])

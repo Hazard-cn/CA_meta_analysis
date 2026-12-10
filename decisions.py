@@ -1,4 +1,4 @@
-"""Traceable decisive evidence gates; ancillary warnings do not veto decisions."""
+"""Model-led eligibility decisions with separate, non-certifying source audits."""
 from __future__ import annotations
 import json
 import re
@@ -6,6 +6,28 @@ from sources import normal
 from reasons import DEFER, normalize_reason
 
 TYPES = {'field_experiment', 'survey', 'mixed', 'other', 'unclear'}
+
+
+def available_evidence(item, packet, reason):
+    """Source existence/readability, not an independent scientific judgement."""
+    sid = item.get('located_source_id') or item.get('source_id')
+    if packet['stage'] == 'title_abstract' and sid == 'publication_metadata' and reason != 'TA08':
+        return False
+    text = any(s['source_id'] == sid and s.get('text_usable', True) and s.get('text', '').strip()
+               for s in packet['sources'])
+    image = any(s['source_id'] == sid for s in packet.get('images', []))
+    return text or image
+
+
+def model_assessment_supported(obj, evidence, packet, reason):
+    """Accept explicit source-based synthesis; quote matching is a separate audit."""
+    return (obj.get('decision_basis') in {'explicit_disqualifier', 'scope_synthesis'}
+            and obj.get('eligible_subcomparison') == 'absent'
+            and isinstance(obj.get('scope_explanation'), str) and bool(obj['scope_explanation'].strip())
+            and any(available_evidence(e, packet, reason)
+                    and isinstance(e.get('support_explanation'), str) and bool(e['support_explanation'].strip())
+                    and (e.get('quote', '').strip() or str(e.get('location', '')).strip())
+                    for e in evidence))
 
 
 def quote_form(text):
@@ -73,20 +95,53 @@ def validate_decision(raw, packet):
     requested = obj['decision']
     decision, original_reason = requested, obj['primary_reason']
     reason, supported = normalize_reason(original_reason, packet['stage'])
+    model_supported, traced = False, False
     if requested == 'exclude':
-        if reason != original_reason:
+        decisive = [e for e in evidence if e.get('role') == 'decisive' and e.get('supports_reason') is True]
+        model_supported = model_assessment_supported(obj, decisive, packet, reason)
+        if not supported and reason not in DEFER and model_supported:
+            reason = 'TA10' if packet['stage'] == 'title_abstract' else 'E20'
+            supported = True
+            warnings.append('model_reason_recorded_as_other_explicit_exclusion')
+        if reason != original_reason and 'model_reason_recorded_as_other_explicit_exclusion' not in warnings:
             warnings.append('equivalent_stage_code_normalized')
         if not supported:
             blockers.append('unsupported_exclusion_code')
         if reason in DEFER:
             blockers.append('exclusion_requires_further_evidence')
-        decisive = [e for e in evidence if e.get('role') == 'decisive' and e.get('supports_reason') is True]
-        if not any(e['text_location_verified'] for e in decisive):
-            blockers.append('exclusion_without_traceable_decisive_quote')
+        traced = any(e['text_location_verified'] and available_evidence(e, packet, reason) for e in decisive)
+        if not traced and not model_supported:
+            blockers.append('exclusion_without_accessible_source_basis')
+        elif not traced:
+            warnings.append('model_exclusion_kept_quote_audit_unresolved')
+        if reason in {'TA10', 'E20'} and not model_supported:
+            blockers.append('other_reason_requires_explained_scope')
+        if obj.get('decision_basis') == 'insufficient_information':
+            blockers.append('information_gap_is_not_exclusion')
+        if obj.get('eligible_subcomparison') in {'present', 'unclear'}:
+            blockers.append('eligible_subcomparison_not_ruled_out')
+        if packet['stage'] == 'title_abstract':
+            assessment = obj.get('initial_assessment', {})
+            if not isinstance(assessment, dict):
+                assessment = {}
+            if (assessment.get('direct_comparison') not in {'present', 'absent', 'unclear'}
+                    or assessment.get('target_outcome_scope') not in {'possible', 'clearly_outside', 'unclear'}):
+                blockers.append('initial_assessment_missing_or_invalid')
+            if reason in {'TA04', 'TA09'} and assessment.get('direct_comparison') != 'absent':
+                blockers.append('comparison_unclear_not_confirmed_absent')
+            if reason == 'TA05' and assessment.get('target_outcome_scope') != 'clearly_outside':
+                blockers.append('outcome_not_confirmed_outside_scope')
         if not packet['complete']:
-            blockers.append('incomplete_source_cannot_exclude')
-        if obj['study_type'] in {'survey', 'mixed'} and reason in {'TA04', 'TA07', 'E01', 'E02', 'E03', 'E12', 'E17'}:
-            blockers.append('survey_retained_by_user_policy')
+            # A positive disqualifier can remain decisive despite unrelated missing pages.
+            # Negative scope synthesis cannot claim to have inspected missing material.
+            metadata_gate = (packet['stage'] == 'title_abstract' and reason == 'TA08'
+                             and any(available_evidence(e, packet, reason) and e.get('source_id') == 'publication_metadata'
+                                     for e in decisive))
+            explicit = model_supported and obj.get('decision_basis') == 'explicit_disqualifier'
+            if not (metadata_gate or (explicit and reason not in {'TA05', 'E06'})):
+                blockers.append('incomplete_source_for_scope_assessment')
+            else:
+                warnings.append('explicit_disqualifier_despite_source_gap')
         if blockers:
             decision = 'uncertain'
     elif reason:
@@ -95,12 +150,19 @@ def validate_decision(raw, packet):
             'model_decision': requested, 'model_primary_reason': original_reason,
             'normalized_reason': reason if requested == 'exclude' else '', 'evidence': evidence,
             'automatic_flags': sorted(set(warnings + blockers)), 'blocking_flags': sorted(set(blockers)),
-            'warning_flags': sorted(set(warnings)), 'source_accuracy_verified': False, 'analysis_ready': False}
+            'warning_flags': sorted(set(warnings)), 'model_assessment_accepted': model_supported and decision == 'exclude',
+            'evidence_audit_status': ('decisive_quote_located' if traced
+                                      else 'model_source_assessment_unverified' if model_supported else 'unresolved'),
+            'source_accuracy_verified': False, 'analysis_ready': False}
 
 
-def route(ta, ft):
+def route(ta, ft, through_stage='full_text'):
+    if not ta:
+        return 'pending_title_abstract'
     if ta and ta.get('decision') == 'exclude':
         return 'excluded_title_abstract'
+    if through_stage == 'title_abstract':
+        return 'retained_initial_provisional' if ta['decision'] == 'uncertain' else 'retained_initial_candidate'
     if not ft:
         return 'pending_full_text'
     if ft.get('decision') == 'exclude':
