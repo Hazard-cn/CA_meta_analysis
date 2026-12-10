@@ -1,4 +1,4 @@
-"""Conservative printed-number and unit-scale checks for v2.6.
+"""Conservative printed-number, annotation and unit-scale checks for v2.8.
 
 These functions never change source strings, numeric fields or units. A range,
 inequality, decimal-comma ambiguity or unsupported expression stays pending.
@@ -9,6 +9,7 @@ denominator, carbon-species or measurement-identity equivalence.
 from __future__ import annotations
 
 from decimal import Decimal, InvalidOperation, localcontext
+import json
 import re
 
 
@@ -38,14 +39,16 @@ def scaled_equal(value, factor, expected, power=1):
 # superscripts cannot become values or exponents through normalization.
 INTEGER = r"(?:[1-9][0-9]{0,2}(?:,[0-9]{3})+|[0-9]+)"
 NUMBER = rf"[+\-]?(?:{INTEGER}(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][+\-]?[0-9]+)?"
-# Only the already-supported significance letters a-d and their letter-only
+# Only the already-supported annotation letters a-d and their letter-only
 # superscript forms are allowed. Never NFKC-normalize a source expression:
 # doing so would silently turn superscript numerals/signs into ordinary input.
-SIGNIFICANCE = r"(?:\s*(?:[a-dA-D]{1,4}|[ᵃᵇᶜᵈᴬᴮᴰ]{1,4})|\s*\*{1,3})?"
+SIGNIFICANCE_TOKEN = r"(?:(?:[a-dA-D]{1,4}|[ᵃᵇᶜᵈᴬᴮᴰ]{1,4})\*{0,3}|\*{1,3})"
+SIGNIFICANCE = rf"(?:\s*{SIGNIFICANCE_TOKEN})?"
 PRINTED = re.compile(
-    rf"^(?P<mean>{NUMBER}){SIGNIFICANCE}\s*(?P<percent1>%?)"
-    rf"(?:\s*(?:±|\+/-)\s*(?P<uncertainty>{NUMBER}){SIGNIFICANCE}\s*(?P<percent2>%?))?$"
+    rf"^(?P<mean>{NUMBER})(?:\s*(?P<mean_annotation>{SIGNIFICANCE_TOKEN}))?\s*(?P<percent1>%?)"
+    rf"(?:\s*(?:±|\+/-)\s*(?P<uncertainty>{NUMBER})(?:\s*(?P<uncertainty_annotation>{SIGNIFICANCE_TOKEN}))?\s*(?P<percent2>%?))?$"
 )
+_SIGNIFICANCE_SUPERSCRIPTS = str.maketrans("ᵃᵇᶜᵈᴬᴮᴰ", "abcdABD")
 APPROX_PREFIX = re.compile(r"^(?:(?:about|approximately|approx\.?|circa)\s+|[~≈约]\s*)", re.I)
 PRINTED_SOURCE_KINDS = {"table", "text", "figure_printed"}
 
@@ -54,7 +57,8 @@ def parse_printed_number(value_raw, unit_reported=None):
     """Return status/mean/uncertainty/percent/approximate, with exact Decimals.
 
     Only a whole-string match is accepted. Letters after a numeric token are
-    preserved as significance annotations; an incomplete exponent is rejected.
+    preserved as source annotations, not assumed to be significance groups;
+    an incomplete exponent is rejected.
     Commas are accepted only as complete three-digit thousands groups, with a
     dot as the decimal separator. Decimal commas, malformed groups, ranges,
     inequalities and parenthetic errors remain unresolved. A trailing unit is
@@ -66,6 +70,7 @@ def parse_printed_number(value_raw, unit_reported=None):
     """
     raw = str("" if value_raw is None else value_raw).strip().replace("−", "-").replace("﹣", "-")
     result = dict(status="unresolved", mean=None, uncertainty=None, percent=False,
+                  mean_annotation="", uncertainty_annotation="",
                   approximate=False, reason="ambiguous or unsupported printed expression; retain pending")
     if not raw:
         result.update(status="empty", reason="printed value_raw missing")
@@ -96,7 +101,152 @@ def parse_printed_number(value_raw, unit_reported=None):
     if mean is None or (match["uncertainty"] is not None and (unc is None or unc < 0)):
         return result
     result.update(status="parsed", mean=mean, uncertainty=unc,
+                  mean_annotation=match["mean_annotation"] or "",
+                  uncertainty_annotation=match["uncertainty_annotation"] or "",
                   percent=bool(match["percent1"] or match["percent2"]), reason="")
+    return result
+
+
+def normalize_significance_marker(value):
+    """Normalize supported superscript letters only; preserve case and stars.
+
+    No Unicode compatibility normalization, letter sorting, lowercasing or
+    inference from a p-value is permitted. Unsupported markers stay pending.
+    """
+    value = str(value or "").strip()
+    if not value:
+        return ""
+    if re.fullmatch(SIGNIFICANCE_TOKEN, value) is None:
+        return None
+    return value.translate(_SIGNIFICANCE_SUPERSCRIPTS)
+
+
+def _bound_significance_evidence(rows, core, value_raw):
+    """Return an exact source-cell binding, never a bare reviewed declaration.
+
+    The caller also validates the metadata evidence image and PDF locator.
+    A separate column is represented without changing the printed value_raw.
+    The existing metadata schema carries the explicit binding as JSON in its
+    definition field; no extra columns or silent prose interpretation are used.
+    """
+    if not rows:
+        return None
+    rows = [rows] if isinstance(rows, dict) else list(rows)
+    if len(rows) != 1:
+        return None
+    row = rows[0]
+    if (row.get("table") != "arm_observations"
+            or row.get("field") != "significance_letter"
+            or row.get("record_id") != core.get("arm_observation_id")
+            or row.get("review_status") != "reviewed"):
+        return None
+    for field in ("reported_value", "definition", "source_pdf_page",
+                  "source_locator", "evidence_image", "reviewer"):
+        if not str(row.get(field, "")).strip():
+            return None
+    try:
+        binding = json.loads(row["definition"])
+    except (TypeError, ValueError):
+        return None
+    if not isinstance(binding, dict):
+        return None
+    for field in ("value_raw", "row_context", "column_context"):
+        expected = value_raw if field == "value_raw" else str(core.get(field, ""))
+        if field not in binding or binding[field] != expected:
+            return None
+    if not str(binding.get("source_quote", "")).strip():
+        return None
+    # A source cell locator must be explicit even if a core context was blank.
+    if not str(binding.get("significance_cell_locator", "")).strip():
+        return None
+    raw_marker = binding.get("significance_cell_raw")
+    marker = normalize_significance_marker(raw_marker)
+    if marker is None or not marker or row.get("reported_value") != raw_marker or "normalized_value" not in row:
+        return None
+    if binding.get("marker_role") == "source_footnote":
+        # A literal superscript may explain the uncertainty, not significance.
+        # Keep it in value_raw and its evidence; do not invent a group label.
+        if row["normalized_value"] != "" or str(core.get("significance_letter", "")).strip():
+            return None
+    elif binding.get("marker_role") not in {
+            "separate_column", "figure_label", "mean_annotation", "uncertainty_annotation"}:
+        return None
+    elif (normalize_significance_marker(row.get("normalized_value")) != marker
+            or normalize_significance_marker(core.get("significance_letter")) != marker):
+        return None
+    return binding
+
+
+def validate_significance_contract(core, evidence, ledger=None, *,
+                                   raw_is_printed=None, significance_evidence=None):
+    """Check letter/star transcription independently of whether a mean exists.
+
+    Missing significance_letter keys are supported for old numeric-only API
+    clients. Real core tables always contain that schema field, including when
+    blank, so printed annotations cannot disappear from a complete extraction.
+    A source legend still determines what an annotation means; this consistency
+    check does not turn letters/stars into SD, SE or independent observations.
+    """
+    result = _issues()
+    if "significance_letter" not in core:
+        return result
+    marker = normalize_significance_marker(core.get("significance_letter"))
+    if marker is None:
+        result["blockers"].append("significance_letter: unsupported marker; preserve original and source review pending")
+        return result
+    if raw_is_printed is None:
+        raw_is_printed = evidence.get("source_kind") in PRINTED_SOURCE_KINDS
+    raw = str(core.get("value_raw", ""))
+    binding = _bound_significance_evidence(significance_evidence, core, raw)
+    if significance_evidence and binding is None:
+        result["blockers"].append("significance_letter: metadata evidence is not bound consistently to the source cell and annotation role; retain pending")
+    if not raw_is_printed:
+        if marker and (binding is None or binding["marker_role"] not in {"separate_column", "figure_label"}):
+            result["blockers"].append("significance_letter: a nonprinted/digitized mean requires reviewed source-cell evidence for its separate annotation")
+        return result
+
+    parsed_values = [("core value_raw", parse_printed_number(raw, core.get("unit_reported")))]
+    if ledger is not None:
+        parsed_values.append(("ledger value_raw", parse_printed_number(ledger.get("value_raw"), ledger.get("unit_reported"))))
+    if len(parsed_values) == 2 and all(value["status"] == "parsed" for _, value in parsed_values):
+        annotation_pairs = [tuple(normalize_significance_marker(value[key])
+                                  for key in ("mean_annotation", "uncertainty_annotation"))
+                            for _, value in parsed_values]
+        if annotation_pairs[0] != annotation_pairs[1]:
+            result["blockers"].append("core and ledger value_raw disagree in printed annotation or annotation position; preserve both pending source correction")
+    for label, parsed in parsed_values:
+        if parsed["status"] != "parsed":
+            # Missing-value prose is not a printed point; neither infer a mean
+            # nor guess a grouping letter from the final character of a word.
+            source_raw = raw if label == "core value_raw" else str(ledger.get("value_raw", ""))
+            source_start = source_raw.strip()
+            approximate_prefix = APPROX_PREFIX.match(source_start)
+            if approximate_prefix:
+                source_start = source_start[approximate_prefix.end():].strip()
+            if marker or re.match(r"^[+\-−]?(?:[0-9]|\.[0-9])", source_start):
+                result["blockers"].append(f"{label}: significance annotation is unresolved; preserve raw source and keep pending")
+            continue
+        first = normalize_significance_marker(parsed["mean_annotation"])
+        second = normalize_significance_marker(parsed["uncertainty_annotation"])
+        annotations = {value for value in (first, second) if value}
+        if len(annotations) > 1:
+            role = binding.get("marker_role") if binding else None
+            expected = first if role == "mean_annotation" else second if role == "uncertainty_annotation" else None
+            if expected is None or marker != expected:
+                result["blockers"].append(f"{label}: different annotations around plus/minus require reviewed source-legend role evidence; do not combine or select a group")
+            continue
+        if annotations:
+            expected = next(iter(annotations))
+            if not marker:
+                verified_footnote = (binding is not None and binding["marker_role"] == "source_footnote"
+                    and expected == normalize_significance_marker(binding["significance_cell_raw"]))
+                if not verified_footnote:
+                    result["blockers"].append(f"{label}: printed annotation is present but significance_letter is blank; source-footnote role needs bound evidence")
+            elif marker != expected:
+                result["blockers"].append(f"{label}: printed annotation disagrees with significance_letter (case preserved); retain source pending")
+        elif marker:
+            if binding is None or binding["marker_role"] not in {"separate_column", "figure_label"}:
+                result["blockers"].append(f"{label}: significance_letter absent from the printed value requires reviewed evidence bound to the original separate cell")
     return result
 
 
@@ -277,7 +427,7 @@ def _validate_printed_uncertainty(parsed, core, evidence, factor, label):
 
 
 def validate_numeric_contract(core, evidence, ledger=None, conversion_evidence=None,
-                              raw_is_printed=None):
+                              raw_is_printed=None, significance_evidence=None):
     """Check core raw strings, exact declared scales, and optional ledger value.
 
     Return errors/blockers without mutating inputs. Callers decide completion or
@@ -285,6 +435,8 @@ def validate_numeric_contract(core, evidence, ledger=None, conversion_evidence=N
     explicitly linked mixed printed-mean/graph-error sources.
     """
     result = _issues()
+    _extend(result, validate_significance_contract(core, evidence, ledger,
+        raw_is_printed=raw_is_printed, significance_evidence=significance_evidence))
     oid = core.get("arm_observation_id", "")
     raw_mean = str(core.get("mean_value", "")).strip()
     mean = decimal_value(raw_mean)

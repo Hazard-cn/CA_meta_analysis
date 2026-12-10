@@ -81,7 +81,7 @@ def prepare_revision(input_dir, output_dir, source_version):
                   reviewer="", independent_reviewer="", full_text_crosscheck_complete=False)
     pending = review.get("pending_items")
     pending = list(pending) if isinstance(pending, list) else []
-    pending.append("本次独立修订必须核对原文、完成更正台账，并补齐 v2.6.0 契约后重新自检；准备副本不代表复核完成。")
+    pending.append(f"本次独立修订必须核对原文、完成更正台账，并补齐 v{RELEASE_VERSION} 契约后重新自检；准备副本不代表复核完成。")
     review["pending_items"] = pending
 
     shutil.copytree(source, destination, dirs_exist_ok=False)

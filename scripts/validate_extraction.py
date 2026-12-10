@@ -407,6 +407,10 @@ def validate_paper(folder: Path, schema_dir: Path | None = None) -> dict:
     result_contract_applied = contract_required(initial_review, run_markers)
     visual_contract_applied = visual_contract_required(initial_review, run_markers)
     integrity_contract_applied = integrity_contract_required(initial_review, run_markers)
+    from source_context_contract import semantic_contract_required, validate_source_context, validate_semantic_conflicts
+    from formula_contract import validate_formula_contract
+    from management_contract import validate_management_contract
+    semantic_contract_applied = semantic_contract_required(initial_review, run_markers)
     include_observational = initial_review.get("include_observational") is True
     data: dict[str, list[dict[str, str]]] = {}
     core_headers = {}
@@ -478,6 +482,15 @@ def validate_paper(folder: Path, schema_dir: Path | None = None) -> dict:
     errors.extend(validate_relations(data, scopes))
     validate_values(data, schema_dir, errors, blockers, warnings, sidecars["observation_evidence"], retained_unmapped_ids)
     scope_map = {row.get("scope_id", ""): row for row in scopes}
+    semantic_data = dict(data, arm_scopes=scopes)
+    source_context = validate_source_context(folder, semantic_data, required=semantic_contract_applied)
+    formulas = validate_formula_contract(folder, semantic_data, required=semantic_contract_applied)
+    management = validate_management_contract(folder, semantic_data, required=semantic_contract_applied)
+    semantic_conflicts = validate_semantic_conflicts(data, sidecars,
+        organic_only_ids=source_context.get("organic_only_observation_ids", []) if not source_context["errors"] else [])
+    for check in (source_context, formulas, management, semantic_conflicts):
+        errors.extend(check["errors"])
+        blockers.extend(check["blockers"])
     for scope in scopes:
         sid = scope.get("scope_id", "?")
         if scope.get("paper_id") != folder.name:
@@ -949,9 +962,14 @@ def validate_paper(folder: Path, schema_dir: Path | None = None) -> dict:
                                if entry.get("table") == "arm_observations"
                                and entry.get("record_id") == oid
                                and entry.get("field") == "unit_conversion_factor"]
-        if row.get("mean_value", "").strip() and oid in evmap:
+        significance_evidence = [entry for entry in sidecars["metadata_evidence"]
+                                 if entry.get("table") == "arm_observations"
+                                 and entry.get("record_id") == oid
+                                 and entry.get("field") == "significance_letter"]
+        if oid in evmap:
             numerical = validate_numeric_contract(row, evmap.get(oid, {}),
-                                                  conversion_evidence=conversion_evidence)
+                                                  conversion_evidence=conversion_evidence,
+                                                  significance_evidence=significance_evidence)
             errors.extend(f"{oid}: {issue}" for issue in numerical["errors"])
             blockers.extend(f"{oid}: {issue}" for issue in numerical["blockers"])
         if row.get("mean_value", "").strip() and row.get("missing_reason", "").strip():
@@ -1076,6 +1094,11 @@ def validate_paper(folder: Path, schema_dir: Path | None = None) -> dict:
         "review_contract_version": REVIEW_CONTRACT_VERSION if result_contract_applied else "legacy_not_applied",
         "visual_contract_version": VISUAL_CONTRACT_VERSION if visual_contract_applied else "legacy_not_applied",
         "integrity_contract_version": INTEGRITY_CONTRACT_VERSION if integrity_contract_applied else "legacy_not_applied",
+        "semantic_contract_version": "1" if semantic_contract_applied else "legacy_explicit_checks",
+        "source_context_validation": source_context,
+        "formula_validation": formulas,
+        "management_validation": management,
+        "semantic_conflict_validation": semantic_conflicts,
         "change_log_mode": change_manifest.get("mode") if isinstance(change_manifest, dict) else "legacy_unverified",
         "abstract_scope_validation": abstract_validation,
         "analysis_policy_notes": analysis_policy_notes,

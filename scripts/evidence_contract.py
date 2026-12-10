@@ -11,13 +11,15 @@ import json
 from pathlib import Path
 from source_result_contract import RESULT_HEADERS, REVIEW_CONTRACT_VERSION
 from visual_extraction_contract import VISUAL_HEADERS, VISUAL_CONTRACT_VERSION
+from formula_contract import HEADERS as FORMULA_HEADERS
 
 SCHEMA_VERSION = "2.2"
-RELEASE_VERSION = "2.7.1"
+RELEASE_VERSION = "2.8.0"
 INTEGRITY_CONTRACT_VERSION = "2.5"
 TABLES = ("papers", "experiments", "treatment_arms", "comparisons", "arm_observations")
 PRIMARY_KEYS = dict(zip(TABLES, ("paper_id", "experiment_id", "arm_id", "comparison_id", "arm_observation_id")))
 SIDECAR_HEADERS = {
+    "outcome_formula_evidence": FORMULA_HEADERS,
     **VISUAL_HEADERS,
     **RESULT_HEADERS,
     "observation_precision": "arm_observation_id,digitization_id,point_id,precision_flags,evidence_reference,precision_note,bounds_interpretation,review_status,reviewer".split(","),
@@ -30,6 +32,7 @@ SIDECAR_HEADERS = {
     "metadata_evidence": "table,record_id,field,reported_value,normalized_value,definition,source_pdf_page,source_locator,evidence_image,review_status,reviewer".split(","),
 }
 OPTIONAL_SIDECARS = {"observation_source_links", "observation_precision", *RESULT_HEADERS, *VISUAL_HEADERS}
+OPTIONAL_SIDECARS.add("outcome_formula_evidence")
 CHANGE_LOG_HEADER = "source_version,table,record_id,field,old_value,new_value,source_pdf_page,table_figure_id,reason,review_status".split(",")
 SIDECAR_HEADERS["change_log"] = CHANGE_LOG_HEADER
 # Older batches remain inspectable. New 2.5 batches require both this CSV and

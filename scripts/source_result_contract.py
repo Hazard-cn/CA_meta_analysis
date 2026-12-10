@@ -215,7 +215,12 @@ def validate_result_contract(folder, data, sidecars, review, required, errors, b
                 conversion_evidence = [item for item in sidecars.get("metadata_evidence", [])
                     if item.get("table") == "arm_observations" and item.get("record_id") == oid
                     and item.get("field") == "unit_conversion_factor"]
-                numeric_issues = validate_numeric_contract(core, evidence, ledger=row, conversion_evidence=conversion_evidence)
+                significance_evidence = [item for item in sidecars.get("metadata_evidence", [])
+                                         if item.get("table") == "arm_observations"
+                                         and item.get("record_id") == oid
+                                         and item.get("field") == "significance_letter"]
+                numeric_issues = validate_numeric_contract(core, evidence, ledger=row, conversion_evidence=conversion_evidence,
+                                                          significance_evidence=significance_evidence)
                 errors.extend(f"{label}: {issue}" for issue in numeric_issues["errors"])
                 blockers.extend(f"{label}: {issue}" for issue in numeric_issues["blockers"])
                 ledger_method = row.get("measurement_method", "").strip()

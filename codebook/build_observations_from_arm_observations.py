@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""v2.6.0: build auditable, review-only pairs; never estimate effects.
+"""v2.8.0: build auditable, review-only pairs; never estimate effects.
 
 Usage:
   python build_observations_from_arm_observations.py --input-dir INPUT --output-dir NEW_DIR
@@ -33,6 +33,8 @@ from figure_pairing_bridge import validate_figure_pairing, validate_review_deliv
 from numeric_contract import validate_numeric_contract
 from dependency_contract import dependency_issues_by_comparison
 from runoff_contract import validate_runoff
+from formula_contract import formula_family, identity as formula_identity, normalized as formula_normalized, validate_formula_contract
+from management_contract import validate_management_contract
 
 OBSERVATIONS_HEADER = [
     "observation_id", "paper_id", "experiment_id", "comparison_id",
@@ -250,7 +252,8 @@ def reviewed_metadata(meta, row_id, field, expected, numeric=False):
 def standardize(row, evidence, meta, *, source_verified=False):
     """Return standard-scale values and notes. Never trust precomputed sd_derived."""
     numeric = validate_numeric_contract(row, evidence,
-        conversion_evidence=meta.get(("arm_observations", row.get("arm_observation_id"), "unit_conversion_factor"), []) if source_verified else [])
+        conversion_evidence=meta.get(("arm_observations", row.get("arm_observation_id"), "unit_conversion_factor"), []) if source_verified else [],
+        significance_evidence=meta.get(("arm_observations", row.get("arm_observation_id"), "significance_letter"), []) if source_verified else [])
     if numeric["errors"] or numeric["blockers"]:
         raise ValueError("; ".join(numeric["errors"] + numeric["blockers"]))
     runoff_issues = validate_runoff(row)
@@ -401,6 +404,16 @@ def prepare(row, ev, meta, indexes):
     context["definition_text"] = definition
     context["effect_cluster_id"] = row.get("effect_cluster_id", "")
     context["result_type"] = result_type
+    # Explicit reported denominators are part of scientific identity even in
+    # legacy standalone calls. Equal broad definitions cannot override them.
+    context["result_denominator"] = formula_normalized(result_record.get("denominator"))
+    formula = indexes.get("formula_by_observation", {}).get(row["arm_observation_id"])
+    if formula_family(row):
+        if not formula:
+            reasons.extend(indexes.get("formula_issues", {}).get(row["arm_observation_id"],
+                ["WUE/NUE formula source pending: source_dir and verified formula evidence are required; no numerical pairing"]))
+        else:
+            context["formula_identity"] = formula_identity(formula)
     values, notes = {}, []
     if source_pending:
         notes.append("source_pending: original values and candidates retained; no standardization, n reconstruction or SD derivation")
@@ -419,6 +432,7 @@ def prepare(row, ev, meta, indexes):
             reasons.append("CI endpoints preserved in source; automatic pairing has no approved CI-to-SD rule")
     return {"row": row, "evidence": ev, "context": context, "reasons": reasons,
             "values": values, "notes": notes, "scope": scope, "result_type": result_type,
+            "formula_provenance": formula,
             "result_type_provenance": result_record, "figure_pairing_provenance": figure_proof}
 
 
@@ -443,6 +457,7 @@ def comparison_issues(comp, indexes, control_use):
     if control_use[(pid, eid, c)] > 1 and not comp.get("shared_control_id"):
         issues.append("shared control requires explicit shared_control_id")
     issues.extend(indexes.get("dependency_issues", {}).get(comp.get("comparison_id"), []))
+    issues.extend(indexes.get("management_issues", {}).get(comp.get("comparison_id"), []))
     return issues
 
 
@@ -453,6 +468,7 @@ def provenance(candidates):
              "reported_uncertainty": r["row"].get("uncertainty_value"),
              "reported_n": r["row"].get("n"), "ignored_precomputed_sd": r["row"].get("sd_derived", ""),
              "scope": r.get("scope"), "result_type_provenance": r.get("result_type_provenance"),
+             "formula_provenance": r.get("formula_provenance"),
              "figure_pairing_provenance": r.get("figure_pairing_provenance")}
             for r in candidates]
 
@@ -506,6 +522,30 @@ def prepare_inputs(tables, evidence_rows, metadata_rows=(), scope_rows=(), resul
     indexes["arm_scopes"] = scope_index(scope_rows, indexes)
     indexes["observation_result_types"] = result_type_index(result_type_rows, indexes)
     indexes["dependency_issues"] = dependency_issues_by_comparison(tables["comparisons"])
+    # Even legacy standalone calls must not label explicitly different inputs
+    # as balanced or present a recorded mixed intervention as tillage-only.
+    management = validate_management_contract(None, dict(tables, arm_scopes=scope_rows), required=False)
+    if management["errors"]:
+        raise ValueError("Management source evidence invalid: " + "; ".join(management["errors"]))
+    indexes["management_issues"] = management["comparison_blockers"]
+    indexes["formula_by_observation"], indexes["formula_issues"] = {}, {}
+    formula_targets = [r for r in tables["arm_observations"] if formula_family(r)]
+    if formula_targets and source_dir is not None:
+        source = Path(source_dir)
+        if (source / "pairing_evidence_manifest.json").exists():
+            from figure_pairing_bridge import current_roots
+            roots, _ = current_roots(source, set(indexes["papers"]))
+        elif len(indexes["papers"]) == 1:
+            roots = {next(iter(indexes["papers"])): source}
+        else:
+            raise ValueError("WUE/NUE formula pairing requires frozen per-paper source evidence")
+        for pid, root in roots.items():
+            subset = {name: [r for r in rows if r.get("paper_id") == pid] for name, rows in tables.items()}
+            checked = validate_formula_contract(root, subset, required=True)
+            if checked["errors"]:
+                raise ValueError("Formula source evidence invalid: " + "; ".join(checked["errors"]))
+            indexes["formula_by_observation"].update(checked["formula_by_observation"])
+            indexes["formula_issues"].update(checked["issues_by_observation"])
     has_figure = any(r.get("source_kind") in {"figure_printed", "figure_digitized"} or r.get("digitization_id") for r in evidence_rows)
     if source_dir is not None:
         # Mixed printed means with graph-derived errors also require the full
@@ -514,7 +554,12 @@ def prepare_inputs(tables, evidence_rows, metadata_rows=(), scope_rows=(), resul
         visual_path = Path(source_dir) / "visual_value_positions.csv"
         has_figure = (has_figure or (visual_path.is_file() and bool(_rows(visual_path)))
                       or (Path(source_dir) / "pairing_evidence_manifest.json").is_file()
-                      or (Path(source_dir) / "paper_review.json").is_file())
+                      or any((Path(source_dir) / name).exists() for name in (
+                          "paper_review.json", "task_paths.json", "actual_task_paths.json",
+                          "source_context_evidence.json", "management_evidence.json",
+                          "outcome_formula_evidence.csv")))
+        if has_figure and not (Path(source_dir) / "pairing_evidence_manifest.json").exists() and not (Path(source_dir) / "paper_review.json").is_file():
+            raise ValueError("current source contract requires paper_review.json or internal frozen evidence; deleting review evidence cannot downgrade a new extraction to legacy pairing")
     if review_delivery:
         if source_dir is None:
             raise ValueError("review_delivery requires current source_dir; in-memory review labels cannot grant delivery")
@@ -655,7 +700,7 @@ def run(input_dir, output_dir, *, review_delivery=False):
                                    source_dir=source, review_delivery=review_delivery)
     rows, review = _build_pairs_prepared(tables, indexes, by_arm)
     exclusions = _pairing_exclusions_prepared(tables, by_arm)
-    summary = {"version": "2.6.0", "analysis_ready": False, "source_accuracy_verified": False,
+    summary = {"version": "2.8.0", "analysis_ready": False, "source_accuracy_verified": False,
                "effect_estimation_performed": False, "review_delivery": review_delivery,
                "input_dir": str(source), "output_dir": str(output), "input_counts": {k: len(v) for k, v in tables.items()},
                "observation_rows": len(rows), "pairing_status_counts": dict(Counter(r["pairing_status"] for r in rows)),
