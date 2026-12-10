@@ -36,6 +36,7 @@ def numeric_located(r):
 def mean_issues(r):
     issues=[]
     if r.get('target_crop_eligible') is False:issues.append('non_target_crop_observation')
+    if r.get('target_outcome_eligible') is False:issues.append('non_target_outcome_observation')
     if not finite(r.get('mean_value')) or r.get('mean_status')!='read':issues.append('mean_missing_or_unclear')
     elif r['mean_value']<=0:issues.append('nonpositive_mean_no_logRR')
     if r.get('is_change_score') is not False:issues.append('change_score_or_unknown_no_logRR')
@@ -112,6 +113,45 @@ def compatible_values(a,b):
 
 def generic_time(value):return norm(value) in ('','average','mean','overall')
 
+def compatible_time(a,b):
+    if generic_time(a) or generic_time(b):return True
+    months={name[:3]:str(i) for i,name in enumerate(('january','february','march','april','may','june','july','august','september','october','november','december'),1)}
+    def tokens(v):
+        return {('month_'+months[t[:3]]) if len(t)>=3 and t[:3] in months else t for t in re.findall(r'[a-z]+|\d+',norm(v))}
+    aa,bb=tokens(a),tokens(b)
+    return bool(aa and bb and (aa<=bb or bb<=aa))
+
+def cross_source_context(text,table):
+    strict=('experiment_id','arm_id','outcome_domain','outcome_metric','measurement_year','measurement_basis','is_marginal_mean')
+    if any(norm(text.get(k))!=norm(table.get(k)) for k in strict):return False
+    if unit_info(text.get('unit_reported',''))[0]!=unit_info(table.get('unit_reported',''))[0]:return False
+    for k in ('site_id','site_name_reported','pairing_unit_id','season_label'):
+        if text.get(k) and table.get(k) and norm(text[k])!=norm(table[k]):return False
+    crop=lambda v:re.sub(r'\s+rotation\b','',norm(v))
+    if text.get('crop_name') and table.get('crop_name') and crop(text['crop_name'])!=crop(table['crop_name']):return False
+    if not compatible_time(text.get('timepoint_within_year'),table.get('timepoint_within_year')):return False
+    # Missing depth is allowed only on the body side; caller verifies a unique
+    # possible table counterpart, so equal-valued layers cannot be collapsed.
+    for k in ('soil_depth_top_cm','soil_depth_bottom_cm'):
+        if text.get(k) is not None:
+            if not finite(text[k]) or not finite(table.get(k)) or not math.isclose(text[k],table[k],abs_tol=1e-10):return False
+    def subgroup(r):
+        dims={k:norm(v) for k,v in r.get('stratum_dimensions',{}).items() if k!='depth_cm'}
+        label=norm(r.get('source_stratum_label_reported',r.get('stratum_label_reported','')))
+        label=re.sub(r'depth_cm\s*=\s*\d+(?:\.\d+)?\s*-\s*\d+(?:\.\d+)?|(?:depth\s*[=:]?\s*)?\d+(?:\.\d+)?\s*[-–]\s*\d+(?:\.\d+)?\s*cm\b','',label).strip(' ;,')
+        return dims,label
+    aa,al=subgroup(text);bb,bl=subgroup(table)
+    # Body may omit an unambiguous depth, never an independent fraction/level.
+    if al!=bl:return False
+    for k in set(aa)|set(bb):
+        if k in ('reported_stratum','reported_subgroup'):
+            pat=r'depth_cm\s*=\s*\d+(?:\.\d+)?\s*-\s*\d+(?:\.\d+)?|\d+(?:\.\d+)?\s*[-–]\s*\d+(?:\.\d+)?\s*cm\b'
+            av=re.sub(pat,'',aa.get(k,'')).strip(' ;,')
+            bv=re.sub(pat,'',bb.get(k,'')).strip(' ;,')
+            if av!=bv:return False
+        elif aa.get(k)!=bb.get(k):return False
+    return True
+
 def deduplicate(rows):
     groups=defaultdict(list);duplicates=[];kept=[]
     for original in rows:
@@ -134,13 +174,12 @@ def deduplicate(rows):
     remove=set()
     for table in kept:
         if table.get('data_location_type')!='table' or table.get('value_conflict'):continue
-        def key(r):return identity({**r,'timepoint_within_year':''})
-        matches=[r for r in kept if r.get('data_location_type')=='text' and not r.get('value_conflict') and r['arm_observation_id'] not in remove and key(r)==key(table) and (generic_time(r.get('timepoint_within_year')) or generic_time(table.get('timepoint_within_year'))) and compatible_values(table,r)]
+        matches=[r for r in kept if r.get('data_location_type')=='text' and not r.get('value_conflict') and r['arm_observation_id'] not in remove and cross_source_context(r,table) and compatible_values(table,r)]
         for r in matches:
-            possible=[t for t in kept if t.get('data_location_type')=='table' and not t.get('value_conflict') and key(t)==key(r) and (generic_time(t.get('timepoint_within_year')) or generic_time(r.get('timepoint_within_year'))) and compatible_values(t,r)]
+            possible=[t for t in kept if t.get('data_location_type')=='table' and not t.get('value_conflict') and cross_source_context(r,t) and compatible_values(t,r)]
             if len(possible)!=1:continue
             table.setdefault('duplicate_observation_ids',[]).extend([r['arm_observation_id'],*r.get('duplicate_observation_ids',[])])
-            table['duplicate_resolution_rule']='unique_cross_source_compatible_rounding_generic_timepoint_prefer_table'
+            table['duplicate_resolution_rule']='unique_cross_source_compatible_rounding_date_containment_or_generic_time_body_depth_omission_prefer_table'
             remove.add(r['arm_observation_id']);duplicates.append(r)
     return [r for r in kept if r['arm_observation_id'] not in remove],duplicates
 

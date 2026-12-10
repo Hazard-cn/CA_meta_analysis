@@ -54,7 +54,7 @@ class Repairs(unittest.TestCase):
         for soil in ['0-10 cm','10-20 cm']:
             for sieve in ['dry','wet']:
                 for size in ['>2','0.25–2','0.053–0.25','<0.053']:
-                    r=apply_subgroups(dict(x_label=size,panel_locator='aggregate SOC '+soil,sieving_method=sieve,stratum_label_reported='wheat rotation',stratum_id='rotation'))
+                    r=apply_subgroups(dict(x_label=size,panel_locator='aggregate SOC size mm '+soil,sieving_method=sieve,stratum_label_reported='wheat rotation',stratum_id='rotation'))
                     self.assertIn('aggregate_size_mm',r['stratum_dimensions']);self.assertIn('sieving_method',r['stratum_dimensions']);ids.add((soil,r['stratum_id']))
         self.assertEqual(len(ids),16)
         r=apply_subgroups({'x_label':'0–10 cm'});self.assertNotIn('aggregate_size_mm',r['stratum_dimensions'])

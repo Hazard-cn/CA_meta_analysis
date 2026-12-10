@@ -25,13 +25,14 @@ def shape(s):
     if s['type']=='array':return [shape(s['items'])]
     return '<'+('|'.join(s['type']) if isinstance(s['type'],list) else s['type'])+'>'
 class InvalidOutput(ValueError):pass
+class OutputTruncated(InvalidOutput):pass
 class TransportFailure(RuntimeError):pass
-def call(client,pid,phase,prompt,payload,schema,check=None):
+def call(client,pid,phase,prompt,payload,schema,check=None,request_options=None):
     system=prompt+'\nOutput a JSON DATA INSTANCE, never a schema. All shown keys required. Unknown strings="", unknown numbers/booleans=null, empty arrays=[]. Angle brackets describe fields; do not echo them.\n'+packed(shape(schema))
-    r=ds_call(client,pid,phase,system,payload)
+    r=ds_call(client,pid,phase,system,payload,request_options=request_options)
     if r['status']!='complete':
         reason=r.get('audit',{}).get('finish_reason')
-        if reason in ('length','max_tokens','max_output_tokens'):raise InvalidOutput('Provider output truncated: '+reason)
+        if reason in ('length','max_tokens','max_output_tokens'):raise OutputTruncated('Provider output truncated: '+reason)
         raise TransportFailure('Provider request failed; do not split source for a transport failure')
     try:
         d=json.loads(r['content']);jsonschema.validate(d,schema)
@@ -41,6 +42,7 @@ def call(client,pid,phase,prompt,payload,schema,check=None):
 def compact_sources(b):return [{k:s[k] for k in ('source_id','physical_page','kind','text')} for s in b['sources'] if s['kind'] not in ('archived_v190_table','archived_v190_table_row')]
 def inv_check(d,b):
     validate_management_periods(d)
+    normalize_independent_design(d)
     arms={a['arm_id']:a for a in d['treatment_arms']};exps={e['experiment_id'] for e in d['experiments']};regions=[a['region_id'] for a in d['assets']]
     if len(arms)!=len(d['treatment_arms']) or any(a['experiment_id'] not in exps for a in arms.values()):raise ValueError('Arm/experiment registry mismatch')
     if set(regions)!={a['region_id'] for a in b['assets']} or len(regions)!=len(set(regions)):raise ValueError('Every input region needs one classification')
@@ -94,10 +96,36 @@ def inventory(client,pid,b):
     prompt=INVENTORY_PROMPT+'''\nCreate source-grounded, paper-wide registries before extracting values. site_registry is geographic location or a documented matched site pair, shared by treatment and control. Never put a treatment code into site_name or stratum_label. Keep separate site IDs for real districts. stratum_registry is for soil/rotation/real subgroup strata, not treatment labels. Empty/unknown location may use empty site_id in observations; do not invent a place. metric_registry fixes exactly one canonical outcome_metric, measurement_basis and source unit per scientifically distinct outcome/basis. Do not split the same SOC concentration into soil concentration versus surface soil wording; keep stock, concentration, change, volumetric water, gravimetric water, WFPS, laboratory conditioning and equivalent yield scientifically distinct. Include source-reported marginal-mean treatment arms separately from full factorial cells. For paired fields give explicit common site membership for both arms. Classify panels from one printed figure with the same table_figure_id and full caption. Modelled lines do not replace observed experimental points.'''
     prompt+='''\nExtract a sampling_events timeline PER experiment/site, with exact dated methods evidence; distinguish sampling/harvest dates from experiment start/end. Each asset must carry its full caption, footnotes (including SE/SEM/SD/n), and only applicable experiment_ids. A table explicitly short-term cannot be assigned to long-term experiments. Read all multilevel headers and separate marginal arms for each factor (N marginal means are not tillage means). measurement_basis_rules are scoped to experiment_id/site_id AND metric_ids: record moisture correction, economic price equivalence, ESM stocks and explicit site exceptions to ESM. ESM applies to stocks, never automatically to aggregate concentrations. Reference profile mass is not the mass of each sublayer; keep its original depth separately. Never repeat a paper-wide ESM mass as per-layer mass. Moisture-adjusted grain yield is normal grain yield; economic-equivalent requires explicit price/economic/monetary/equivalence evidence. Sampling date does not mean trial start year. Evidence is required for every scope and exception. Do not include non-comparable pasture arms in crop comparisons, though retain reported rows for audit.'''
     prompt+='\nResidue placement MUST follow the actual action verbs in the Methods, not treatment abbreviations. SR, stubble retained, or residue retained does not mean retained_surface. When Methods explicitly state incorporated, mixed into soil, buried, ploughed under, or incorporation during chiselling to a stated depth, use incorporated; when explicitly left on the soil surface without incorporation, use retained_surface; if both occur, preserve mixed. Do not infer placement from SR, CT/NT, or retention alone. Quote the actual residue-handling action and depth in the arm provenance, separately from the retention label. 处理缩写含留茬或SR时，必须按方法段实际耕作处置动词区分retained_surface与incorporated，不得凭缩写猜测。'
-    try:return call(client,pid,'inventory',prompt,payload,INV,lambda d:inv_check(d,b))
+    prompt+='''\nCompact inventory only: no observation values and no repeated prose. Use short identifiers and minimum exact quotations. For each target table identify all reported factorial cells AND marginal means. A tillage-by-management interaction cell must have its own combined arm (and within-management comparison), or its non-tillage factor must be an explicit observation interaction_factors stratum used in pairing. Never silently attach irrigation/cover/fertilizer cell means to a tillage-only main-effect arm without retaining that factor. Include non-tillage marginal arms for audit but do not invent tillage contrasts. Independent RCBD, split-plot and CRD plots with ordinary t-test/ANOVA/LSD are NOT paired designs. Set paired_design=false for those; true only for explicit same-unit before/after measurements or explicitly paired plots with paired t-test. Cumulative infiltration, total water entry, water intake and irrigation inputs are not SWC storage/content and are outside target outcomes. Preserve moisture-adjustment negation: not adjusted/unadjusted/without adjustment must never be a moisture-adjusted basis rule. Aggregate concentrations per g or kg aggregate use aggregate_mass; do not conflate with per g or kg whole soil. Preserve every reported organic fraction and its original micrometre or millimetre unit. Do not infer independent replication from soil pits or laboratory subsamples.'''
+    return inventory_with_recovery(client,pid,b,prompt,payload)
+
+def inventory_with_recovery(client,pid,b,prompt,payload):
+    try:return call(client,pid,'inventory',prompt,payload,INV,lambda d:inv_check(d,b),{'reasoning_effort':'low'})
     except InvalidOutput as e:
-        save(OUT/'papers'/pid/'inventory_first_failure.json',{'error':str(e)})
-        return call(client,pid,'inventory_validation_recovery',prompt,{**payload,'prior_error':str(e)},INV,lambda d:inv_check(d,b))
+        save(OUT/'papers'/pid/'inventory_first_failure.json',{'error':str(e),'recovery':'two_disjoint_schema_stages_thinking_disabled','same_configuration_resent':False})
+        # Always reduce output scope after failure. The original full inventory
+        # configuration is never resent, including when reasoning used the cap.
+        first=('paper','experiments','treatment_arms','comparisons','admission_confirmed','admission_reason','source_limitations')
+        first=tuple(k for k in first if k in INV['properties'])
+        rest=tuple(k for k in INV['properties'] if k not in first)
+        design_schema=obj({k:INV['properties'][k] for k in first})
+        registry_schema=obj({k:INV['properties'][k] for k in rest})
+        options={'thinking':{'type':'disabled'},'reasoning_effort':'low','max_tokens':32768}
+        design=call(client,pid,'inventory_design_recovery',prompt+'\nSTEP 1: return only design, arms, comparisons and admission. No asset registries.',{**payload,'prior_error':str(e)},design_schema,request_options=options)
+        registries=call(client,pid,'inventory_registry_recovery',prompt+'\nSTEP 2: return only assets and registries. Reuse supplied experiment/arm IDs exactly.',{**payload,'frozen_design_and_arms':design},registry_schema,request_options=options)
+        d={**design,**registries};jsonschema.validate(d,INV);inv_check(d,b);return d
+
+def normalize_independent_design(inv):
+    if inv.get('paper',{}).get('study_design_class')!='field_experiment':return
+    exps={e['experiment_id']:e for e in inv.get('experiments',[])}
+    for c in inv.get('comparisons',[]):
+        e=exps.get(c.get('experiment_id'),{})
+        evidence=' '.join(p['quote'] for x in (e,c) for p in x.get('provenance',[]))
+        explicit_pair=re.search(r'paired\s+(?:t[ -]?test|samples?|plots?|quadrats?)|same\s+(?:plot|field|unit|sample).{0,80}(?:before|after|pre|post)',evidence,re.I)
+        independent=re.search(r'randomi[sz]ed complete block|\bRCBD\b|completely randomi[sz]ed|split[ -]?plot',evidence+' '+str(e.get('design_type','')).replace('_',' '),re.I)
+        if independent and not explicit_pair:
+            c.setdefault('paired_design_model_reported',c.get('paired_design'))
+            c['paired_design']=False;c['paired_design_rule']='independent_randomized_plots_no_explicit_paired_measurement'
 
 def validate_management_periods(inv):
     for arm in inv['treatment_arms']:
@@ -111,7 +139,7 @@ def observation_schema(inv):
     props.pop('outcome_metric')
     props.update(metric_id=enum(*[r['metric_id'] for r in inv['metric_registry']]),site_id=enum('',*[r['site_id'] for r in inv['site_registry']]),stratum_id=enum('',*[r['stratum_id'] for r in inv['stratum_registry']]))
     props['equivalent_soil_mass_Mg_ha']=N
-    props.update(basis_rule_id=enum('',*[r['basis_rule_id'] for r in inv.get('measurement_basis_rules',[])]),source_row_index=I,source_column_index=I,subgroup_context=S)
+    props.update(basis_rule_id=enum('',*[r['basis_rule_id'] for r in inv.get('measurement_basis_rules',[])]),source_row_index=I,source_column_index=I,subgroup_context=S,interaction_factors=arr(obj({'factor':S,'level':S})))
     props['arm_id']=enum(*[r['arm_id'] for r in inv['treatment_arms']]);props['experiment_id']=enum(*[r['experiment_id'] for r in inv['experiments']]);schema['properties']['observations']['items']['required']=list(props)
     return schema
 def validate_obs(d,inv,sources,table=None):
@@ -121,6 +149,9 @@ def validate_obs(d,inv,sources,table=None):
         if r['outcome_domain']!=metrics[r['metric_id']]['outcome_domain']:raise ValueError('Metric-domain mismatch')
         if r['site_id'] and sites[r['site_id']]['arm_ids'] and r['arm_id'] not in sites[r['site_id']]['arm_ids']:raise ValueError('Arm not assigned to this site')
         if table:validate_table_row(r,inv,table)
+        factors=r.get('interaction_factors',[])
+        if any(not f['factor'].strip() or not f['level'].strip() for f in factors):raise ValueError('Interaction factors need both name and actual cell level')
+        if re.search(r'interaction|subtreatment|sub-treatment',r.get('subgroup_context',''),re.I) and not factors and arms[r['arm_id']].get('arm_estimand_type')!='factorial_cell':raise ValueError('Interaction cell requires composite arm or explicit factor stratum')
         if r['mean_value'] is not None:
             matched=[{**e,'quote_match':True} for e in r['provenance'] if any(quote_match(e['quote'],s['text'],'table' in s['kind'])[0] for s in sources)]
             if not numeric_located({**r,'provenance':matched,'data_location_type':'table'}):raise ValueError('Mean not quoted within current target source; no reference-only numbers')
@@ -134,6 +165,10 @@ def validate_table_row(r,inv,t):
     if t.get('experiment_ids') and r['experiment_id'] not in t['experiment_ids']:raise ValueError('Experiment conflicts with full table caption scope')
     label=' '.join(row['cells'][:min(ci-1,2)])
     arm=next(a for a in inv['treatment_arms'] if a['arm_id']==r['arm_id'])
+    interaction_table=re.search(r'interaction|sub[ -]?treatments?',t.get('caption','')+' '+' '.join(t.get('column_header_paths',[])),re.I)
+    if interaction_table and not r.get('is_marginal_mean') and not r.get('interaction_factors'):
+        actual=compact(label);defined=compact(arm['arm_label_reported'])
+        if actual and actual!=defined:raise ValueError('Interaction row label not fully represented by combined arm; supply explicit interaction_factors')
     # Match source treatment tokens against the frozen registry, not acronym meaning.
     codes={v for a in inv['treatment_arms'] for v in re.findall(r'\b[A-Z]{2,6}\b',a['arm_label_reported'].replace('_',' ').replace('-',' '))}
     boundary=lambda v,text:re.search(r'(?<![A-Za-z0-9])'+re.escape(v)+r'(?![A-Za-z0-9])',text)
@@ -190,6 +225,7 @@ def values(client,pid,inv,b):
         payload={**context,'target_source':{'region_id':name,'kind':kind},'target_sources':sources,'table_context':packet}
         prompt=TEXT_PROMPT+"""
 Use registry IDs. measurement_basis is observation-specific; select basis_rule_id only within its experiment/site/metric scope. Keep source_row_index and source_column_index (1-based original expanded grid) for tables; null for body. Every table cell has physical inherited row labels, full multilevel headers, preceding group titles and grouped SEM tails. Inherit year, soil compartment and depth from ALL header levels. SEM is standard error of a mean, bind the SAME COLUMN in SAME GROUP to each applicable mean; LSD/SED are not SEM. Include caption/footnote error evidence in provenance. A given table's short/long-term label overrides similarity of arm names. Body is one whole block, only explicitly printed means. For tables only selected data_rows are means, group_tail_rows are metadata, not extra observations. Use provided expanded source_row_ids for evidence, quote exact cells/rows. Do not omit marginal means or known uncertainty. All target numeric cells must be covered. Preserve raw treatment code in row_context and independent aggregate/compartment/sieving/depth labels in subgroup_context. Moisture adjustment keeps grain_yield; relative percent increase is not absolute yield. Never copy profile ESM reference mass into a thinner layer."""
+        prompt+='\nFor any interaction cell whose non-tillage management is not already fully encoded in its combined arm, put every non-tillage factor and that cell level in interaction_factors. Use identical factor/level spelling across tillage arms; never mix marginal with interaction means. Preserve organic fraction labels and micro/metre units in subgroup_context; use a short exact label, not an explanatory paragraph. For grain yield, copy explicit moisture-adjustment negation. Cumulative infiltration/water entry/intake is not soil water storage and must not be extracted as SWC. No paraphrased footnotes in provenance.'
         failure=None
         for attempt in range(2):
             try:

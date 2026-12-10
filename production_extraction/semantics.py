@@ -25,9 +25,24 @@ def normalize_unit(value):
     z=clean.lower();z=z.replace('soil','').replace('dry','').replace('of','')
     z=z.replace('carbon','c')
     mapping={'gkg-1':'g/kg','gckg-1':'g/kg','g/kg':'g/kg','mgkg-1':'mg/kg','mgckg-1':'mg/kg','mg/kg':'mg/kg','ugg-1':'mg/kg','ugcg-1':'mg/kg','kgha-1':'kg/ha','kg/ha':'kg/ha','tha-1':'Mg/ha','t/ha':'Mg/ha','mgcha-1':'Mg/ha','mgha-1':'Mg/ha','mg/ha':'Mg/ha','%':'%','dwt%':'%','%dwt':'%','gg-1':'g/g','m3m-3':'m3/m3','cm3cm-3':'m3/m3','mm':'mm','cm':'cm'}
+    mapping.update({'mgcg-1':'g/kg','mgc/g':'g/kg','mgg-1':'g/kg','mg/g':'g/kg'})
     return mapping.get(z,value or '')
+
+def normalize_local_background(row,inv):
+    if len(inv.get('experiments',[]))!=1 or len(inv.get('site_registry',[]))!=1:return row
+    raw=row.get('subgroup_context','')
+    if not raw:return row
+    row.setdefault('subgroup_context_reported',raw)
+    parts=re.split(r';|\|',normalize_text(raw));kept=[]
+    for part in parts:
+        if re.search(r'rotation|crop sequence|Ferralsol|Dystrustept|Entisol|Vertisol|Alfisol|Mollisol|Cambisol|soil texture',part,re.I):continue
+        if re.fullmatch(r'\s*(?:\d+(?:\.\d+)?\s*-\s*\d+(?:\.\d+)?\s*cm(?:\s+soil\s+layer)?|fixed[ -]depth stock|air[ -]dried,?\s*\d+(?:\.\d+)?[ -]mm\s+sieved)\s*',part,re.I):continue
+        if part.strip():kept.append(part.strip())
+    row['subgroup_context']='; '.join(kept)
+    return row
 def metric_key(row):
     domain=row['outcome_domain'];unit=normalize_unit(row.get('unit_reported'));text=' '.join(str(row.get(k,'')) for k in ('outcome_metric','outcome_name_reported','measurement_basis')).casefold()
+    if domain in ('SOC','MBC') and re.search(r'(?:/\s*(?:g|kg)|(?:g|kg)\s*(?:[-−]\s*1)?)\s*aggregat',str(row.get('unit_reported','')),re.I):return ('soil_organic_carbon_concentration' if domain=='SOC' else 'microbial_biomass_carbon_concentration'),'aggregate_mass'
     if domain=='SOC' and unit in ('Mg/ha','kg/ha','mg/ha'):return 'soil_organic_carbon_stock','soil_area'
     if domain=='SOC' and unit in ('g/kg','mg/kg','%'):return 'soil_organic_carbon_concentration','soil_mass'
     if domain=='MBC':return 'microbial_biomass_carbon_concentration','soil_mass'
@@ -87,7 +102,9 @@ def normalize_row(row,inv,legacy=False):
     row['unit_reported']=normalize_unit(row.get('unit_reported'))
     row['outcome_metric']=metric_key(row)[0]
     row=inherit_metadata(row,inv)
+    if metric_key(row)[1]=='aggregate_mass':row['measurement_basis']='aggregate_mass'
     row=normalize_background_stratum(row,inv)
+    row=normalize_local_background(row,inv)
     if str(row.get('crop_name','')).lower() in ('not_reported','unknown','not reported'):row['crop_name']=''
     if row.get('outcome_domain')=='CE/SCE/CO2' and re.search(r'flux',str(row.get('outcome_metric','')),re.I) and re.search(r'(?:h|d|day)\s*[-−]\s*1|/(?:h|d|day)\b',str(row.get('unit_reported','')),re.I):
         row['measurement_basis_reported']=row.get('measurement_basis','')
@@ -97,9 +114,14 @@ def normalize_row(row,inv,legacy=False):
     context=' '.join(str(row.get(k,'') or '') for k in ('row_context','column_context','outcome_name_reported','measurement_basis'))
     descriptor=' '.join(str(row.get(k,'') or '') for k in ('column_context','outcome_name_reported'))
     basis_rule=row.get('basis_rule',{})
+    if row.get('outcome_domain')=='SWC' and re.search(r'cumulative infiltration|total water entry|water intake|irrigation (?:input|inflow)|water (?:entry|input)',context,re.I):
+        row.update(outcome_metric='non_target_water_input_or_infiltration',measurement_basis='cumulative_water_input',target_outcome_eligible=False)
+        row.setdefault('quality_flags',[]).append('outside_target_scope_water_input_not_soil_storage')
     if row.get('outcome_domain')=='Yield':
+        adjustment_evidence=context+' '+str(basis_rule.get('description',''))+' '+' '.join(p.get('quote','') for p in basis_rule.get('provenance',[]))
+        moisture_negated=bool(re.search(r'not\s+(?:been\s+)?adjusted\s+(?:for|to)\s+moisture|unadjusted|without\s+(?:any\s+)?moisture\s+adjustment|no\s+moisture\s+adjustment',adjustment_evidence,re.I))
         relative=bool(re.search(r'relative.*yield|yield.*(?:increase|change|response).*%|yield increase',descriptor,re.I) and (row.get('unit_reported')=='%' or '%' in descriptor))
-        moisture=basis_rule.get('basis_type')=='grain_moisture_adjusted' or bool(re.search(r'moisture[ -]?adjusted|adjusted.{0,40}moisture|moisture.{0,40}adjusted',context,re.I))
+        moisture=not moisture_negated and (basis_rule.get('basis_type')=='grain_moisture_adjusted' or bool(re.search(r'moisture[ -]?adjusted|adjusted.{0,40}moisture|moisture.{0,40}adjusted',context,re.I)))
         economic=basis_rule.get('basis_type')=='economic_price_equivalent' or bool(re.search(r'price|economic|monetary|equivalent[ _-]*yield|yield[ _-]*equivalent',context,re.I))
         if relative:
             row.update(outcome_metric='relative_yield_change_percent',measurement_basis='relative_change_percent',yield_basis='relative_change_percent')
@@ -111,6 +133,8 @@ def normalize_row(row,inv,legacy=False):
             if pct is None:
                 m=re.search(r'(\d+(?:\.\d+)?)\s*%\s*(?:grain\s+)?moisture',context,re.I);pct=float(m[1]) if m else None
             row.update(outcome_metric='grain_yield',measurement_basis='grain_yield_at_'+str(pct)+'pct_moisture' if pct is not None else 'moisture_adjusted_grain_yield',yield_basis='raw_grain_moisture_adjusted',grain_moisture_percent=pct)
+        elif moisture_negated:
+            row.update(outcome_metric='grain_yield',measurement_basis='grain_yield_unadjusted_moisture',yield_basis='raw_grain_moisture_unadjusted',grain_moisture_percent=None)
         elif re.search(r'adjusted',descriptor,re.I):
             row.update(outcome_metric='grain_yield',yield_basis='adjustment_unspecified')
             row.setdefault('quality_flags',[]).append('ambiguous_yield_adjustment_basis')

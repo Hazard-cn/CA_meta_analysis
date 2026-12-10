@@ -35,7 +35,7 @@ def single_match(quote,source,table=False):
         return False,None
     def safe_boundary(start,end):
         if q[0].isdigit() and start and s[start-1] in '0123456789.+-±'+CONTROL:return False
-        if q[-1].isdigit() and end<len(s) and s[end] in '0123456789.':return False
+        if q[-1].isdigit() and end<len(s) and (s[end].isdigit() or s[end]=='.' and end+1<len(s) and s[end+1].isdigit()):return False
         return True
     if any(safe_boundary(m.start(),m.end()) for m in re.finditer(re.escape(q),s)):return True,'layout_normalized_exact'
     # Unknown control glyphs from a PDF font may stand in for a printed operator.
@@ -62,7 +62,7 @@ def quote_match(quote,source,table=False):
     return False,None
 
 @lru_cache(maxsize=256)
-def native_body(pdf_path,pdf_sha256,page):
+def native_body(pdf_path,pdf_sha256,page,excluded_boxes=()):
     import fitz
     with fitz.open(pdf_path) as doc:
         if not 1<=page<=len(doc):return ''
@@ -71,6 +71,7 @@ def native_body(pdf_path,pdf_sha256,page):
             for line in block.get('lines',[]):
                 box=line['bbox']
                 if box[3]<=pg.rect.height*.075 or box[1]>=pg.rect.height*.96:continue
+                if any(fitz.Rect(box).intersects(fitz.Rect(x)) for x in excluded_boxes):continue
                 lines.append(''.join(s['text'] for s in line['spans']))
         return '\n'.join(lines)
 
@@ -78,13 +79,14 @@ def adjacent_page_match(quote,bundle,page):
     if not bundle.get('pdf_path') or len(canonical(quote))<40 or not page:return None
     q=canonical(quote);hits=[]
     for first in (page-1,page):
-        left=native_body(bundle['pdf_path'],bundle['pdf_sha256'],first);right=native_body(bundle['pdf_path'],bundle['pdf_sha256'],first+1)
+        def exclusions(p):return tuple(tuple(a.get('context_bbox_points') or a['source_bbox_points']) for a in bundle.get('assets',[]) if a.get('physical_page')==p and a.get('kind') in ('table','figure') and a.get('source_bbox_points'))
+        left=native_body(bundle['pdf_path'],bundle['pdf_sha256'],first,exclusions(first));right=native_body(bundle['pdf_path'],bundle['pdf_sha256'],first+1,exclusions(first+1))
         if not left or not right:continue
         a=canonical(left);b=canonical(right);joined=a+b;pos=joined.find(q)
         # Exact consecutive body fragments, at least 12 normalized characters
         # on each page. Only native geometric margins were excluded.
         if pos>=0 and pos+12<=len(a) and pos+len(q)>=len(a)+12:
-            hits.append(dict(physical_pages=[first,first+1],native_pdf_margin_exclusion_fraction=[.075,.96],quote_match_method='exact_native_adjacent_page_body_fragments'))
+            hits.append(dict(physical_pages=[first,first+1],native_pdf_margin_exclusion_fraction=[.075,.96],excluded_floating_asset_boxes=[list(x) for x in exclusions(first)+exclusions(first+1)],quote_match_method='exact_native_adjacent_page_body_fragments'))
     return hits[0] if len(hits)==1 else None
 
 def bind_provenance(row,bundle):
@@ -100,6 +102,11 @@ def bind_provenance(row,bundle):
         e.update(physical_page=src['physical_page'] if src else None,source_pdf_sha256=bundle['pdf_sha256'],quote_match=ok,quote_match_method=kind,source_artifact=src.get('artifact_path') if src else None);bound.append(e)
     row.update(provenance=bound,source_pdf_sha256=bundle['pdf_sha256'],source_accuracy_verified=False,source_evidence_located=bool(bound) and all(e['quote_match'] for e in bound))
     row['core_evidence_located']=row['source_evidence_located']
+    if 'design_type' in row and bound:
+        core=r'replicat|randomi[sz]|split.?plot|experimental design|block design|independent (?:field|farm|plot)|survey (?:design|sample|of)'
+        anchors=[e for e in bound if e['quote_match'] and re.search(core,e['quote'],re.I)]
+        row['core_evidence_located']=bool(anchors)
+        if anchors and not row['source_evidence_located']:row['ancillary_citation_mismatch_preserved']=True
     if 'mean_value' in row and row.get('data_location_type')!='figure':
         from gate import numeric_located
         primary=[]
@@ -115,7 +122,7 @@ def bind_provenance(row,bundle):
     # Climate/site-description quotations are not evidence for replication or treatment.
     # Keep their transcription mismatch visible instead of rewriting it or blocking a
     # separately located design/replication statement.
-    if any(k in row for k in ('design_type','tillage_category','comparison_id')) and bound and not row['source_evidence_located']:
+    if 'design_type' not in row and any(k in row for k in ('tillage_category','comparison_id')) and bound and not row['source_evidence_located']:
         unmatched=[e for e in bound if not e['quote_match']]
         core=r'replicat|random|split.?plot|experimental design|block design|(?:farmer|household) survey|survey (?:design|sample|of)|independent (?:field|farm|plot)|no.?till|plou?gh|plow|chisel|mould.?board|mold.?board|treatment\s+(?:consist|compris|receiv|was|were)|(?:burn|incorporat|remov|retain)(?:ed|ing)'
         background=r'precipitation|air temperature|mean annual|climate|elevation|latitude|longitude|soil samples?|surface soil|samples? (?:were )?(?:collected|obtained|taken)|soil texture|soil sampling|(?:research|experimental|experiment|field) station|Entisol|Vertisol|Alfisol|Mollisol|Cambisol|soil class|field (?:trial|experiment)|long.term (?:trial|experiment)|Instituto|located|conducted at'

@@ -7,7 +7,7 @@ ROOT=Path(__file__).resolve().parents[2];OUT=Path(os.environ.get('CA_PRODUCTION_
 BASE=ROOT/'reports/production_blind25_20261124';REPAIR=ROOT/'reports/production_repair25_20261124'
 STAGE1=ROOT/'reports/unified_screening_2789_20261123';ARCHIVE=Path('D:/CA_meta_analysis/reports/OCR完整结果_2758篇_20261114')
 UP=STAGE1/'upstream_v2_3_2';sys.path.insert(0,str(UP))
-from deepseek_client import DeepSeekClient
+from transport_deepseek import DeepSeekClient
 from credentials import read_key
 sys.path.remove(str(UP))
 FX_ACTUAL=6.6825;FX_BUDGET=8;MODEL='gpt-6.1-terra'
@@ -48,24 +48,25 @@ from production_budget import Budget, BudgetStop
 def ds_client(max_tokens=32768):
     conf=read(STAGE1/'run_manifest.json')['config'];conf['provider'].update(max_tokens=max_tokens,timeout_seconds=900,cache_partition='ca_production_v5_source_context',reasoning_effort='high')
     return DeepSeekClient(conf,api_key=read_key(ROOT/'scripts/CA_meta_screening_v2_1/.local/deepseek_key.dpapi'))
-def ds_call(client,pid,phase,system,payload,max_tokens=32768,scope='production'):
+def ds_call(client,pid,phase,system,payload,max_tokens=32768,scope='production',request_options=None):
+    options={'max_tokens':max_tokens,**(request_options or {})};max_tokens=options['max_tokens']
     policy=read(OUT/'run_policy.json')
     now=datetime.now(timezone.utc)
     while policy['prefer_offpeak'] and peak(now):
         if (OUT/'STOP_NEW_REQUESTS').exists():raise BudgetStop('Stopped while waiting for offpeak')
         save(OUT/'offpeak_schedule.json',dict(state='waiting_for_offpeak',next_start_utc=offpeak_window(now),utc=utc()))
         time.sleep(30);now=datetime.now(timezone.utc)
-    sig=hashtext(system+packed(payload));folder=OUT/'requests'/pid/(phase+'_'+sig[:12]);file=folder/'response.json'
+    sig=hashtext(system+packed(payload)+packed(options));folder=OUT/'requests'/pid/(phase+'_'+sig[:12]);file=folder/'response.json'
     if file.exists():return read(file)
     key=f"{policy['wave_id']}/{pid}/{phase}/{sig[:16]}"
     budget=Budget()
     if any(r['key']==key for r in budget.records()):raise BudgetStop('Unknown prior request retained; no duplicate paid dispatch')
     maximum=((len(system.encode())+len(packed(payload).encode())+8192)*2+max_tokens*8)/1e6
     budget.reserve_many([dict(key=key,paper=pid,phase=phase,provider='deepseek',reserved=maximum)])
-    save(folder/'request.json',dict(system=system,payload=payload,max_output_tokens=max_tokens,input_hash=sig,utc=utc(),reserved_cny=maximum,scope=scope))
+    save(folder/'request.json',dict(system=system,payload=payload,request_options=options,max_output_tokens=max_tokens,input_hash=sig,utc=utc(),reserved_cny=maximum,scope=scope))
     start=time.monotonic();audit={}
     try:
-        value,audit=client.complete(system,packed(payload));cost=ds_cost(audit);budget.settle(key,cost,audit);result=dict(status='complete',content=value,audit=audit,cost_cny=cost,seconds=time.monotonic()-start)
+        value,audit=client.complete(system,packed(payload),request_options=options,receipt_callback=lambda raw:save(folder/'provider_receipt.json',raw));cost=ds_cost(audit);budget.settle(key,cost,audit);result=dict(status='complete',content=value,audit=audit,cost_cny=cost,seconds=time.monotonic()-start)
     except Exception as exc:
-        audit=getattr(exc,'audit',audit);cost=ds_cost(audit);budget.settle(key,cost,audit);result=dict(status='error',error_type=type(exc).__name__,audit=audit,cost_cny=cost,seconds=time.monotonic()-start)
+        audit=getattr(exc,'audit',audit);cost=ds_cost(audit);budget.settle(key,cost,audit);result=dict(status='error',content=getattr(exc,'content',None),error_type=type(exc).__name__,audit=audit,cost_cny=cost,seconds=time.monotonic()-start)
     save(file,result);return result

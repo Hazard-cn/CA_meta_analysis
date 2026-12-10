@@ -71,12 +71,22 @@ def subgroup_dimensions(row):
     axis=normalize_text(row.get('x_label') or row.get('column_context') or '')
     dims={}
     # A narrow axis class is independent of the management/rotation name.
-    pattern=r'(?<![\d.])(?:[<>≤≥]\s*\d+(?:\.\d+)?|\d+(?:\.\d+)?\s*-\s*\d+(?:\.\d+)?)\s*(?:mm)?'
+    pattern=r'(?<![\d.])(?:[<>≤≥]\s*\d+(?:\.\d+)?|\d+(?:\.\d+)?\s*-\s*\d+(?:\.\d+)?)\s*(?:(?:[μµu]m|mm)\b)?'
     match=re.search(pattern,axis)
-    if match and not re.search(r'\bcm\b',axis,re.I) and (re.search(r'aggregate|particle|fraction|size|mm|siev',text,re.I) or re.fullmatch(pattern,axis)):
-        value=match.group().replace('mm','').strip();value=re.sub(r'\s+','',value)
+    if match and not re.search(r'\bcm\b',axis,re.I) and (re.search(r'aggregate|particle|fraction|size|[μµu]m|mm|siev',text,re.I) or re.fullmatch(pattern,axis)):
+        unit=re.search(r'\b([μµu]m|mm)\b',match.group(),re.I)
+        if not unit:
+            units=set(re.findall(r'(?<!\w)([μµu]m|mm)(?!\w)',text,re.I))
+            unit_value=next(iter(units)) if len(units)==1 else 'reported_unit_unknown'
+        else:unit_value=unit[1]
+        unit_value='um' if unit_value in ('μm','µm','um') else unit_value
+        value=re.sub(r'[μµu]m|mm','',match.group()).strip();value=re.sub(r'\s+','',value)
         value=re.sub(r'\d+(?:\.\d+)?',lambda m:format(float(m.group()),'g'),value)
-        dims['aggregate_size_mm']=value
+        dims['aggregate_size_'+unit_value]=value
+        # Preserve the reported fraction prefix (including inside/outside POM)
+        # without a lookup table of paper-specific codes.
+        prefix=axis[:match.start()].strip(' ():/')
+        if prefix and re.search(r'[A-Za-z]',prefix):dims['fraction_label_reported']=prefix
     if re.search(r'\bdry[ -]?(?:siev|aggregate)',text,re.I):dims['sieving_method']='dry'
     if re.search(r'\bwet[ -]?(?:siev|aggregate)',text,re.I):
         if 'sieving_method' not in dims:dims['sieving_method']='wet'
@@ -95,8 +105,18 @@ def subgroup_dimensions(row):
 
 def apply_subgroups(row):
     dims=subgroup_dimensions(row)
+    if not dims and not row.get('subgroup_context') and not row.get('interaction_factors'):return row
+    original=row.get('source_stratum_label_reported',row.get('stratum_label_reported',''))
+    # The registry stratum and local cell subgroup are separate evidence. Never
+    # erase either when an additional axis (e.g. depth) was successfully parsed.
+    if original:dims['reported_stratum']=normalize_text(original)
+    subgroup=normalize_text(row.get('subgroup_context',''))
+    if subgroup and not re.fullmatch(r'(?:unknown|not applicable|not_reported|none)',subgroup,re.I):dims['reported_subgroup']=subgroup
+    for factor in row.get('interaction_factors',[]):
+        name=normalize_text(factor['factor']).casefold();level=normalize_text(factor['level']).casefold()
+        if name and level:dims['interaction_'+name]=level
     if dims:
-        row['source_stratum_id']=row.get('stratum_id','');row['source_stratum_label_reported']=row.get('stratum_label_reported','')
+        row.setdefault('source_stratum_id',row.get('stratum_id',''));row.setdefault('source_stratum_label_reported',row.get('stratum_label_reported',''))
         row['stratum_dimensions']=dims;label='; '.join(k+'='+dims[k] for k in sorted(dims))
         row['stratum_label_reported']=label;row['stratum_id']='stratum_'+hashlib.sha256(label.encode()).hexdigest()[:12]
         if 'ambiguous_dry_and_wet' in dims.values():row.setdefault('quality_flags',[]).append('ambiguous_sieving_method')

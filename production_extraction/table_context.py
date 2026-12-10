@@ -109,25 +109,45 @@ def prepare_table(bundle,asset,inventory_asset=None):
     table['context_notes']=[x['quote'] for x in context]+[ia.get('footnotes','')]
     table['experiment_ids']=ia.get('experiment_ids',[])
     table['original_artifact_path']=source.get('artifact_path')
-    binding=printed_table_binding(bundle,asset)
+    binding=printed_table_binding(bundle,{**asset,"inventory_caption":ia.get("caption","")})
     table['printed_table_binding']=binding
     table['table_figure_id']=binding['table_figure_id'] if binding else ''
     return table
 
 def printed_table_binding(bundle,asset):
-    """Nearest native caption above a table in the same page column."""
+    """Geometric caption binding; printed ID is never an archive region ID."""
     import fitz
-    box=fitz.Rect(asset['source_bbox_points']);hits=[]
+    box=fitz.Rect(asset['source_bbox_points']);hits=[];page=asset['physical_page']
     with fitz.open(bundle['pdf_path']) as doc:
-        for block in doc[asset['physical_page']-1].get_text('dict')['blocks']:
+        pg=doc[page-1];lines=[]
+        for block in pg.get_text('dict')['blocks']:
             for line in block.get('lines',[]):
-                text=''.join(s['text'] for s in line['spans']).strip()
-                m=re.match(r'^Table\s+(\d+|[IVX]+)\b',text,re.I)
-                if not m:continue
-                rect=fitz.Rect(line['bbox']);distance=box.y0-rect.y1
-                horizontal=box.x0-12<=rect.x0<=box.x1
-                if horizontal and -12<=distance<=160:
-                    hits.append(dict(table_figure_id='Table '+m[1],physical_page=asset['physical_page'],quote=text,bbox=list(rect),distance=max(0,distance),source_pdf_sha256=bundle['pdf_sha256']))
+                lines.append((''.join(s['text'] for s in line['spans']).strip(),fitz.Rect(line['bbox'])))
+        candidates=list(lines)
+        for text,rect in lines:
+            if not re.fullmatch(r'Table',text,re.I):continue
+            # PDF blocks may split a caption into consecutive lines or spans.
+            near=[(t,r) for t,r in lines if re.fullmatch(r'\d+|[IVX]+',t,re.I) and (0<=r.y0-rect.y1<=18 and abs(r.x0-rect.x0)<35 or abs(r.y0-rect.y0)<4 and 0<=r.x0-rect.x1<25)]
+            if len(near)==1:candidates.append((text+' '+near[0][0],rect|near[0][1]))
+        for text,rect in candidates:
+            m=re.match(r'^Table\s+(\d+|[IVX]+)\b',text,re.I)
+            if not m:continue
+            distance=box.y0-rect.y1
+            if not(box.x0-12<=rect.x0<=box.x1 and -12<=distance<=160):continue
+            label=m[1];correction=None
+            if label.upper()=='I':
+                # A lone font-mapped I is ambiguous, not automatically Roman 1.
+                page_text=pg.get_text();same={int(v) for v in re.findall(r'\bTable\s+(\d+)\b',page_text,re.I)}
+                auxiliary=' '.join([asset.get('inventory_caption','')]+[x['text'] for x in bundle.get('sources',[]) if x.get('physical_page')==page and x.get('kind')=='archived_body_ocr'])
+                strong={int(v) for v in re.findall(r'\bTable\s+(\d+)\b',auxiliary,re.I)}
+                prev={int(v) for v in re.findall(r'\bTable\s+(\d+)\b',doc[page-2].get_text(),re.I)} if page>1 else set()
+                nxt={int(v) for v in re.findall(r'\bTable\s+(\d+)\b',doc[page].get_text(),re.I)} if page<len(doc) else set()
+                supported={v for v in same|strong if v-1 in prev and v+1 in nxt}
+                if len(supported)==1:
+                    resolved=next(iter(supported));correction=dict(native_token=label,arabic_same_page=sorted(same),auxiliary_caption_numbers=sorted(strong),previous_page_numbers=sorted(prev),next_page_numbers=sorted(nxt),rule='same_page_arabic_and_adjacent_sequence_consistent');label=str(resolved)
+                elif len(strong)==1 and (not same or same==strong):
+                    resolved=next(iter(strong));correction=dict(native_token=label,auxiliary_caption_numbers=sorted(strong),rule='unique_same_page_ocr_or_caption_arabic_agreement');label=str(resolved)
+            hits.append(dict(table_figure_id='Table '+label,physical_page=page,quote=text,bbox=list(rect),distance=max(0,distance),font_mapping_correction=correction,source_pdf_sha256=bundle['pdf_sha256']))
     hits.sort(key=lambda h:h['distance'])
-    if not hits or len(hits)>1 and abs(hits[0]['distance']-hits[1]['distance'])<2:return None
-    return {**hits[0],'method':'native_pdf_nearest_caption_above_same_column'}
+    if not hits or len(hits)>1 and abs(hits[0]['distance']-hits[1]['distance'])<2 and hits[0]['table_figure_id']!=hits[1]['table_figure_id']:return None
+    return {**hits[0],'method':'native_pdf_adjacent_caption_lines_and_font_context_validation'}

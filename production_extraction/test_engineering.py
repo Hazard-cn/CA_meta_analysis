@@ -42,7 +42,7 @@ class Engineering(unittest.TestCase):
         b={'pdf_sha256':'hash','sources':[{'source_id':'m','kind':'native_pdf_text','physical_page':1,'text':'Three replicate plots were randomized.'}]}
         r={'design_type':'randomized_complete_block','provenance':[{'source_id':'m','quote':'Three replicate plots were randomized.','location':'Methods'},{'source_id':'m','quote':'A field trial on Entisol at the experimental station.','location':'background'}]}
         bind_provenance(r,b);self.assertTrue(r['core_evidence_located'])
-        r['provenance'][1]['quote']='Five plots were randomized.';bind_provenance(r,b);self.assertFalse(r['core_evidence_located'])
+        r['provenance'][1]['quote']='Five plots were randomized.';bind_provenance(r,b);self.assertTrue(r['core_evidence_located']);self.assertFalse(r['source_evidence_located'])
     def test_F02_exact_quote_crosses_page_header(self):
         import fitz
         from provenance import adjacent_page_match
