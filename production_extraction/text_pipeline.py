@@ -13,6 +13,7 @@ from table_context import prepare_table,render_packet,split_indices
 from evidence_rules import error_definitions,sampling_year_candidates,completeness_warnings
 from inventory_rules import repair_figure_routes,validate_result_groups,ensure_marginal_comparisons,bind_figure_region_coverage,descriptive_strata,preserve_current_study_table_rows
 from json_instance import decode_instance
+from inventory_rules import enforce_target_registry,enforce_independent_replication,outside_target_reason
 
 SITE=obj({'site_id':S,'site_name':S,'arm_ids':SS,'provenance':PROV})
 STRATUM=obj({'stratum_id':S,'stratum_label':S,'provenance':PROV})
@@ -44,6 +45,8 @@ def call(client,pid,phase,prompt,payload,schema,check=None,request_options=None)
     except (ValueError,jsonschema.ValidationError) as e:raise InvalidOutput(str(e).split('\n')[0][:600])
 def compact_sources(b):return [{k:s[k] for k in ('source_id','physical_page','kind','text')} for s in b['sources'] if s['kind'] not in ('archived_v190_table','archived_v190_table_row')]
 def inv_check(d,b):
+    enforce_target_registry(d)
+    enforce_independent_replication(d)
     validate_management_periods(d)
     bind_figure_region_coverage(d,b)
     repair_figure_routes(d)
@@ -109,7 +112,7 @@ def inventory(client,pid,b):
     return inventory_with_recovery(client,pid,b,prompt,payload)
 
 def inventory_with_recovery(client,pid,b,prompt,payload):
-    try:return call(client,pid,'inventory',prompt,payload,INV,lambda d:inv_check(d,b),{'reasoning_effort':'low'})
+    try:return call(client,pid,'inventory',prompt,payload,INV,lambda d:inv_check(d,b),{'reasoning_effort':'low','thinking':{'type':'disabled'}})
     except InvalidOutput as e:
         save(OUT/'papers'/pid/'inventory_first_failure.json',{'error':str(e),'recovery':'two_disjoint_schema_stages_thinking_disabled','same_configuration_resent':False})
         # Always reduce output scope after failure. The original full inventory
@@ -156,6 +159,10 @@ def observation_schema(inv):
     return schema
 def validate_obs(d,inv,sources,table=None):
     arms={r['arm_id']:r for r in inv['treatment_arms']};metrics={r['metric_id']:r for r in inv['metric_registry']};sites={r['site_id']:r for r in inv['site_registry']}
+    excluded=[{**r,'deterministic_exclusion_reason':outside_target_reason(r)} for r in d['observations'] if outside_target_reason(r)]
+    if excluded:
+        d.setdefault('excluded_non_target_observations',[]).extend(excluded)
+        d['observations']=[r for r in d['observations'] if not outside_target_reason(r)]
     for r in d['observations']:
         if r['arm_id'] not in arms or r['experiment_id']!=arms[r['arm_id']]['experiment_id']:raise ValueError('Unknown/mismatched arm')
         if r['outcome_domain']!=metrics[r['metric_id']]['outcome_domain']:raise ValueError('Metric-domain mismatch')
@@ -280,7 +287,7 @@ def one(client,paper):
     try:
         inv=read(folder/'inventory_raw.json') if (folder/'inventory_raw.json').exists() else inventory(client,pid,b);save(folder/'inventory_raw.json',inv)
         for group in ('experiments','treatment_arms','comparisons','assets','site_registry','stratum_registry','metric_registry','measurement_basis_rules'):
-            for r in inv[group]:bind_provenance(r,b)
+            for r in inv[group]:bind_provenance(r,b,{a['arm_id']:a for a in inv['treatment_arms']})
         bind_provenance(inv['paper'],b);save(folder/'inventory.json',inv)
         if inv['admission_confirmed'] and inv['treatment_arms'] and inv['metric_registry']:rows,errors,splits=values(client,pid,inv,b)
         else:rows=[];errors=[];splits=[];save(folder/'text_observations.json',[])

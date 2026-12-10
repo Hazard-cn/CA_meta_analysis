@@ -43,13 +43,15 @@ def ds_cost(a,multiplier=None):
 def openai_cost(usage,batch=True):
     d=usage.get('input_tokens_details') or {};hit=d.get('cached_tokens',0) or 0;write=d.get('cache_write_tokens',usage.get('cache_write_input_tokens',0)) or 0
     return ((usage['input_tokens']-hit-write)+hit*.05+write*1.25+usage['output_tokens']*5)/1e6*(.5 if batch else 1)
-from production_budget import Budget, BudgetStop
+from production_budget import Budget, BudgetStop,deepseek_paper_cap
 
 def ds_client(max_tokens=32768):
     conf=read(STAGE1/'run_manifest.json')['config'];conf['provider'].update(max_tokens=max_tokens,timeout_seconds=900,cache_partition='ca_production_v5_source_context',reasoning_effort='high')
     return DeepSeekClient(conf,api_key=read_key(ROOT/'scripts/CA_meta_screening_v2_1/.local/deepseek_key.dpapi'))
 def ds_call(client,pid,phase,system,payload,max_tokens=32768,scope='production',request_options=None):
     options={'max_tokens':max_tokens,**(request_options or {})};max_tokens=options['max_tokens']
+    if phase.startswith('inventory'):
+        options.update(thinking={'type':'disabled'},reasoning_effort='low')
     policy=read(OUT/'run_policy.json')
     now=datetime.now(timezone.utc)
     while policy['prefer_offpeak'] and peak(now):
@@ -62,7 +64,7 @@ def ds_call(client,pid,phase,system,payload,max_tokens=32768,scope='production',
     # reservation to the remaining per-paper cap; never raise the spending cap.
     budget=Budget();input_upper=(len(system.encode())+len(packed(payload).encode())+8192)*2/1e6
     used=sum(r['cost'] if r['state']=='settled' else r['reserved'] for r in budget.records() if r['provider']=='deepseek' and r['paper']==pid)
-    cap=policy.get('deepseek_per_paper_cap_cny',float('inf'))
+    cap=deepseek_paper_cap(policy,now)
     if math.isfinite(cap):
         affordable=int((cap-used-input_upper)*1e6/8)
         if affordable<4096:raise BudgetStop('Remaining per-paper budget cannot reserve a useful output')

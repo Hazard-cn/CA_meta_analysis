@@ -2,10 +2,15 @@
 import sqlite3,json,math,os
 from pathlib import Path
 from contextlib import contextmanager
-from datetime import datetime,timezone
+from datetime import datetime,timezone,timedelta
 ROOT=Path(__file__).resolve().parents[2]
 class BudgetStop(RuntimeError):pass
 def utc():return datetime.now(timezone.utc).isoformat()
+def deepseek_paper_cap(policy,at=None):
+    """Only the paper allocation changes with tariff; the combined cap never does."""
+    at=(at or datetime.now(timezone.utc)).astimezone(timezone(timedelta(hours=8)))
+    peak=at.weekday()<5 and (9<=at.hour<12 or 14<=at.hour<18)
+    return policy.get('deepseek_per_paper_peak_cap_cny' if peak else 'deepseek_per_paper_offpeak_cap_cny',policy.get('deepseek_per_paper_cap_cny',float('inf')))
 class Budget:
     def __init__(self,run_dir=None,ledger_dir=None,policy=None):
         self.run=Path(run_dir or os.environ.get('CA_PRODUCTION_RUN',ROOT/'reports/production_risk_fix3_20261125'))
@@ -35,7 +40,7 @@ class Budget:
             for pid in {i['paper'] for i in items}:
                 rr=[r for r in rows+items if r['paper']==pid and r['provider']=='deepseek']
                 if len(rr)>p['deepseek_per_paper_max_calls']:raise BudgetStop('Per-paper request cap')
-                if sum(upper(r) for r in rr)>p['deepseek_per_paper_cap_cny']+1e-10:raise BudgetStop('Per-paper cost cap')
+                if sum(upper(r) for r in rr)>deepseek_paper_cap(p)+1e-10:raise BudgetStop('Per-paper cost cap')
             db.executemany('INSERT INTO calls VALUES (?,?,?,?,?,?,?,?,?,?,?)',[(i['key'],i['provider'],i['paper'],i['phase'],self.wave,'reserved',i['reserved'],None,utc(),None,None) for i in items])
     def settle(self,key,cost,audit):
         with self.connect() as db:

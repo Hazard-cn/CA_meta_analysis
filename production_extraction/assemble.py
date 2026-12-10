@@ -64,7 +64,7 @@ def assemble_one(paper,final=True):
     inv=read(folder/'inventory.json') if (folder/'inventory.json').exists() else None
     if inv:
         for group in ('experiments','treatment_arms','comparisons','assets','site_registry','stratum_registry','metric_registry','measurement_basis_rules'):
-            for record in inv.get(group,[]):bind_provenance(record,b)
+            for record in inv.get(group,[]):bind_provenance(record,b,{a['arm_id']:a for a in inv['treatment_arms']})
         save(folder/'inventory.json',inv)
         leaves=sorted((folder/'text_parts').glob('*.json'))
         rows=[r for p in leaves for r in read(p)['observations']]

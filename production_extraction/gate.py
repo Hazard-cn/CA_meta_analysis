@@ -4,7 +4,9 @@ from collections import defaultdict
 from common import packed
 
 def norm(v):
-    return re.sub(r'\s+',' ',unicodedata.normalize('NFKC',str('' if v is None else v)).strip().casefold())
+    value=unicodedata.normalize('NFKC',str('' if v is None else v))
+    value=value.translate(str.maketrans({c:'-' for c in '‐‑‒–—−﹘﹣'}))
+    return re.sub(r'\s+',' ',value.strip().casefold())
 
 def unit_info(unit):
     u=norm(unit).replace('−','-').replace('–','-').replace('^','').replace(' ','').replace('·','').replace('⁻','-')

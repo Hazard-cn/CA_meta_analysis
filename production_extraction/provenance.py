@@ -49,13 +49,20 @@ def single_match(quote,source,table=False):
     return False,None
 
 def quote_match(quote,source,table=False):
+    ellipsis=r'(?:\[\s*(?:\.{3,}|…)\s*\]|\.{3,}|…)'
+    quote=re.sub(r'^(?:\s*'+ellipsis+r')+|(?:'+ellipsis+r'\s*)+$','',quote).strip()
     ok,kind=single_match(quote,source,table)
     if ok:return ok,kind
-    parts=re.split(r'\s*(?:\.{3,}|…|\[\s*\.\.\.\s*\])\s*',quote)
+    parts=[p.strip() for p in re.split(r'\s*'+ellipsis+r'\s*',quote) if p.strip()]
     if len(parts)>1 and all(len(canonical(x))>=12 for x in parts):
         source_normal=canonical(source);offset=0
         for part in parts:
-            q=canonical(part);at=source_normal.find(q,offset)
+            q=canonical(part);at=-1
+            for candidate in re.finditer(re.escape(q),source_normal[offset:]):
+                start=offset+candidate.start();end=start+len(q)
+                if q[0].isdigit() and start and source_normal[start-1] in '0123456789.+-±'+CONTROL:continue
+                if q[-1].isdigit() and end<len(source_normal) and (source_normal[end].isdigit() or source_normal[end]=='.' and end+1<len(source_normal) and source_normal[end+1].isdigit()):continue
+                at=start;break
             if at<0:return False,None
             offset=at+len(q)
         return True,'ordered_quoted_fragments'
@@ -89,7 +96,7 @@ def adjacent_page_match(quote,bundle,page):
             hits.append(dict(physical_pages=[first,first+1],native_pdf_margin_exclusion_fraction=[.075,.96],excluded_floating_asset_boxes=[list(x) for x in exclusions(first)+exclusions(first+1)],quote_match_method='exact_native_adjacent_page_body_fragments'))
     return hits[0] if len(hits)==1 else None
 
-def bind_provenance(row,bundle):
+def bind_provenance(row,bundle,arms=None):
     sources={s['source_id']:s for s in bundle['sources']};bound=[]
     for original in row.get('provenance',[]):
         e=copy.deepcopy(original);src=sources.get(e['source_id']);ok,kind=quote_match(e['quote'],src['text'],'table' in src['kind']) if src else (False,None)
@@ -118,6 +125,14 @@ def bind_provenance(row,bundle):
         anchors=[e for e in bound if e['quote_match'] and re.search(core,e['quote'],re.I)]
         row['core_evidence_located']=row['source_evidence_located'] or bool(anchors)
         if anchors and not row['source_evidence_located']:row['ancillary_citation_mismatch_preserved']=True
+    if 'comparison_id' in row and bound:
+        contrast=r'compar|contrast|versus|\bvs\.?\b|tillage|management systems?|treatments?|experimental design|plou?gh|plow|no.?till'
+        both=bool(arms) and all(arms.get(row.get(k),{}).get('core_evidence_located') is True for k in ('treatment_arm_id','control_arm_id'))
+        anchors=[e for e in bound if e['quote_match'] and (re.search(contrast,e['quote'],re.I) or both and 'table' in sources.get(e['source_id'],{}).get('kind',''))]
+        if anchors:
+            row['core_evidence_located']=True
+            row['comparison_anchor_source_ids']=sorted({e['source_id'] for e in anchors})
+            if not row['source_evidence_located']:row['ancillary_citation_mismatch_preserved']=True
     if 'mean_value' in row and row.get('data_location_type')!='figure':
         from gate import numeric_located
         primary=[]

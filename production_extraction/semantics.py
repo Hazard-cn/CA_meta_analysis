@@ -2,6 +2,7 @@
 import copy,re,unicodedata
 from common import hashtext
 from evidence_rules import inherit_metadata,apply_subgroups,normalize_text
+from inventory_rules import outside_target_reason
 def compact(s):return re.sub(r'[^\w]+|_', '',unicodedata.normalize('NFKC',str(s)).casefold())
 def arm_aliases(inv):return {compact(a['arm_label_reported']) for a in inv['treatment_arms']}|{compact(a['arm_id']) for a in inv['treatment_arms']}
 def location_has_armcode(value,inv):
@@ -80,6 +81,14 @@ def normalize_background_stratum(row,inv):
     return row
 def normalize_row(row,inv,legacy=False):
     row=copy.deepcopy(row);fields=('site_id','site_name_reported','stratum_id','stratum_label_reported','outcome_metric','measurement_basis','unit_reported','season_label','timepoint_within_year');before={k:row.get(k) for k in fields}
+    excluded=outside_target_reason(row)
+    if excluded:
+        row.update(target_outcome_eligible=False,non_target_exclusion_reason=excluded)
+        row.setdefault('quality_flags',[]).append(excluded)
+    exp=next((e for e in inv.get('experiments',[]) if e['experiment_id']==row.get('experiment_id')),{})
+    if exp.get('n_scope')=='subsamples_only':
+        row.setdefault('independent_n_model_reported',row.get('independent_n'))
+        row.update(independent_n=None,n_unit='unknown',uncertainty_n_scope='subsamples_or_repeated')
     aliases=arm_aliases(inv);misused=[k for k in ('site_name_reported','stratum_label_reported') if row.get(k) and compact(row[k]) in aliases]
     if misused and not legacy:raise ValueError('Treatment code used as location')
     if misused:

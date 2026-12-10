@@ -1,6 +1,50 @@
 """Source-scoped inventory completeness and conservative routing contracts."""
 import copy, hashlib, json, re
 
+def outside_target_reason(row):
+    """Inspect metric-local labels, never a mixed SOC/TN whole-table caption."""
+    domain=row.get('outcome_domain')
+    if domain and domain not in {'Yield','SOC','SWC','MBC','CE/SCE/CO2','Cost','WUE','NUE','Runoff'}:
+        return 'outside_frozen_nine_outcomes'
+    labels=' '.join(str(row.get(k,'') or '') for k in ('outcome_name_reported','outcome_metric','column_context'))
+    if domain!='NUE' and re.search(r'\bTN\b|total[ _-]+nitrogen|soil[ _-]+N[ _-]+(?:stock|content|concentration)|(?:nitrogen|\bN\b)[ _-]+stock',labels,re.I):
+        return 'non_target_total_nitrogen_not_SOC'
+    return None
+
+def enforce_target_registry(inv):
+    removed=[m for m in inv.get('metric_registry',[]) if outside_target_reason(m)]
+    ids={m['metric_id'] for m in removed}
+    if ids:
+        inv.setdefault('excluded_non_target_metrics',[]).extend(copy.deepcopy(removed))
+        inv['metric_registry']=[m for m in inv['metric_registry'] if m['metric_id'] not in ids]
+        for rule in inv.get('measurement_basis_rules',[]):rule['metric_ids']=[m for m in rule['metric_ids'] if m not in ids]
+        inv.setdefault('source_limitations',[]).append('deterministic_scope_filter: excluded non-target metric registrations; raw provider receipt preserved')
+    for asset in inv.get('assets',[]):
+        label=asset.get('caption','')
+        nitrogen=outside_target_reason(dict(outcome_domain='SOC',outcome_name_reported=label))
+        carbon=re.search(r'\bSOC\b|soil organic carbon|\bcarbon\b|\bC\s*(?:stock|concentration)',label,re.I)
+        if nitrogen and not carbon and set(asset.get('target_outcomes',[]))<= {'SOC'}:
+            asset.update(action='exclude_non_target',target_outcomes=[],scope_filter='TN_only_asset_is_not_SOC')
+
+def enforce_independent_replication(inv):
+    """A sampling count cannot establish independently assigned field replication."""
+    sub=r'\b(?:pits?|cores?|profiles?|subsamples?|sub.samples?|sampling points?|sampling positions?)\b'
+    independent=r'\breplicated\s+(?:field\s+)?(?:plots?|blocks?)\b|\b(?:plots?|blocks?)\s+(?:were\s+)?replicated\b|\b(?:three|four|five|six|[2-9]|\d{2,})\s+(?:replicate\s+)?blocks?\b|\b(?:randomi[sz]ed complete block|RCBD|completely randomi[sz]ed|split[ -]plot)\b.{0,100}\b(?:replicat|blocks?)|\b(?:independent|replicate|replicated)\s+(?:field\s+)?plots?\b'
+    for exp in inv.get('experiments',[]):
+        arms=[a for a in inv.get('treatment_arms',[]) if a.get('experiment_id')==exp['experiment_id']]
+        evidence=' '.join(p.get('quote','') for r in [exp]+arms for p in r.get('provenance',[]))
+        # Remove explicitly negated replication clauses before searching positives.
+        affirmative=re.sub(r'\b(?:not|no|without|unreplicated)\b[^.;\n]{0,100}', '',evidence,flags=re.I)
+        sampling=bool(re.search(sub,evidence+' '+str(exp.get('n_unit','')),re.I))
+        supported=bool(re.search(independent,affirmative,re.I|re.S))
+        if sampling and not supported:
+            exp.setdefault('n_scope_model_reported',exp.get('n_scope'))
+            exp.setdefault('replicates_per_treatment_model_reported',exp.get('replicates_per_treatment'))
+            exp.update(n_scope='subsamples_only',replicates_per_treatment=None,replication_guard='sampling_units_without_independent_field_replication')
+            for arm in arms:
+                arm.setdefault('independent_n_model_reported',arm.get('independent_n'))
+                arm.update(independent_n=None,n_unit='unknown')
+
 
 def bind_figure_region_coverage(inv,bundle):
     """Align declared printed figures to actual native-PDF region geometry.
