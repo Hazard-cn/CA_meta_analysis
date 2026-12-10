@@ -5,7 +5,6 @@ import re
 import time
 from datetime import datetime,timezone
 from unittest.mock import patch
-from openai import OpenAI,APIStatusError
 from field_extract.library import digest,read_json,save
 from field_extract_visual import api
 
@@ -22,52 +21,7 @@ def payload(model,prompt,items,limit):
 
 
 def nonstream(pid,stage,model,prompt,items,cap,limit,original_key):
-    args=payload(model,prompt,items,limit)
-    fingerprint=digest(json.dumps(args,ensure_ascii=False,separators=(",",":")).encode())
-    if fingerprint!=original_key:
-        raise ValueError("Recovery payload differs from the interrupted extraction")
-    key=digest((fingerprint+":nonstream1").encode())
-    with api.ledger() as db:
-        db.execute("BEGIN IMMEDIATE")
-        prior=db.execute("SELECT state,receipt FROM calls WHERE key=?",(key,)).fetchone()
-        if prior:
-            if prior[0]=="done":return json.loads(json.loads(prior[1])["content"])
-            if prior[0]=="incomplete":raise api.IncompleteVisual("Cached incomplete nonstream result")
-            raise RuntimeError("Nonstream recovery already attempted: "+prior[0])
-        origin=db.execute("SELECT held FROM calls WHERE key=? AND paper=? AND stage=?",
-                          (fingerprint,pid,stage)).fetchone()
-        if not origin:raise ValueError("Missing original token reservation")
-        held=origin[0]
-        total=db.execute("SELECT coalesce(sum(coalesce(spent,held)),0) FROM calls").fetchone()[0]
-        if total+held>min(cap,160.11):raise RuntimeError("Cumulative USD budget guard")
-        db.execute("INSERT INTO calls VALUES(?,?,?,'pending',?,NULL,?,NULL,NULL)",
-                   (key,pid,stage,held,datetime.now(timezone.utc).isoformat()))
-    start=time.monotonic()
-    try:
-        with OpenAI(api_key=api.read_credential(),base_url="https://api.openai.com/v1",max_retries=0,timeout=300) as client:
-            result=client.responses.create(**args,extra_headers={"Idempotency-Key":key})
-    except APIStatusError as exc:
-        with api.ledger() as db:
-            db.execute("UPDATE calls SET state=?,spent=?,elapsed=? WHERE key=?",("http_"+str(exc.status_code),
-                       0 if exc.status_code in (400,401,403,429) else None,time.monotonic()-start,key))
-        raise
-    usage=result.usage.model_dump() if result.usage else {}
-    details=usage.get("input_tokens_details") or {}
-    cached=details.get("cached_tokens") or 0
-    written=details.get("cache_write_tokens") or 0
-    inp,hit,write,out=api.RATES[model]
-    spent=None if "input_tokens" not in usage or "output_tokens" not in usage else (
-        (usage["input_tokens"]-cached-written)*inp+cached*hit+written*write+usage["output_tokens"]*out)/1e6
-    try:content=json.loads(result.output_text)
-    except (TypeError,ValueError):content=None
-    valid=result.status=="completed" and isinstance(content,dict)
-    receipt=dict(id=result.id,model=result.model,status=result.status,usage=usage,content=result.output_text,
-                 request_sha256=key,original_request=fingerprint,delivery="nonstream_recovery")
-    with api.ledger() as db:
-        db.execute("UPDATE calls SET state=?,spent=?,elapsed=?,receipt=? WHERE key=?",(
-            "done" if valid else "incomplete",spent,time.monotonic()-start,json.dumps(receipt,ensure_ascii=False),key))
-    if not valid:raise api.IncompleteVisual("Incomplete nonstream result saved")
-    return content
+    raise PermissionError("Historical mixed-use requests cannot be retried.")
 
 
 @contextlib.contextmanager

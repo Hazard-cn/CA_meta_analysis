@@ -80,7 +80,8 @@ def run(p,key,cap,provider="deepseek",max_usd=1):
             instructions=PROMPT.replace('[[100,0],[900,100]]','[ [coordinate_at_tick_A, printed_tick_A], [coordinate_at_tick_B, printed_tick_B] ]')
             if provider=="gpt":
                 from .gpt_vision import complete_image
-                reply=complete_image(p["id"],stage,SCOPE+"\n"+instructions,payload,max_usd)
+                from .image_only import GRAPH
+                reply=complete_image(p["id"],"graph_coordinates",GRAPH,payload[1:],max_usd)
             else:
                 reply=complete(p["id"],stage,SCOPE+"\n"+instructions,payload,10500,cap)
             panels=[]

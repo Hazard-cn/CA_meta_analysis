@@ -28,7 +28,7 @@ One decision per identifier. Keep decisions compact. Each paired estimate keeps 
 and evidence checks separately."""
 
 
-def annotate(p,evidence,inventory,tables,cap,folder):
+def annotate(p,evidence,inventory,tables,cap,folder,request=None):
     pairs=tables["pair_candidates"]
     tables["meta_inputs"]=[]
     if not pairs:return
@@ -49,7 +49,7 @@ def annotate(p,evidence,inventory,tables,cap,folder):
                           contexts=scopes,periods=sorted({str(v.get("season_label")) for v in links})))
     keys=[k for k in inventory.get("methods_keys") or [] if isinstance(k,str) and k in evidence]
     if not keys:keys=[k for k,v in evidence.items() if v["doc"]=="main"]
-    result=visual_request(p["id"],"scoped_intervention_rules",TASK+"\n"+policy(),[
+    result=(request or visual_request)(p["id"],"scoped_intervention_rules",TASK+"\n"+policy(),[
         text_item(encoded(dict(registered_contrasts=specs,original_design=inventory.get("decision_rules")))),
         *source_inputs(evidence,keys)],cap)
     revise(folder/"intervention_scope.json",result)

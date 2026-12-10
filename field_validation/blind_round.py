@@ -80,6 +80,9 @@ def freeze_round(number,engine="baseline"):
             doc["rules"]["estimand"]="Separate the intervention studied from design quality and eligibility for tillage alone. Retaining a genuinely different rotation as a secondary comparison with tillage explicitly excluded is valid. Unresolved numerical or management rows can remain in raw tables; unsupported rows exported as usable indicate an error."
             doc["rules"]["pass"]+=" For this version reverse-sample the forwarded meta_inputs file. Audit whether each sampled original-backed pair is correctly forwarded for its own estimand or held for a documented reason; an empty output cannot pass by suppressing supported pairs."
         if engine=="checked_sources":
+            doc["rules"]["blindness"]="DeepSeek receives original-only source text and fixed pixel transcriptions, independently of the extractor output. Both scientific readers use the same model family. A final pass needs Codex adjudication against original sources; model agreement alone is insufficient."
+            doc["rules"]["cost"]="DeepSeek scientific work uses the shared CNY 400 ceiling. OpenAI only copies visible content or graphical coordinates with fixed input schemas. Original-only scores, design and scientific decisions use no GPT API. Unresolved charges stay reserved."
+            doc["provider_policy"]="image_transcription_only_v1"
             modules.append("field_extract_checked")
             doc["checked_extractor"]={p.name:digest(p.read_bytes()) for p in (ROOT/"field_extract_checked").glob("*.py")}
             doc["rules"]["measurement_basis"]="Retain printed scale and separate proposed conversions. Check whole-soil versus fraction denominators, reported units and stratum-specific pairing evidence. Distinguish reported replication counts from independent n used for weighting."

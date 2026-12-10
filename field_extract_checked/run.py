@@ -13,7 +13,7 @@ from field_extract_verified.originals import collect
 from field_extract_visual.run import assemble
 from .crosscheck import reconcile
 from .endpoints import verify
-from .read_sources import read
+from .read_sources import read, checked_image
 
 
 def bind_value_reviews(paper_id,answers,tables,reviews):
@@ -69,7 +69,7 @@ def bind_pair_evidence(paper_id,answers,tables):
 
 def one(paper, destination, cap):
     if (destination/"counts.json").is_file():return read_json(destination/"counts.json")
-    folder=ROOT/"reports/field_checked_v5/papers"/paper["id"]
+    folder=ROOT/"reports/field_checked_image_only_v6/papers"/paper["id"]
     evidence,issues=collect(paper)
     include_legacy(paper,evidence,issues)
     inventory,answers=read(paper,evidence,issues,cap,folder)
@@ -77,7 +77,7 @@ def one(paper, destination, cap):
     tables=assemble(paper,evidence,inventory,answers,issues)
     bind_value_reviews(paper["id"],answers,tables,reviews)
     bind_pair_evidence(paper["id"],answers,tables)
-    annotate(paper,evidence,inventory,tables,cap,folder)
+    annotate(paper,evidence,inventory,tables,cap,folder,request=checked_image)
     verify(paper,evidence,inventory,tables,folder)
     destination.parent.mkdir(parents=True,exist_ok=True)
     counts={name:len(rows) for name,rows in tables.items()}

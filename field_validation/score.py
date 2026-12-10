@@ -8,7 +8,6 @@ import time
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor,as_completed
 from pathlib import Path
-from field_extract.gpt_vision import complete_image
 from field_extract.library import digest,read_csv,read_json,save
 from field_extract.plan import policy
 from .blind_round import BASE,BOOK,RULES

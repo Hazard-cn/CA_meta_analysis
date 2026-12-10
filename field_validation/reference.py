@@ -15,7 +15,6 @@ from zipfile import ZipFile
 import fitz
 from docx import Document
 from PIL import Image
-from field_extract.gpt_vision import complete_image
 from field_extract.library import REPORT,atomic,digest,read_json,save
 from field_extract.plan import policy
 from .blind_round import BASE,BOOK,RULES
@@ -36,14 +35,9 @@ Use one or two values for unpairable concerns with contrast=ineligible. Distingu
 def words(t):return {"type":"text","text":t}
 
 def review_request(pid,stage,prompt,blocks,cap):
-    try:return complete_image(pid,stage,prompt,blocks,cap)
-    except Exception:
-        from contextlib import closing
-        with closing(sqlite3.connect(REPORT/"gpt_vision.sqlite3",timeout=30)) as db:
-            row=db.execute("SELECT state FROM calls WHERE paper=? AND stage=? ORDER BY started DESC LIMIT 1",(pid,stage)).fetchone()
-        if not row or row[0] not in {"http_429","http_500","http_502","http_503","http_504","http_520","incomplete"}:raise
-    time.sleep(2)
-    return complete_image(pid,stage+"_retry1",prompt,blocks+[words("Delivery retry of the identical scientific task; follow the same criteria.")],cap)
+    from field_extract_checked.source_text import reference_request
+    return reference_request(pid,stage,prompt,blocks,cap)
+
 
 def photo(folder,data,label):
     sha=digest(data);p=folder/"images"/(sha+".jpg")
@@ -58,8 +52,8 @@ def packet(p,folder,expanded=False):
             with fitz.open(stream=raw,filetype="pdf") as pdf:
                 for page in pdf:
                     txt=page.get_text(sort=True)
-                    pix=page.get_pixmap(matrix=fitz.Matrix(1.8,1.8),alpha=False,colorspace=fitz.csRGB)
-                    blocks.extend(photo(folder,pix.tobytes("jpeg",jpg_quality=85),f"{label} physical page {page.number+1}"))
+                    pix=page.get_pixmap(matrix=fitz.Matrix(2,2),alpha=False,colorspace=fitz.csRGB)
+                    blocks.extend(photo(folder,pix.tobytes("jpeg",jpg_quality=88),f"{label} physical page {page.number+1}"))
                     if txt.strip():blocks.append(words(f"Searchable text, same {label} page {page.number+1}:\n"+txt))
         elif ext in {".jpg",".jpeg",".png",".tif",".tiff",".webp",".bmp"}:
             with Image.open(io.BytesIO(raw)) as original:

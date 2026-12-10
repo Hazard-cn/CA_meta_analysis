@@ -1,44 +1,35 @@
 """Read each original source, with a bounded continuation for a confirmed truncated answer."""
 import json
 
-from field_extract.gpt_vision import MODEL
-from field_extract.library import digest, revise
-from field_extract.plan import SCOPE,policy
+from field_extract.library import revise
+from field_extract.plan import SCOPE,policy,sources
 from field_extract.provider import complete,IncompleteAnswer
 from field_extract_scoped.read import (CELLS,GRID,DESIGN,VALUES,apply_n_evidence,encoded,
     get_groups,image_item,normalized_inventory,prose_inputs,source_inputs,table_region,
     target_count,text_blocks,text_item,visual_request)
-from field_extract_visual.api import ledger,request
-
-
-def checked_image(pid,stage,prompt,items,cap):
-    try:return visual_request(pid,stage,prompt,items,cap)
-    except (ValueError,RuntimeError) as exc:
-        if str(exc) not in ("Incomplete vision result retained","Unresolved prior vision request; reservation retained"):
-            raise
-        # The primary reader's ledger distinguishes a delivered but truncated response
-        # from a request whose delivery is unknown. Only the first permits this fallback.
-        inputs=[dict(type="input_text",text="Return the requested digitization as a JSON object.")]
-        for item in items:
-            if item["type"]=="input_text":inputs.append(dict(type="input_text",text=item["text"]))
-            else:inputs.append(dict(type="input_image",image_url=item["image_url"],detail="high"))
-        payload=dict(model=MODEL,instructions=prompt,input=[dict(role="user",content=inputs)],
-            reasoning={"effort":"high"},text={"format":{"type":"json_object"}},service_tier="default",
-            store=False,max_output_tokens=12000)
-        key=digest(json.dumps(payload,ensure_ascii=False).encode())
-        with ledger() as db:
-            origin=db.execute("SELECT state FROM calls WHERE key=? AND paper=?",(key,pid)).fetchone()
-        if origin!=("incomplete",):raise
-    return request(pid,"checked_extended_"+stage,"gpt-6.2-sol",prompt,items,cap,24000)
+from .source_text import extraction_request as checked_image, needs_visual, visual_text
 
 
 def read(p,evidence,issues,cap,folder):
     blocks=text_blocks(evidence);index=[]
+    pid=p["id"]
+    native_pages,grids=sources(p)
+    for source in evidence.values():
+        if source["doc"]=="main" and source["page"]:
+            page=source["page"]
+            source["text"]+="\nLayout-preserving text from the original PDF:\n"+native_pages[page-1]
+            for grid_id,grid in grids.items():
+                if not grid_id.startswith("p") or grid.get("page")!=page or not grid.get("grid"):continue
+                source["text"]+="\nArchived table region "+grid_id+"; confirm headings against page:\n"+encoded(grid["grid"])
+        if source["images"] and (not source["page"] or needs_visual(source["text"].split("Layout-preserving text")[0])):
+            records=[]
+            for path in source["images"]:
+                records.append(visual_text(pid,image_item(path)["image_url"],cap))
+            source["text"]+="\nOriginal visual transcription at "+source["locator"]+"\n"+"\n".join(records)
     for key,source in evidence.items():
         label=f"Physical source {key}; {source['locator']}\n"
         body="\n".join(f"block {i}: {b['text']}" for i,b in blocks[key].items()) if key in blocks else source["text"]
-        index.append(text_item(label+body))
-        index.extend(image_item(path) for path in source["images"])
+        index.append(text_item(label+body+("\n"+source["text"] if key in blocks else "")))
     pid=p["id"]
     raw=checked_image(pid,"scoped_inventory",SCOPE+"\n"+DESIGN+"\n"+GRID+"\n"+policy(),index,cap)
     inv=normalized_inventory(raw,evidence);revise(folder/"inventory.json",inv)
@@ -53,13 +44,14 @@ def read(p,evidence,issues,cap,folder):
         key=s["key"];keys=[key,*s["continuation_keys"]];available={k:evidence[k] for k in keys}
         page=evidence[key];visual=any(v["images"] for v in available.values())
         items=prose_inputs(key,s,page,blocks,folder) if s.get("kind")=="prose" and key in blocks else None
+        crop=None
         if not items and s.get("kind")=="table":
             crop=table_region(p,s,page,folder)
             if crop:items=crop[0]
         if not items:
             items=source_inputs(evidence,keys) if visual else [text_item(k+" "+v["locator"]+"\n"+v["text"]) for k,v in available.items()]
         def transcribe(stage,prompt,inputs):
-            if visual:result=checked_image(pid,stage,prompt,inputs,cap)
+            if visual:result=checked_image(pid,stage,prompt,inputs,cap,read_pixels=bool(crop) or (s.get("kind")=="figure" and "Original visual transcription" not in page["text"]))
             else:
                 text="\n".join(v["text"] for v in inputs)
                 try:result=complete(pid,stage+"_native",prompt,text,14000)

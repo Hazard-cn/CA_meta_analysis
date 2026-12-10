@@ -9,6 +9,7 @@ from pathlib import Path
 
 from openai import OpenAI, APIStatusError
 from .library import REPORT,digest
+from .image_only import image_blocks
 
 MODEL="gpt-6.1-terra"
 
@@ -24,8 +25,7 @@ def read_credential():
 
 
 def complete_image(paper,stage,instructions,blocks,max_usd):
-    inputs=[dict(type="input_text",text=b["text"]) if b["type"]=="text" else
-            dict(type="input_image",image_url=b["image_url"]["url"],detail="high") for b in blocks]
+    inputs=image_blocks(stage,instructions,blocks)
     inputs.insert(0,dict(type="input_text",text="Return the requested digitization as a JSON object."))
     if not any(x["type"]=="input_image" for x in inputs):raise ValueError("Vision requests require original images")
     args=dict(model=MODEL,instructions=instructions,input=[dict(role="user",content=inputs)],
