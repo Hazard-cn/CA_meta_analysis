@@ -1,0 +1,31 @@
+quality_flag,flag_codes,status,reason,paper_counts,decided_by,decided_on
+ICLS_column_identity_inferred_from_Table5_marginal_values,H11,approved_maps_to_code,"Column identity inferred, not printed; a wrong inference swaps the arms","{""CA000018"": 8}",project owner,2026-11-27
+OCR_unit_missing_m_prefix_in_abstract,R04,approved_maps_to_code,Unit prefix uncertain; reviewer checks magnitude,"{""CA000067"": 2}",project owner,2026-11-27
+OCR_unit_superscript_in_header,I03,approved_maps_to_code,OCR formatting normalized; value unaffected,"{""CA000015"": 18}",project owner,2026-11-27
+ambiguous_arm_label_PR_continuous_pasture,H11,approved_maps_to_code,Arm label cannot be tied to exactly one arm,"{""CA000018"": 1}",project owner,2026-11-27
+ambiguous_planned_treatment_identity,,approved_note_only,Planned-treatment alias note; arm identity is set by structured IDs and timing by H07,"{""CA000015"": 233}",project owner,2026-11-27
+ambiguous_reference_condition_not_field_water_mean,,approved_note_only,Note only; structured fields determine flags,"{""CA000015"": 12}",project owner,2026-11-27
+ambiguous_target_yield_non_grain_or_seed,R05,approved_maps_to_code,"Yield basis (grain, seed or other) unclear","{""CA000102"": 17}",project owner,2026-11-27
+ambiguous_unit_between_planning_and_reading,R04,approved_maps_to_code,Unit uncertain between inventory and reading; reviewer checks magnitude,"{""CA000015"": 64}",project owner,2026-11-27
+approximate_text_value,,approved_note_only,Note only; structured fields determine flags,"{""CA000018"": 1}",project owner,2026-11-27
+arm_specific_timepoint_from_footnote_c,,approved_note_only,Note only; structured fields determine flags,"{""CA000015"": 6}",project owner,2026-11-27
+asterisk_significance_marker,,approved_note_only,Significance marker; no effect on mean or weight,"{""CA000064"": 1}",project owner,2026-11-27
+header_unit_ocr_formatting,I03,approved_maps_to_code,OCR formatting normalized; value unaffected,"{""CA000015"": 12}",project owner,2026-11-27
+letter_annotation_attached_no_space,I03,approved_maps_to_code,Significance letter separated from the value; value unaffected,"{""CA000067"": 4}",project owner,2026-11-27
+marginal_mean_over_establishment_methods,,approved_note_only,Covered by aggregation_level (structured),"{""CA000102"": 10}",project owner,2026-11-27
+marginal_mean_over_seasons,,approved_note_only,Covered by aggregation_level (structured),"{""CA000102"": 25}",project owner,2026-11-27
+marginal_over_establishment_methods,,approved_note_only,Covered by aggregation_level (structured),"{""CA000102"": 4}",project owner,2026-11-27
+marginal_over_seasons,,approved_note_only,Covered by aggregation_level (structured),"{""CA000102"": 10}",project owner,2026-11-27
+metric_registry_lacks_ESD_0_20; assigned_ESD_0_30_metric_id_with_actual_0_20_cm_depth_fields,R05,approved_maps_to_code,Metric ID depth differs from the actual depth fields,"{""CA000018"": 7}",project owner,2026-11-27
+no_per_arm_absolute_change_reported,,approved_note_only,Note only; structured fields determine flags,"{""CA000067"": 1}",project owner,2026-11-27
+no_per_cell_error_reported,,approved_note_only,Variance tier already blocked by W04 (structured),"{""CA000102"": 51}",project owner,2026-11-27
+no_per_mean_error_reported,,approved_note_only,Variance tier already blocked by W04 (structured),"{""CA000102"": 34}",project owner,2026-11-27
+printed_significance_letter,,approved_note_only,Variance tier already blocked by W04 (structured) on these rows,"{""CA000037"": 5}",project owner,2026-11-27
+row_label_combines_site_and_depth,,approved_note_only,Note only; structured fields determine flags,"{""CA000015"": 6}",project owner,2026-11-27
+significance_letter_present_not_uncertainty,,approved_note_only,Variance tier already blocked by W04 (structured) on these rows,"{""CA000037"": 4}",project owner,2026-11-27
+significance_marker_present,,approved_note_only,Significance marker; no effect on mean or weight,"{""CA000064"": 1}",project owner,2026-11-27
+site_inherited_from_row4,,approved_note_only,Note only; structured fields determine flags,"{""CA000015"": 12}",project owner,2026-11-27
+timepoint_from_footnote_b,,approved_note_only,Note only; structured fields determine flags,"{""CA000015"": 6}",project owner,2026-11-27
+treatment_contrast_not_arm_mean,H08,approved_maps_to_code,"Value is a difference between arms, not an arm mean; lnRR undefined","{""CA000067"": 1}",project owner,2026-11-27
+unit_reported_kg_m2_metric_registry_Mg_ha,R04,approved_maps_to_code,Unit differs from the metric registry unit; reviewer checks conversion,"{""CA000018"": 7}",project owner,2026-11-27
+unreadable_point_overlap,H02,approved_maps_to_code,Registry legacy exact string; no readable mean,"{""CA000015"": 67, ""CA000018"": 8}",project owner,2026-11-27

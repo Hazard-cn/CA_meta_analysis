@@ -1,0 +1,33 @@
+{
+  "locked": 60,
+  "exported": 7,
+  "reference_locked": 8,
+  "compared": 7,
+  "all_statuses": {
+    "fail": 6,
+    "inconclusive": 1,
+    "technical_failure": 1,
+    "pending": 52
+  },
+  "passed": 0,
+  "historical_calibration_matches": 0,
+  "all_passed_including_calibration": 0,
+  "positive_passes": 0,
+  "passes_with_verified_pairs": 0,
+  "verified_negative_passes": 0,
+  "observed_passing_families": 0,
+  "source_identified_shared_field_groups": 0,
+  "reviewer_supported_sampled_pairs": 12,
+  "papers_with_reviewer_supported_sampled_pair": 6,
+  "sampled_source_checks": 26,
+  "reviewer_dimensions": {
+    "means_and_units": 22,
+    "dispersion_and_n": 22,
+    "context": 24,
+    "direction": 21,
+    "contrast_class": 21
+  },
+  "reverse_checks": 10,
+  "reverse_accepted": 4,
+  "threshold_met": false
+}

@@ -1,0 +1,2151 @@
+{
+  "Annual SOC stock change rate": {
+    "outcome_domain": "SOC",
+    "outcome_metric": "soc_sequestration_rate",
+    "carbon_pool": "bulk_soil",
+    "carbon_pool_label": "",
+    "mapping_status": "resolved"
+  },
+  "Average wheat yields": {
+    "outcome_domain": "Yield",
+    "outcome_metric": "grain_yield",
+    "carbon_pool": "",
+    "carbon_pool_label": "",
+    "mapping_status": "resolved"
+  },
+  "Bulk soil total SOC stock (Mg ha-1)": {
+    "outcome_domain": "SOC",
+    "outcome_metric": "soc_stock",
+    "carbon_pool": "bulk_soil",
+    "carbon_pool_label": "",
+    "mapping_status": "resolved"
+  },
+  "C content (g/kg) in whole soil": {
+    "outcome_domain": "SOC",
+    "outcome_metric": "soc_concentration",
+    "carbon_pool": "bulk_soil",
+    "carbon_pool_label": "",
+    "mapping_status": "resolved"
+  },
+  "C stock at 10–30 cm": {
+    "outcome_domain": "SOC",
+    "outcome_metric": "soc_stock",
+    "carbon_pool": "bulk_soil",
+    "carbon_pool_label": "",
+    "mapping_status": "resolved"
+  },
+  "C-Clay": {
+    "outcome_domain": "SOC",
+    "outcome_metric": "soc_concentration",
+    "carbon_pool": "particle_size_fraction",
+    "carbon_pool_label": "clay",
+    "mapping_status": "resolved"
+  },
+  "C-Coarse silt": {
+    "outcome_domain": "SOC",
+    "outcome_metric": "soc_concentration",
+    "carbon_pool": "particle_size_fraction",
+    "carbon_pool_label": "coarse silt",
+    "mapping_status": "resolved"
+  },
+  "C-Fine silt": {
+    "outcome_domain": "SOC",
+    "outcome_metric": "soc_concentration",
+    "carbon_pool": "particle_size_fraction",
+    "carbon_pool_label": "fine silt",
+    "mapping_status": "resolved"
+  },
+  "C-LF": {
+    "outcome_domain": "SOC",
+    "outcome_metric": "soc_concentration",
+    "carbon_pool": "other_fraction",
+    "carbon_pool_label": "light fraction",
+    "mapping_status": "resolved"
+  },
+  "C-Sand": {
+    "outcome_domain": "SOC",
+    "outcome_metric": "soc_concentration",
+    "carbon_pool": "particle_size_fraction",
+    "carbon_pool_label": "sand",
+    "mapping_status": "resolved"
+  },
+  "C3-MBC": {
+    "outcome_domain": "MBC",
+    "outcome_metric": "c3-mbc",
+    "carbon_pool": "",
+    "carbon_pool_label": "",
+    "mapping_status": "resolved"
+  },
+  "C3-MBC concentration": {
+    "outcome_domain": "MBC",
+    "outcome_metric": "c3-mbc",
+    "carbon_pool": "",
+    "carbon_pool_label": "",
+    "mapping_status": "resolved"
+  },
+  "C3-SOC": {
+    "outcome_domain": "SOC",
+    "outcome_metric": "soc_concentration",
+    "carbon_pool": "other_fraction",
+    "carbon_pool_label": "c3 soc",
+    "mapping_status": "resolved"
+  },
+  "C3-SOC concentration": {
+    "outcome_domain": "SOC",
+    "outcome_metric": "soc_concentration",
+    "carbon_pool": "other_fraction",
+    "carbon_pool_label": "c3 soc",
+    "mapping_status": "resolved"
+  },
+  "C4-MBC": {
+    "outcome_domain": "MBC",
+    "outcome_metric": "c4-mbc",
+    "carbon_pool": "",
+    "carbon_pool_label": "",
+    "mapping_status": "resolved"
+  },
+  "C4-MBC concentration": {
+    "outcome_domain": "MBC",
+    "outcome_metric": "c4-mbc",
+    "carbon_pool": "",
+    "carbon_pool_label": "",
+    "mapping_status": "resolved"
+  },
+  "C4-SOC": {
+    "outcome_domain": "SOC",
+    "outcome_metric": "soc_concentration",
+    "carbon_pool": "other_fraction",
+    "carbon_pool_label": "c4 soc",
+    "mapping_status": "resolved"
+  },
+  "C4-SOC concentration": {
+    "outcome_domain": "SOC",
+    "outcome_metric": "soc_concentration",
+    "carbon_pool": "other_fraction",
+    "carbon_pool_label": "c4 soc",
+    "mapping_status": "resolved"
+  },
+  "CO2-C": {
+    "outcome_domain": "CE/SCE/CO2",
+    "outcome_metric": "flux_rate",
+    "carbon_pool": "",
+    "carbon_pool_label": "",
+    "mapping_status": "resolved"
+  },
+  "CO2-C cumulative emission over 99 days": {
+    "outcome_domain": "CE/SCE/CO2",
+    "outcome_metric": "cumulative_season",
+    "carbon_pool": "",
+    "carbon_pool_label": "",
+    "mapping_status": "resolved"
+  },
+  "CO2-C cumulative emission over first 14 days": {
+    "outcome_domain": "CE/SCE/CO2",
+    "outcome_metric": "cumulative_season",
+    "carbon_pool": "",
+    "carbon_pool_label": "",
+    "mapping_status": "resolved"
+  },
+  "CO2-C cumulative emission per t C applied over 99 days": {
+    "outcome_domain": "CE/SCE/CO2",
+    "outcome_metric": "cumulative_season",
+    "carbon_pool": "",
+    "carbon_pool_label": "",
+    "mapping_status": "resolved"
+  },
+  "CO2-C cumulative emission per t C applied over first 14 days": {
+    "outcome_domain": "CE/SCE/CO2",
+    "outcome_metric": "cumulative_season",
+    "carbon_pool": "",
+    "carbon_pool_label": "",
+    "mapping_status": "resolved"
+  },
+  "CO2-C daily flux": {
+    "outcome_domain": "CE/SCE/CO2",
+    "outcome_metric": "flux_rate",
+    "carbon_pool": "",
+    "carbon_pool_label": "",
+    "mapping_status": "resolved"
+  },
+  "CO2-C flux": {
+    "outcome_domain": "CE/SCE/CO2",
+    "outcome_metric": "flux_rate",
+    "carbon_pool": "",
+    "carbon_pool_label": "",
+    "mapping_status": "resolved"
+  },
+  "CO2-C flux rate": {
+    "outcome_domain": "CE/SCE/CO2",
+    "outcome_metric": "flux_rate",
+    "carbon_pool": "",
+    "carbon_pool_label": "",
+    "mapping_status": "resolved"
+  },
+  "Ca-OC": {
+    "outcome_domain": "SOC",
+    "outcome_metric": "soc_concentration",
+    "carbon_pool": "chemically_bound",
+    "carbon_pool_label": "ca bound",
+    "mapping_status": "resolved"
+  },
+  "Ca-bound SOC concentration": {
+    "outcome_domain": "SOC",
+    "outcome_metric": "soc_concentration",
+    "carbon_pool": "chemically_bound",
+    "carbon_pool_label": "ca bound",
+    "mapping_status": "resolved"
+  },
+  "Calculated wheat yield in t ha−1 (DM)": {
+    "outcome_domain": "Yield",
+    "outcome_metric": "grain_yield",
+    "carbon_pool": "",
+    "carbon_pool_label": "",
+    "mapping_status": "resolved"
+  },
+  "Change (over initial status) in total soil organic C stock in the 0-30 layer": {
+    "outcome_domain": "SOC",
+    "outcome_metric": "soc_stock_change",
+    "carbon_pool": "bulk_soil",
+    "carbon_pool_label": "",
+    "mapping_status": "resolved"
+  },
+  "Clay-associated C concentration": {
+    "outcome_domain": "SOC",
+    "outcome_metric": "soc_concentration",
+    "carbon_pool": "particle_size_fraction",
+    "carbon_pool_label": "clay",
+    "mapping_status": "resolved"
+  },
+  "Coarse-silt-associated C concentration": {
+    "outcome_domain": "SOC",
+    "outcome_metric": "soc_concentration",
+    "carbon_pool": "particle_size_fraction",
+    "carbon_pool_label": "coarse silt",
+    "mapping_status": "resolved"
+  },
+  "Cumulative CO2-C emission": {
+    "outcome_domain": "CE/SCE/CO2",
+    "outcome_metric": "cumulative_season",
+    "carbon_pool": "",
+    "carbon_pool_label": "",
+    "mapping_status": "resolved"
+  },
+  "Ecosystem CO2 net exchange: NEE": {
+    "outcome_domain": "ecosystem_exchange",
+    "outcome_metric": "nee_rate",
+    "carbon_pool": "",
+    "carbon_pool_label": "",
+    "mapping_status": "resolved"
+  },
+  "Ecosystem CO2 respiration: Reco": {
+    "outcome_domain": "ecosystem_respiration",
+    "outcome_metric": "reco_rate",
+    "carbon_pool": "",
+    "carbon_pool_label": "",
+    "mapping_status": "resolved"
+  },
+  "Fe/Al-OC": {
+    "outcome_domain": "SOC",
+    "outcome_metric": "soc_concentration",
+    "carbon_pool": "chemically_bound",
+    "carbon_pool_label": "fe/al bound",
+    "mapping_status": "resolved"
+  },
+  "Fe/Al-bound SOC concentration": {
+    "outcome_domain": "SOC",
+    "outcome_metric": "soc_concentration",
+    "carbon_pool": "chemically_bound",
+    "carbon_pool_label": "fe/al bound",
+    "mapping_status": "resolved"
+  },
+  "Fine-silt-associated C concentration": {
+    "outcome_domain": "SOC",
+    "outcome_metric": "soc_concentration",
+    "carbon_pool": "particle_size_fraction",
+    "carbon_pool_label": "fine silt",
+    "mapping_status": "resolved"
+  },
+  "GM": {
+    "outcome_domain": "unresolved",
+    "outcome_metric": "unresolved:gm",
+    "carbon_pool": "",
+    "carbon_pool_label": "",
+    "mapping_status": "unresolved"
+  },
+  "GPP Mean": {
+    "outcome_domain": "GPP",
+    "outcome_metric": "gpp_rate",
+    "carbon_pool": "",
+    "carbon_pool_label": "",
+    "mapping_status": "resolved"
+  },
+  "GPP Sum": {
+    "outcome_domain": "GPP",
+    "outcome_metric": "gpp_cumulative",
+    "carbon_pool": "",
+    "carbon_pool_label": "",
+    "mapping_status": "resolved"
+  },
+  "Grain yield": {
+    "outcome_domain": "Yield",
+    "outcome_metric": "grain_yield",
+    "carbon_pool": "",
+    "carbon_pool_label": "",
+    "mapping_status": "resolved"
+  },
+  "Grain yield of rice": {
+    "outcome_domain": "Yield",
+    "outcome_metric": "grain_yield",
+    "carbon_pool": "",
+    "carbon_pool_label": "",
+    "mapping_status": "resolved"
+  },
+  "Grain yield of rice (g/m2)": {
+    "outcome_domain": "Yield",
+    "outcome_metric": "grain_yield",
+    "carbon_pool": "",
+    "carbon_pool_label": "",
+    "mapping_status": "resolved"
+  },
+  "Grain yield per gross bed-plus-furrow area": {
+    "outcome_domain": "Yield",
+    "outcome_metric": "grain_yield",
+    "carbon_pool": "",
+    "carbon_pool_label": "",
+    "mapping_status": "resolved"
+  },
+  "Grain yield per planted area": {
+    "outcome_domain": "Yield",
+    "outcome_metric": "grain_yield",
+    "carbon_pool": "",
+    "carbon_pool_label": "",
+    "mapping_status": "resolved"
+  },
+  "Labile OC stock (Mg ha−1)": {
+    "outcome_domain": "SOC",
+    "outcome_metric": "soc_stock",
+    "carbon_pool": "labile_fraction",
+    "carbon_pool_label": "labile",
+    "mapping_status": "resolved"
+  },
+  "Labile SOC concentration": {
+    "outcome_domain": "SOC",
+    "outcome_metric": "soc_concentration",
+    "carbon_pool": "labile_fraction",
+    "carbon_pool_label": "labile",
+    "mapping_status": "resolved"
+  },
+  "Labile SOC stock (equivalent soil mass)": {
+    "outcome_domain": "SOC",
+    "outcome_metric": "soc_stock",
+    "carbon_pool": "labile_fraction",
+    "carbon_pool_label": "labile",
+    "mapping_status": "resolved"
+  },
+  "Light-fraction C concentration": {
+    "outcome_domain": "SOC",
+    "outcome_metric": "soc_concentration",
+    "carbon_pool": "other_fraction",
+    "carbon_pool_label": "light fraction",
+    "mapping_status": "resolved"
+  },
+  "MBC": {
+    "outcome_domain": "MBC",
+    "outcome_metric": "mbc_concentration",
+    "carbon_pool": "",
+    "carbon_pool_label": "",
+    "mapping_status": "resolved"
+  },
+  "MBC stock": {
+    "outcome_domain": "MBC",
+    "outcome_metric": "mbc_stock",
+    "carbon_pool": "",
+    "carbon_pool_label": "",
+    "mapping_status": "resolved"
+  },
+  "MBC stock (t ha-1, site background recalculated from Murugan et al. 2014)": {
+    "outcome_domain": "MBC",
+    "outcome_metric": "mbc_stock",
+    "carbon_pool": "",
+    "carbon_pool_label": "",
+    "mapping_status": "resolved"
+  },
+  "MG": {
+    "outcome_domain": "unresolved",
+    "outcome_metric": "unresolved:mg",
+    "carbon_pool": "",
+    "carbon_pool_label": "",
+    "mapping_status": "unresolved"
+  },
+  "MGS average gross primary productivity (GPP)": {
+    "outcome_domain": "GPP",
+    "outcome_metric": "gpp_rate",
+    "carbon_pool": "",
+    "carbon_pool_label": "",
+    "mapping_status": "resolved"
+  },
+  "MGS average net ecosystem exchange of CO2 (NEE)": {
+    "outcome_domain": "ecosystem_exchange",
+    "outcome_metric": "nee_rate",
+    "carbon_pool": "",
+    "carbon_pool_label": "",
+    "mapping_status": "resolved"
+  },
+  "MGS average total ecosystem respiration (Reco)": {
+    "outcome_domain": "ecosystem_respiration",
+    "outcome_metric": "reco_rate",
+    "carbon_pool": "",
+    "carbon_pool_label": "",
+    "mapping_status": "resolved"
+  },
+  "MGS cumulative gross primary productivity (GPP)": {
+    "outcome_domain": "GPP",
+    "outcome_metric": "gpp_cumulative",
+    "carbon_pool": "",
+    "carbon_pool_label": "",
+    "mapping_status": "resolved"
+  },
+  "MGS cumulative net ecosystem exchange of CO2 (NEE)": {
+    "outcome_domain": "ecosystem_exchange",
+    "outcome_metric": "nee_cumulative",
+    "carbon_pool": "",
+    "carbon_pool_label": "",
+    "mapping_status": "resolved"
+  },
+  "MaHF/SOC": {
+    "outcome_domain": "SOC",
+    "outcome_metric": "soc_relative_index",
+    "carbon_pool": "other_fraction",
+    "carbon_pool_label": "mahf/soc",
+    "mapping_status": "resolved"
+  },
+  "Macroaggregate SOC concentration": {
+    "outcome_domain": "SOC",
+    "outcome_metric": "soc_concentration",
+    "carbon_pool": "aggregate_fraction",
+    "carbon_pool_label": "macroaggregate",
+    "mapping_status": "resolved"
+  },
+  "Macroaggregates total SOC stock (Mg ha-1)": {
+    "outcome_domain": "SOC",
+    "outcome_metric": "soc_stock",
+    "carbon_pool": "aggregate_fraction",
+    "carbon_pool_label": "macroaggregate",
+    "mapping_status": "resolved"
+  },
+  "Microaggregate SOC concentration": {
+    "outcome_domain": "SOC",
+    "outcome_metric": "soc_concentration",
+    "carbon_pool": "aggregate_fraction",
+    "carbon_pool_label": "microaggregate",
+    "mapping_status": "resolved"
+  },
+  "Microaggregates total SOC stock (Mg ha-1)": {
+    "outcome_domain": "SOC",
+    "outcome_metric": "soc_stock",
+    "carbon_pool": "aggregate_fraction",
+    "carbon_pool_label": "microaggregate",
+    "mapping_status": "resolved"
+  },
+  "Microbial biomass": {
+    "outcome_domain": "MBC",
+    "outcome_metric": "mbc_concentration",
+    "carbon_pool": "",
+    "carbon_pool_label": "",
+    "mapping_status": "resolved"
+  },
+  "Microbial biomass C": {
+    "outcome_domain": "MBC",
+    "outcome_metric": "mbc_concentration",
+    "carbon_pool": "",
+    "carbon_pool_label": "",
+    "mapping_status": "resolved"
+  },
+  "NEE Mean": {
+    "outcome_domain": "ecosystem_exchange",
+    "outcome_metric": "nee_rate",
+    "carbon_pool": "",
+    "carbon_pool_label": "",
+    "mapping_status": "resolved"
+  },
+  "NEE Sum": {
+    "outcome_domain": "ecosystem_exchange",
+    "outcome_metric": "nee_cumulative",
+    "carbon_pool": "",
+    "carbon_pool_label": "",
+    "mapping_status": "resolved"
+  },
+  "Non-labile OC stock (Mg ha−1)": {
+    "outcome_domain": "SOC",
+    "outcome_metric": "soc_stock",
+    "carbon_pool": "other_fraction",
+    "carbon_pool_label": "non labile",
+    "mapping_status": "resolved"
+  },
+  "Non-labile SOC concentration": {
+    "outcome_domain": "SOC",
+    "outcome_metric": "soc_concentration",
+    "carbon_pool": "other_fraction",
+    "carbon_pool_label": "non labile",
+    "mapping_status": "resolved"
+  },
+  "Non-labile SOC stock (equivalent soil mass)": {
+    "outcome_domain": "SOC",
+    "outcome_metric": "soc_stock",
+    "carbon_pool": "other_fraction",
+    "carbon_pool_label": "non labile",
+    "mapping_status": "resolved"
+  },
+  "OC stock change over initial status": {
+    "outcome_domain": "SOC",
+    "outcome_metric": "soc_stock_change",
+    "carbon_pool": "bulk_soil",
+    "carbon_pool_label": "",
+    "mapping_status": "resolved"
+  },
+  "Organic C": {
+    "outcome_domain": "SOC",
+    "outcome_metric": "soc_concentration",
+    "carbon_pool": "bulk_soil",
+    "carbon_pool_label": "",
+    "mapping_status": "resolved"
+  },
+  "Organic C (g kg−1 soil)": {
+    "outcome_domain": "SOC",
+    "outcome_metric": "soc_concentration",
+    "carbon_pool": "bulk_soil",
+    "carbon_pool_label": "",
+    "mapping_status": "resolved"
+  },
+  "Organic C stock (kg ha−1)a": {
+    "outcome_domain": "SOC",
+    "outcome_metric": "soc_stock",
+    "carbon_pool": "bulk_soil",
+    "carbon_pool_label": "",
+    "mapping_status": "resolved"
+  },
+  "POM-C stock": {
+    "outcome_domain": "SOC",
+    "outcome_metric": "soc_stock",
+    "carbon_pool": "particle_size_fraction",
+    "carbon_pool_label": "pom c stock",
+    "mapping_status": "resolved"
+  },
+  "PUE": {
+    "outcome_domain": "WUE",
+    "outcome_metric": "precipitation_use_efficiency_grain",
+    "carbon_pool": "",
+    "carbon_pool_label": "",
+    "mapping_status": "resolved"
+  },
+  "Proportion of labile C to total SOC": {
+    "outcome_domain": "SOC",
+    "outcome_metric": "soc_relative_index",
+    "carbon_pool": "labile_fraction",
+    "carbon_pool_label": "proportion of labile c to total soc",
+    "mapping_status": "resolved"
+  },
+  "Reco Mean": {
+    "outcome_domain": "ecosystem_respiration",
+    "outcome_metric": "reco_rate",
+    "carbon_pool": "",
+    "carbon_pool_label": "",
+    "mapping_status": "resolved"
+  },
+  "Reco Sum": {
+    "outcome_domain": "ecosystem_respiration",
+    "outcome_metric": "reco_cumulative",
+    "carbon_pool": "",
+    "carbon_pool_label": "",
+    "mapping_status": "resolved"
+  },
+  "Runoff coefficient: irrigation-induced": {
+    "outcome_domain": "Runoff",
+    "outcome_metric": "runoff_coefficient",
+    "carbon_pool": "",
+    "carbon_pool_label": "",
+    "mapping_status": "resolved"
+  },
+  "Runoff depth: harvested excess surface drainage": {
+    "outcome_domain": "Runoff",
+    "outcome_metric": "runoff_depth",
+    "carbon_pool": "",
+    "carbon_pool_label": "",
+    "mapping_status": "resolved"
+  },
+  "Runoff depth: irrigation-induced": {
+    "outcome_domain": "Runoff",
+    "outcome_metric": "runoff_depth",
+    "carbon_pool": "",
+    "carbon_pool_label": "",
+    "mapping_status": "resolved"
+  },
+  "SOC": {
+    "outcome_domain": "SOC",
+    "outcome_metric": "soc_concentration",
+    "carbon_pool": "bulk_soil",
+    "carbon_pool_label": "",
+    "mapping_status": "resolved"
+  },
+  "SOC (%)": {
+    "outcome_domain": "SOC",
+    "outcome_metric": "soc_concentration",
+    "carbon_pool": "bulk_soil",
+    "carbon_pool_label": "",
+    "mapping_status": "resolved"
+  },
+  "SOC (g kg−1)": {
+    "outcome_domain": "SOC",
+    "outcome_metric": "soc_concentration",
+    "carbon_pool": "bulk_soil",
+    "carbon_pool_label": "",
+    "mapping_status": "resolved"
+  },
+  "SOC concentration": {
+    "outcome_domain": "SOC",
+    "outcome_metric": "soc_concentration",
+    "carbon_pool": "bulk_soil",
+    "carbon_pool_label": "",
+    "mapping_status": "resolved"
+  },
+  "SOC concentration (Corg, g kg-1)": {
+    "outcome_domain": "SOC",
+    "outcome_metric": "soc_concentration",
+    "carbon_pool": "bulk_soil",
+    "carbon_pool_label": "",
+    "mapping_status": "resolved"
+  },
+  "SOC concentration (SOC, %)": {
+    "outcome_domain": "SOC",
+    "outcome_metric": "soc_concentration",
+    "carbon_pool": "bulk_soil",
+    "carbon_pool_label": "",
+    "mapping_status": "resolved"
+  },
+  "SOC concentration (TOC, Table 5 marginal mean)": {
+    "outcome_domain": "SOC",
+    "outcome_metric": "soc_concentration",
+    "carbon_pool": "bulk_soil",
+    "carbon_pool_label": "",
+    "mapping_status": "resolved"
+  },
+  "SOC concentration (g 100 g-1)": {
+    "outcome_domain": "SOC",
+    "outcome_metric": "soc_concentration",
+    "carbon_pool": "bulk_soil",
+    "carbon_pool_label": "",
+    "mapping_status": "resolved"
+  },
+  "SOC concentration (g kg-1 soil)": {
+    "outcome_domain": "SOC",
+    "outcome_metric": "soc_concentration",
+    "carbon_pool": "bulk_soil",
+    "carbon_pool_label": "",
+    "mapping_status": "resolved"
+  },
+  "SOC concentration (g kg-1)": {
+    "outcome_domain": "SOC",
+    "outcome_metric": "soc_concentration",
+    "carbon_pool": "bulk_soil",
+    "carbon_pool_label": "",
+    "mapping_status": "resolved"
+  },
+  "SOC concentration (g kg-1, BD- and depth-weighted average)": {
+    "outcome_domain": "SOC",
+    "outcome_metric": "soc_concentration",
+    "carbon_pool": "bulk_soil",
+    "carbon_pool_label": "",
+    "mapping_status": "resolved"
+  },
+  "SOC concentration (g/kg, whole-soil C)": {
+    "outcome_domain": "SOC",
+    "outcome_metric": "soc_concentration",
+    "carbon_pool": "bulk_soil",
+    "carbon_pool_label": "",
+    "mapping_status": "resolved"
+  },
+  "SOC fraction stock: fLF plus oLF": {
+    "outcome_domain": "SOC",
+    "outcome_metric": "soc_stock",
+    "carbon_pool": "other_fraction",
+    "carbon_pool_label": "flf plus olf",
+    "mapping_status": "resolved"
+  },
+  "SOC fraction stock: free light": {
+    "outcome_domain": "SOC",
+    "outcome_metric": "soc_stock",
+    "carbon_pool": "other_fraction",
+    "carbon_pool_label": "free light",
+    "mapping_status": "resolved"
+  },
+  "SOC fraction stock: mineral-associated heavy": {
+    "outcome_domain": "SOC",
+    "outcome_metric": "soc_stock",
+    "carbon_pool": "other_fraction",
+    "carbon_pool_label": "mineral associated heavy",
+    "mapping_status": "resolved"
+  },
+  "SOC fraction stock: occluded light": {
+    "outcome_domain": "SOC",
+    "outcome_metric": "soc_stock",
+    "carbon_pool": "other_fraction",
+    "carbon_pool_label": "occluded light",
+    "mapping_status": "resolved"
+  },
+  "SOC sequestration / accumulation rate (Mg ha-1 yr-1)": {
+    "outcome_domain": "SOC",
+    "outcome_metric": "soc_sequestration_rate",
+    "carbon_pool": "bulk_soil",
+    "carbon_pool_label": "",
+    "mapping_status": "resolved"
+  },
+  "SOC stock": {
+    "outcome_domain": "SOC",
+    "outcome_metric": "soc_stock",
+    "carbon_pool": "bulk_soil",
+    "carbon_pool_label": "",
+    "mapping_status": "resolved"
+  },
+  "SOC stock (Mg ha-1, ESM basis)": {
+    "outcome_domain": "SOC",
+    "outcome_metric": "soc_stock",
+    "carbon_pool": "bulk_soil",
+    "carbon_pool_label": "",
+    "mapping_status": "resolved"
+  },
+  "SOC stock (Organic C, Mg ha-1 soil)": {
+    "outcome_domain": "SOC",
+    "outcome_metric": "soc_stock",
+    "carbon_pool": "bulk_soil",
+    "carbon_pool_label": "",
+    "mapping_status": "resolved"
+  },
+  "SOC stock (Soil C, kg m-2)": {
+    "outcome_domain": "SOC",
+    "outcome_metric": "soc_stock",
+    "carbon_pool": "bulk_soil",
+    "carbon_pool_label": "",
+    "mapping_status": "resolved"
+  },
+  "SOC stock (TOC storage, Mg ha-1, equivalent soil mass basis)": {
+    "outcome_domain": "SOC",
+    "outcome_metric": "soc_stock",
+    "carbon_pool": "bulk_soil",
+    "carbon_pool_label": "",
+    "mapping_status": "resolved"
+  },
+  "SOC stock (TOC, Mg ha-1)": {
+    "outcome_domain": "SOC",
+    "outcome_metric": "soc_stock",
+    "carbon_pool": "bulk_soil",
+    "carbon_pool_label": "",
+    "mapping_status": "resolved"
+  },
+  "SOC stock (Total organic C, Mg ha-1, fixed-depth)": {
+    "outcome_domain": "SOC",
+    "outcome_metric": "soc_stock",
+    "carbon_pool": "bulk_soil",
+    "carbon_pool_label": "",
+    "mapping_status": "resolved"
+  },
+  "SOC stock (bulk soil organic carbon, g C m-2)": {
+    "outcome_domain": "SOC",
+    "outcome_metric": "soc_stock",
+    "carbon_pool": "bulk_soil",
+    "carbon_pool_label": "",
+    "mapping_status": "resolved"
+  },
+  "SOC stock (bulk soil total SOC, Mg ha-1)": {
+    "outcome_domain": "SOC",
+    "outcome_metric": "soc_stock",
+    "carbon_pool": "bulk_soil",
+    "carbon_pool_label": "",
+    "mapping_status": "resolved"
+  },
+  "SOC stock (equivalent soil mass)": {
+    "outcome_domain": "SOC",
+    "outcome_metric": "soc_stock",
+    "carbon_pool": "bulk_soil",
+    "carbon_pool_label": "",
+    "mapping_status": "resolved"
+  },
+  "SOC stock (kg ha-1)": {
+    "outcome_domain": "SOC",
+    "outcome_metric": "soc_stock",
+    "carbon_pool": "bulk_soil",
+    "carbon_pool_label": "",
+    "mapping_status": "resolved"
+  },
+  "SOC stock (t ha-1, site background recalculated from Murugan et al. 2014)": {
+    "outcome_domain": "SOC",
+    "outcome_metric": "soc_stock",
+    "carbon_pool": "bulk_soil",
+    "carbon_pool_label": "",
+    "mapping_status": "resolved"
+  },
+  "SOC stock accumulation rate": {
+    "outcome_domain": "SOC",
+    "outcome_metric": "soc_sequestration_rate",
+    "carbon_pool": "bulk_soil",
+    "carbon_pool_label": "",
+    "mapping_status": "resolved"
+  },
+  "SOC stock change": {
+    "outcome_domain": "SOC",
+    "outcome_metric": "soc_stock_change",
+    "carbon_pool": "bulk_soil",
+    "carbon_pool_label": "",
+    "mapping_status": "resolved"
+  },
+  "SOC stock change at 0–10 cm": {
+    "outcome_domain": "SOC",
+    "outcome_metric": "soc_stock_change",
+    "carbon_pool": "bulk_soil",
+    "carbon_pool_label": "",
+    "mapping_status": "resolved"
+  },
+  "SOC stock change from 2008 baseline": {
+    "outcome_domain": "SOC",
+    "outcome_metric": "soc_stock_change",
+    "carbon_pool": "bulk_soil",
+    "carbon_pool_label": "",
+    "mapping_status": "resolved"
+  },
+  "SOC stock change over 4 years (Mg ha-1)": {
+    "outcome_domain": "SOC",
+    "outcome_metric": "soc_stock_change",
+    "carbon_pool": "bulk_soil",
+    "carbon_pool_label": "",
+    "mapping_status": "resolved"
+  },
+  "SOC stock change over initial status (Mg ha-1, 5-yr change, ESM basis)": {
+    "outcome_domain": "SOC",
+    "outcome_metric": "soc_stock_change",
+    "carbon_pool": "bulk_soil",
+    "carbon_pool_label": "",
+    "mapping_status": "resolved"
+  },
+  "SOC stock change rate": {
+    "outcome_domain": "SOC",
+    "outcome_metric": "soc_sequestration_rate",
+    "carbon_pool": "bulk_soil",
+    "carbon_pool_label": "",
+    "mapping_status": "resolved"
+  },
+  "SOC stock: bulk soil": {
+    "outcome_domain": "SOC",
+    "outcome_metric": "soc_stock",
+    "carbon_pool": "bulk_soil",
+    "carbon_pool_label": "",
+    "mapping_status": "resolved"
+  },
+  "SOC stock: coarse POM within macroaggregates fraction": {
+    "outcome_domain": "SOC",
+    "outcome_metric": "soc_stock",
+    "carbon_pool": "particle_size_fraction",
+    "carbon_pool_label": "coarse pom within macroaggregates",
+    "mapping_status": "resolved"
+  },
+  "SOC stock: intra-POM within free microaggregates fraction": {
+    "outcome_domain": "SOC",
+    "outcome_metric": "soc_stock",
+    "carbon_pool": "particle_size_fraction",
+    "carbon_pool_label": "intra pom within free microaggregates",
+    "mapping_status": "resolved"
+  },
+  "SOC stock: intra-POM within occluded microaggregates fraction": {
+    "outcome_domain": "SOC",
+    "outcome_metric": "soc_stock",
+    "carbon_pool": "particle_size_fraction",
+    "carbon_pool_label": "intra pom within occluded microaggregates",
+    "mapping_status": "resolved"
+  },
+  "SOC stock: light fraction within free microaggregates fraction": {
+    "outcome_domain": "SOC",
+    "outcome_metric": "soc_stock",
+    "carbon_pool": "other_fraction",
+    "carbon_pool_label": "light fraction within free microaggregates",
+    "mapping_status": "resolved"
+  },
+  "SOC stock: light fraction within occluded microaggregates fraction": {
+    "outcome_domain": "SOC",
+    "outcome_metric": "soc_stock",
+    "carbon_pool": "other_fraction",
+    "carbon_pool_label": "light fraction within occluded microaggregates",
+    "mapping_status": "resolved"
+  },
+  "SOC stock: macroaggregate fraction": {
+    "outcome_domain": "SOC",
+    "outcome_metric": "soc_stock",
+    "carbon_pool": "aggregate_fraction",
+    "carbon_pool_label": "macroaggregate",
+    "mapping_status": "resolved"
+  },
+  "SOC stock: microaggregate fraction": {
+    "outcome_domain": "SOC",
+    "outcome_metric": "soc_stock",
+    "carbon_pool": "aggregate_fraction",
+    "carbon_pool_label": "microaggregate",
+    "mapping_status": "resolved"
+  },
+  "SOC stock: silt + clay fraction": {
+    "outcome_domain": "SOC",
+    "outcome_metric": "soc_stock",
+    "carbon_pool": "particle_size_fraction",
+    "carbon_pool_label": "silt + clay",
+    "mapping_status": "resolved"
+  },
+  "SOC stock: silt-clay within free microaggregates fraction": {
+    "outcome_domain": "SOC",
+    "outcome_metric": "soc_stock",
+    "carbon_pool": "particle_size_fraction",
+    "carbon_pool_label": "silt clay within free microaggregates",
+    "mapping_status": "resolved"
+  },
+  "SOC stock: silt-clay within macroaggregates fraction": {
+    "outcome_domain": "SOC",
+    "outcome_metric": "soc_stock",
+    "carbon_pool": "particle_size_fraction",
+    "carbon_pool_label": "silt clay within macroaggregates",
+    "mapping_status": "resolved"
+  },
+  "SOC stock: silt-clay within occluded microaggregates fraction": {
+    "outcome_domain": "SOC",
+    "outcome_metric": "soc_stock",
+    "carbon_pool": "particle_size_fraction",
+    "carbon_pool_label": "silt clay within occluded microaggregates",
+    "mapping_status": "resolved"
+  },
+  "SOC volumetric concentration (TOC, kg m-3)": {
+    "outcome_domain": "SOC",
+    "outcome_metric": "soc_volumetric_concentration",
+    "carbon_pool": "bulk_soil",
+    "carbon_pool_label": "",
+    "mapping_status": "resolved"
+  },
+  "SOC volumetric concentration (TOC, kg m-3, time series with SD)": {
+    "outcome_domain": "SOC",
+    "outcome_metric": "soc_volumetric_concentration",
+    "carbon_pool": "bulk_soil",
+    "carbon_pool_label": "",
+    "mapping_status": "resolved"
+  },
+  "SWC at -18 cm": {
+    "outcome_domain": "SWC",
+    "outcome_metric": "unclear",
+    "carbon_pool": "",
+    "carbon_pool_label": "",
+    "mapping_status": "unresolved"
+  },
+  "SWC at -30 cm": {
+    "outcome_domain": "SWC",
+    "outcome_metric": "unclear",
+    "carbon_pool": "",
+    "carbon_pool_label": "",
+    "mapping_status": "unresolved"
+  },
+  "SWUE": {
+    "outcome_domain": "WUE",
+    "outcome_metric": "unresolved:swue",
+    "carbon_pool": "",
+    "carbon_pool_label": "",
+    "mapping_status": "unresolved"
+  },
+  "Sand-associated C concentration": {
+    "outcome_domain": "SOC",
+    "outcome_metric": "soc_concentration",
+    "carbon_pool": "particle_size_fraction",
+    "carbon_pool_label": "sand",
+    "mapping_status": "resolved"
+  },
+  "Silt + clay total SOC stock (Mg ha-1)": {
+    "outcome_domain": "SOC",
+    "outcome_metric": "soc_stock",
+    "carbon_pool": "particle_size_fraction",
+    "carbon_pool_label": "silt + clay",
+    "mapping_status": "resolved"
+  },
+  "Soil C": {
+    "outcome_domain": "SOC",
+    "outcome_metric": "soc_concentration",
+    "carbon_pool": "bulk_soil",
+    "carbon_pool_label": "",
+    "mapping_status": "resolved"
+  },
+  "Soil C stock": {
+    "outcome_domain": "SOC",
+    "outcome_metric": "soc_stock",
+    "carbon_pool": "bulk_soil",
+    "carbon_pool_label": "",
+    "mapping_status": "resolved"
+  },
+  "Soil microbial biomass C (MBC)": {
+    "outcome_domain": "MBC",
+    "outcome_metric": "mbc_concentration",
+    "carbon_pool": "",
+    "carbon_pool_label": "",
+    "mapping_status": "resolved"
+  },
+  "Soil organic C": {
+    "outcome_domain": "SOC",
+    "outcome_metric": "soc_concentration",
+    "carbon_pool": "bulk_soil",
+    "carbon_pool_label": "",
+    "mapping_status": "resolved"
+  },
+  "Soil organic C stock (0–10 cm)": {
+    "outcome_domain": "SOC",
+    "outcome_metric": "soc_stock",
+    "carbon_pool": "bulk_soil",
+    "carbon_pool_label": "",
+    "mapping_status": "resolved"
+  },
+  "Soil organic C stock (0–10 cm, initial)": {
+    "outcome_domain": "SOC",
+    "outcome_metric": "soc_stock",
+    "carbon_pool": "bulk_soil",
+    "carbon_pool_label": "",
+    "mapping_status": "resolved"
+  },
+  "Soil organic C stock (0–30 cm)": {
+    "outcome_domain": "SOC",
+    "outcome_metric": "soc_stock",
+    "carbon_pool": "bulk_soil",
+    "carbon_pool_label": "",
+    "mapping_status": "resolved"
+  },
+  "Soil organic carbon": {
+    "outcome_domain": "SOC",
+    "outcome_metric": "soc_concentration",
+    "carbon_pool": "bulk_soil",
+    "carbon_pool_label": "",
+    "mapping_status": "resolved"
+  },
+  "Soil volumetric water content": {
+    "outcome_domain": "SWC",
+    "outcome_metric": "volumetric",
+    "carbon_pool": "",
+    "carbon_pool_label": "",
+    "mapping_status": "resolved"
+  },
+  "Soil water at planting": {
+    "outcome_domain": "SWC",
+    "outcome_metric": "unclear",
+    "carbon_pool": "",
+    "carbon_pool_label": "",
+    "mapping_status": "unresolved"
+  },
+  "Soil water content": {
+    "outcome_domain": "SWC",
+    "outcome_metric": "unclear",
+    "carbon_pool": "",
+    "carbon_pool_label": "",
+    "mapping_status": "unresolved"
+  },
+  "Soil water content (m3 m-3)": {
+    "outcome_domain": "SWC",
+    "outcome_metric": "volumetric",
+    "carbon_pool": "",
+    "carbon_pool_label": "",
+    "mapping_status": "resolved"
+  },
+  "Soil water content: WFPS": {
+    "outcome_domain": "SWC",
+    "outcome_metric": "WFPS",
+    "carbon_pool": "",
+    "carbon_pool_label": "",
+    "mapping_status": "resolved"
+  },
+  "Soil water content: gravimetric": {
+    "outcome_domain": "SWC",
+    "outcome_metric": "gravimetric",
+    "carbon_pool": "",
+    "carbon_pool_label": "",
+    "mapping_status": "resolved"
+  },
+  "Soil water depletion": {
+    "outcome_domain": "SWC",
+    "outcome_metric": "signed_water_depletion",
+    "carbon_pool": "",
+    "carbon_pool_label": "",
+    "mapping_status": "resolved"
+  },
+  "TOC": {
+    "outcome_domain": "SOC",
+    "outcome_metric": "soc_concentration",
+    "carbon_pool": "bulk_soil",
+    "carbon_pool_label": "",
+    "mapping_status": "resolved"
+  },
+  "TOC storage difference (NT minus CT, O+V/M+C)": {
+    "outcome_domain": "SOC",
+    "outcome_metric": "soc_stock_change",
+    "carbon_pool": "bulk_soil",
+    "carbon_pool_label": "",
+    "mapping_status": "resolved"
+  },
+  "TOC storage difference (NT+O+V/M+C minus CT+O/M)": {
+    "outcome_domain": "SOC",
+    "outcome_metric": "soc_stock_change",
+    "carbon_pool": "bulk_soil",
+    "carbon_pool_label": "",
+    "mapping_status": "resolved"
+  },
+  "TOC storage difference (O+V/M+C minus O/M under CT)": {
+    "outcome_domain": "SOC",
+    "outcome_metric": "soc_stock_change",
+    "carbon_pool": "bulk_soil",
+    "carbon_pool_label": "",
+    "mapping_status": "resolved"
+  },
+  "TOC storage difference (O+V/M+C minus O/M under NT)": {
+    "outcome_domain": "SOC",
+    "outcome_metric": "soc_stock_change",
+    "carbon_pool": "bulk_soil",
+    "carbon_pool_label": "",
+    "mapping_status": "resolved"
+  },
+  "Total SOC stock in LF_m": {
+    "outcome_domain": "SOC",
+    "outcome_metric": "soc_stock",
+    "carbon_pool": "other_fraction",
+    "carbon_pool_label": "light fraction within free microaggregates",
+    "mapping_status": "resolved"
+  },
+  "Total SOC stock in LF_mM": {
+    "outcome_domain": "SOC",
+    "outcome_metric": "soc_stock",
+    "carbon_pool": "other_fraction",
+    "carbon_pool_label": "light fraction within occluded microaggregates",
+    "mapping_status": "resolved"
+  },
+  "Total SOC stock in cPOM_M": {
+    "outcome_domain": "SOC",
+    "outcome_metric": "soc_stock",
+    "carbon_pool": "particle_size_fraction",
+    "carbon_pool_label": "coarse pom within macroaggregates",
+    "mapping_status": "resolved"
+  },
+  "Total SOC stock in iPOM_m": {
+    "outcome_domain": "SOC",
+    "outcome_metric": "soc_stock",
+    "carbon_pool": "particle_size_fraction",
+    "carbon_pool_label": "intra pom within free microaggregates",
+    "mapping_status": "resolved"
+  },
+  "Total SOC stock in iPOM_mM": {
+    "outcome_domain": "SOC",
+    "outcome_metric": "soc_stock",
+    "carbon_pool": "particle_size_fraction",
+    "carbon_pool_label": "intra pom within occluded microaggregates",
+    "mapping_status": "resolved"
+  },
+  "Total SOC stock in s + c_M": {
+    "outcome_domain": "SOC",
+    "outcome_metric": "soc_stock",
+    "carbon_pool": "particle_size_fraction",
+    "carbon_pool_label": "silt clay within macroaggregates",
+    "mapping_status": "resolved"
+  },
+  "Total SOC stock in s + c_m": {
+    "outcome_domain": "SOC",
+    "outcome_metric": "soc_stock",
+    "carbon_pool": "particle_size_fraction",
+    "carbon_pool_label": "silt clay within free microaggregates",
+    "mapping_status": "resolved"
+  },
+  "Total SOC stock in s + c_mM": {
+    "outcome_domain": "SOC",
+    "outcome_metric": "soc_stock",
+    "carbon_pool": "particle_size_fraction",
+    "carbon_pool_label": "silt clay within occluded microaggregates",
+    "mapping_status": "resolved"
+  },
+  "Total soil organic C stock": {
+    "outcome_domain": "SOC",
+    "outcome_metric": "soc_stock",
+    "carbon_pool": "bulk_soil",
+    "carbon_pool_label": "",
+    "mapping_status": "resolved"
+  },
+  "VWC": {
+    "outcome_domain": "SWC",
+    "outcome_metric": "volumetric",
+    "carbon_pool": "",
+    "carbon_pool_label": "",
+    "mapping_status": "resolved"
+  },
+  "Very labile OC stock (Mg ha−1)": {
+    "outcome_domain": "SOC",
+    "outcome_metric": "soc_stock",
+    "carbon_pool": "labile_fraction",
+    "carbon_pool_label": "very labile",
+    "mapping_status": "resolved"
+  },
+  "Very labile SOC concentration": {
+    "outcome_domain": "SOC",
+    "outcome_metric": "soc_concentration",
+    "carbon_pool": "labile_fraction",
+    "carbon_pool_label": "very labile",
+    "mapping_status": "resolved"
+  },
+  "Very labile SOC stock (equivalent soil mass)": {
+    "outcome_domain": "SOC",
+    "outcome_metric": "soc_stock",
+    "carbon_pool": "labile_fraction",
+    "carbon_pool_label": "very labile",
+    "mapping_status": "resolved"
+  },
+  "WUE": {
+    "outcome_domain": "WUE",
+    "outcome_metric": "unresolved:wue",
+    "carbon_pool": "",
+    "carbon_pool_label": "",
+    "mapping_status": "unresolved"
+  },
+  "WUE (kg ha-1 mm-1)": {
+    "outcome_domain": "WUE",
+    "outcome_metric": "unresolved:wue (kg ha-1 mm-1)",
+    "carbon_pool": "",
+    "carbon_pool_label": "",
+    "mapping_status": "unresolved"
+  },
+  "WUE: canopy/ecosystem flux-regression slope": {
+    "outcome_domain": "WUE",
+    "outcome_metric": "unresolved:wue: canopy/ecosystem flux-regression slope",
+    "carbon_pool": "",
+    "carbon_pool_label": "",
+    "mapping_status": "unresolved"
+  },
+  "Whole-soil SOC concentration": {
+    "outcome_domain": "SOC",
+    "outcome_metric": "soc_concentration",
+    "carbon_pool": "bulk_soil",
+    "carbon_pool_label": "",
+    "mapping_status": "resolved"
+  },
+  "Yield": {
+    "outcome_domain": "Yield",
+    "outcome_metric": "grain_yield",
+    "carbon_pool": "",
+    "carbon_pool_label": "",
+    "mapping_status": "resolved"
+  },
+  "Yield Mg ha−1": {
+    "outcome_domain": "Yield",
+    "outcome_metric": "grain_yield",
+    "carbon_pool": "",
+    "carbon_pool_label": "",
+    "mapping_status": "resolved"
+  },
+  "Yield Mg ha−1 yr−1": {
+    "outcome_domain": "Yield",
+    "outcome_metric": "grain_yield",
+    "carbon_pool": "",
+    "carbon_pool_label": "",
+    "mapping_status": "resolved"
+  },
+  "annual cumulative gross primary productivity (GPP)": {
+    "outcome_domain": "GPP",
+    "outcome_metric": "gpp_cumulative",
+    "carbon_pool": "",
+    "carbon_pool_label": "",
+    "mapping_status": "resolved"
+  },
+  "annual cumulative net ecosystem exchange of CO2 (NEE)": {
+    "outcome_domain": "ecosystem_exchange",
+    "outcome_metric": "nee_cumulative",
+    "carbon_pool": "",
+    "carbon_pool_label": "",
+    "mapping_status": "resolved"
+  },
+  "annual cumulative total ecosystem respiration (Reco)": {
+    "outcome_domain": "ecosystem_respiration",
+    "outcome_metric": "reco_cumulative",
+    "carbon_pool": "",
+    "carbon_pool_label": "",
+    "mapping_status": "resolved"
+  },
+  "annual grain yield (rice + wheat, t ha-1)": {
+    "outcome_domain": "Yield",
+    "outcome_metric": "grain_yield",
+    "carbon_pool": "",
+    "carbon_pool_label": "",
+    "mapping_status": "resolved"
+  },
+  "annual mean total ecosystem respiration (Reco)": {
+    "outcome_domain": "ecosystem_respiration",
+    "outcome_metric": "reco_rate",
+    "carbon_pool": "",
+    "carbon_pool_label": "",
+    "mapping_status": "resolved"
+  },
+  "annualized rotation grain yield (kg ha-1)": {
+    "outcome_domain": "Yield",
+    "outcome_metric": "grain_yield",
+    "carbon_pool": "",
+    "carbon_pool_label": "",
+    "mapping_status": "resolved"
+  },
+  "average maize yield": {
+    "outcome_domain": "Yield",
+    "outcome_metric": "grain_yield",
+    "carbon_pool": "",
+    "carbon_pool_label": "",
+    "mapping_status": "resolved"
+  },
+  "clay-associated c concentration": {
+    "outcome_domain": "SOC",
+    "outcome_metric": "soc_concentration",
+    "carbon_pool": "particle_size_fraction",
+    "carbon_pool_label": "clay",
+    "mapping_status": "resolved"
+  },
+  "co2_cumulative": {
+    "outcome_domain": "CE/SCE/CO2",
+    "outcome_metric": "cumulative_season",
+    "carbon_pool": "",
+    "carbon_pool_label": "",
+    "mapping_status": "resolved"
+  },
+  "co2_flux_rate": {
+    "outcome_domain": "CE/SCE/CO2",
+    "outcome_metric": "flux_rate",
+    "carbon_pool": "",
+    "carbon_pool_label": "",
+    "mapping_status": "resolved"
+  },
+  "coarse-silt-associated c concentration": {
+    "outcome_domain": "SOC",
+    "outcome_metric": "soc_concentration",
+    "carbon_pool": "particle_size_fraction",
+    "carbon_pool_label": "coarse silt",
+    "mapping_status": "resolved"
+  },
+  "combined water use efficiency (WUE, kg ha-1 mm-1)": {
+    "outcome_domain": "WUE",
+    "outcome_metric": "unresolved:combined water use efficiency (wue, kg ha-1 mm-1)",
+    "carbon_pool": "",
+    "carbon_pool_label": "",
+    "mapping_status": "unresolved"
+  },
+  "corn grain yield (kg ha-1)": {
+    "outcome_domain": "Yield",
+    "outcome_metric": "grain_yield",
+    "carbon_pool": "",
+    "carbon_pool_label": "",
+    "mapping_status": "resolved"
+  },
+  "cumulative CO2 emission (kg CO2-C ha-1, 99 days)": {
+    "outcome_domain": "CE/SCE/CO2",
+    "outcome_metric": "cumulative_season",
+    "carbon_pool": "",
+    "carbon_pool_label": "",
+    "mapping_status": "resolved"
+  },
+  "cumulative CO2 emission (kg CO2-C ha-1, first 14 days)": {
+    "outcome_domain": "CE/SCE/CO2",
+    "outcome_metric": "cumulative_season",
+    "carbon_pool": "",
+    "carbon_pool_label": "",
+    "mapping_status": "resolved"
+  },
+  "cumulative CO2 emission per t C applied (kg CO2-C ha-1 t C applied-1, 99 days)": {
+    "outcome_domain": "CE/SCE/CO2",
+    "outcome_metric": "cumulative_season",
+    "carbon_pool": "",
+    "carbon_pool_label": "",
+    "mapping_status": "resolved"
+  },
+  "cumulative CO2 emission per t C applied (kg CO2-C ha-1 t C applied-1, first 14 days)": {
+    "outcome_domain": "CE/SCE/CO2",
+    "outcome_metric": "cumulative_season",
+    "carbon_pool": "",
+    "carbon_pool_label": "",
+    "mapping_status": "resolved"
+  },
+  "cumulative CO2-C flux": {
+    "outcome_domain": "CE/SCE/CO2",
+    "outcome_metric": "cumulative_season",
+    "carbon_pool": "",
+    "carbon_pool_label": "",
+    "mapping_status": "resolved"
+  },
+  "cumulative soil CO2-C flux (t C ha-1 365 days-1)": {
+    "outcome_domain": "CE/SCE/CO2",
+    "outcome_metric": "cumulative_season",
+    "carbon_pool": "",
+    "carbon_pool_label": "",
+    "mapping_status": "resolved"
+  },
+  "daily CO2 flux (kg CO2-C ha-1 d-1, 11-date time series)": {
+    "outcome_domain": "CE/SCE/CO2",
+    "outcome_metric": "flux_rate",
+    "carbon_pool": "",
+    "carbon_pool_label": "",
+    "mapping_status": "resolved"
+  },
+  "density fraction carbon stock": {
+    "outcome_domain": "SOC",
+    "outcome_metric": "soc_stock",
+    "carbon_pool": "other_fraction",
+    "carbon_pool_label": "density fraction carbon stock",
+    "mapping_status": "resolved"
+  },
+  "fLF C/SOC": {
+    "outcome_domain": "SOC",
+    "outcome_metric": "soc_relative_index",
+    "carbon_pool": "other_fraction",
+    "carbon_pool_label": "flf c/soc",
+    "mapping_status": "resolved"
+  },
+  "fLF+oLFC": {
+    "outcome_domain": "SOC",
+    "outcome_metric": "soc_concentration",
+    "carbon_pool": "other_fraction",
+    "carbon_pool_label": "flf+olfc",
+    "mapping_status": "resolved"
+  },
+  "fine-silt-associated c concentration": {
+    "outcome_domain": "SOC",
+    "outcome_metric": "soc_concentration",
+    "carbon_pool": "particle_size_fraction",
+    "carbon_pool_label": "fine silt",
+    "mapping_status": "resolved"
+  },
+  "free plus occluded light fraction carbon stock": {
+    "outcome_domain": "SOC",
+    "outcome_metric": "soc_stock",
+    "carbon_pool": "other_fraction",
+    "carbon_pool_label": "flf plus olf",
+    "mapping_status": "resolved"
+  },
+  "grain yield": {
+    "outcome_domain": "Yield",
+    "outcome_metric": "grain_yield",
+    "carbon_pool": "",
+    "carbon_pool_label": "",
+    "mapping_status": "resolved"
+  },
+  "grain yield (Mg ha-1, 13% moisture)": {
+    "outcome_domain": "Yield",
+    "outcome_metric": "grain_yield",
+    "carbon_pool": "",
+    "carbon_pool_label": "",
+    "mapping_status": "resolved"
+  },
+  "grain yield (g/1.5 m2, whole-plot area basis)": {
+    "outcome_domain": "Yield",
+    "outcome_metric": "grain_yield",
+    "carbon_pool": "",
+    "carbon_pool_label": "",
+    "mapping_status": "resolved"
+  },
+  "grain yield (g/m2, sown-area basis)": {
+    "outcome_domain": "Yield",
+    "outcome_metric": "grain_yield",
+    "carbon_pool": "",
+    "carbon_pool_label": "",
+    "mapping_status": "resolved"
+  },
+  "grain yield (kg ha-1 at 14% moisture)": {
+    "outcome_domain": "Yield",
+    "outcome_metric": "grain_yield",
+    "carbon_pool": "",
+    "carbon_pool_label": "",
+    "mapping_status": "resolved"
+  },
+  "grain yield (kg ha-1)": {
+    "outcome_domain": "Yield",
+    "outcome_metric": "grain_yield",
+    "carbon_pool": "",
+    "carbon_pool_label": "",
+    "mapping_status": "resolved"
+  },
+  "grain yield (kg ha-1, teff, Table 6 marginal mean)": {
+    "outcome_domain": "Yield",
+    "outcome_metric": "grain_yield",
+    "carbon_pool": "",
+    "carbon_pool_label": "",
+    "mapping_status": "resolved"
+  },
+  "grain yield (t ha-1 DM)": {
+    "outcome_domain": "Yield",
+    "outcome_metric": "grain_yield",
+    "carbon_pool": "",
+    "carbon_pool_label": "",
+    "mapping_status": "resolved"
+  },
+  "grain yield (t ha-1 at 12% H2O)": {
+    "outcome_domain": "Yield",
+    "outcome_metric": "grain_yield",
+    "carbon_pool": "",
+    "carbon_pool_label": "",
+    "mapping_status": "resolved"
+  },
+  "grain yield (t ha-1, 13% moisture)": {
+    "outcome_domain": "Yield",
+    "outcome_metric": "grain_yield",
+    "carbon_pool": "",
+    "carbon_pool_label": "",
+    "mapping_status": "resolved"
+  },
+  "grain_yield": {
+    "outcome_domain": "Yield",
+    "outcome_metric": "grain_yield",
+    "carbon_pool": "",
+    "carbon_pool_label": "",
+    "mapping_status": "resolved"
+  },
+  "gravimetric_soil_water_content": {
+    "outcome_domain": "SWC",
+    "outcome_metric": "gravimetric",
+    "carbon_pool": "",
+    "carbon_pool_label": "",
+    "mapping_status": "resolved"
+  },
+  "gross primary productivity (GPP)": {
+    "outcome_domain": "GPP",
+    "outcome_metric": "gpp_rate",
+    "carbon_pool": "",
+    "carbon_pool_label": "",
+    "mapping_status": "resolved"
+  },
+  "increase in C stocks at 0–10 cm": {
+    "outcome_domain": "SOC",
+    "outcome_metric": "soc_stock_change",
+    "carbon_pool": "bulk_soil",
+    "carbon_pool_label": "",
+    "mapping_status": "resolved"
+  },
+  "light-fraction c concentration": {
+    "outcome_domain": "SOC",
+    "outcome_metric": "soc_concentration",
+    "carbon_pool": "other_fraction",
+    "carbon_pool_label": "light fraction",
+    "mapping_status": "resolved"
+  },
+  "macroaggregate soc concentration": {
+    "outcome_domain": "SOC",
+    "outcome_metric": "soc_concentration",
+    "carbon_pool": "aggregate_fraction",
+    "carbon_pool_label": "macroaggregate",
+    "mapping_status": "resolved"
+  },
+  "maize yield": {
+    "outcome_domain": "Yield",
+    "outcome_metric": "grain_yield",
+    "carbon_pool": "",
+    "carbon_pool_label": "",
+    "mapping_status": "resolved"
+  },
+  "microaggregate soc concentration": {
+    "outcome_domain": "SOC",
+    "outcome_metric": "soc_concentration",
+    "carbon_pool": "aggregate_fraction",
+    "carbon_pool_label": "microaggregate",
+    "mapping_status": "resolved"
+  },
+  "microbial biomass C (MBC, mg C kg-1 soil)": {
+    "outcome_domain": "MBC",
+    "outcome_metric": "mbc_concentration",
+    "carbon_pool": "",
+    "carbon_pool_label": "",
+    "mapping_status": "resolved"
+  },
+  "microbial biomass C (MBC, mg kg-1)": {
+    "outcome_domain": "MBC",
+    "outcome_metric": "mbc_concentration",
+    "carbon_pool": "",
+    "carbon_pool_label": "",
+    "mapping_status": "resolved"
+  },
+  "microbial biomass carbon (MBC, mg kg-1 C)": {
+    "outcome_domain": "MBC",
+    "outcome_metric": "mbc_concentration",
+    "carbon_pool": "",
+    "carbon_pool_label": "",
+    "mapping_status": "resolved"
+  },
+  "microbial_biomass_c": {
+    "outcome_domain": "MBC",
+    "outcome_metric": "mbc_concentration",
+    "carbon_pool": "",
+    "carbon_pool_label": "",
+    "mapping_status": "resolved"
+  },
+  "microbial_biomass_c_stock": {
+    "outcome_domain": "MBC",
+    "outcome_metric": "mbc_stock",
+    "carbon_pool": "",
+    "carbon_pool_label": "",
+    "mapping_status": "resolved"
+  },
+  "microbial_biomass_carbon_concentration": {
+    "outcome_domain": "MBC",
+    "outcome_metric": "mbc_concentration",
+    "carbon_pool": "",
+    "carbon_pool_label": "",
+    "mapping_status": "resolved"
+  },
+  "microbial_biomass_carbon_stock": {
+    "outcome_domain": "MBC",
+    "outcome_metric": "mbc_stock",
+    "carbon_pool": "",
+    "carbon_pool_label": "",
+    "mapping_status": "resolved"
+  },
+  "net ecosystem exchange of CO2 (NEE)": {
+    "outcome_domain": "ecosystem_exchange",
+    "outcome_metric": "nee_rate",
+    "carbon_pool": "",
+    "carbon_pool_label": "",
+    "mapping_status": "resolved"
+  },
+  "net ecosystem exchange of CO2 (NEE), cumulative sum (g C m-2)": {
+    "outcome_domain": "ecosystem_exchange",
+    "outcome_metric": "nee_cumulative",
+    "carbon_pool": "",
+    "carbon_pool_label": "",
+    "mapping_status": "resolved"
+  },
+  "net ecosystem exchange of CO2 (NEE), daily mean (g C m-2 d-1)": {
+    "outcome_domain": "ecosystem_exchange",
+    "outcome_metric": "nee_rate",
+    "carbon_pool": "",
+    "carbon_pool_label": "",
+    "mapping_status": "resolved"
+  },
+  "net ecosystem exchange of CO2 (NEE, g C m-2 d-1)": {
+    "outcome_domain": "ecosystem_exchange",
+    "outcome_metric": "nee_rate",
+    "carbon_pool": "",
+    "carbon_pool_label": "",
+    "mapping_status": "resolved"
+  },
+  "oLF C/SOC": {
+    "outcome_domain": "SOC",
+    "outcome_metric": "soc_relative_index",
+    "carbon_pool": "other_fraction",
+    "carbon_pool_label": "olf c/soc",
+    "mapping_status": "resolved"
+  },
+  "oMGS cumulative total ecosystem respiration (Reco)": {
+    "outcome_domain": "ecosystem_respiration",
+    "outcome_metric": "reco_cumulative",
+    "carbon_pool": "",
+    "carbon_pool_label": "",
+    "mapping_status": "resolved"
+  },
+  "precipitation use efficiency (PUE, kg ha-1 mm-1)": {
+    "outcome_domain": "WUE",
+    "outcome_metric": "precipitation_use_efficiency_grain",
+    "carbon_pool": "",
+    "carbon_pool_label": "",
+    "mapping_status": "resolved"
+  },
+  "precipitation_use_efficiency_grain": {
+    "outcome_domain": "WUE",
+    "outcome_metric": "precipitation_use_efficiency_grain",
+    "carbon_pool": "",
+    "carbon_pool_label": "",
+    "mapping_status": "resolved"
+  },
+  "rice grain yield (t ha-1)": {
+    "outcome_domain": "Yield",
+    "outcome_metric": "grain_yield",
+    "carbon_pool": "",
+    "carbon_pool_label": "",
+    "mapping_status": "resolved"
+  },
+  "rotation-level PUE (kg ha-1 mm-1)": {
+    "outcome_domain": "WUE",
+    "outcome_metric": "precipitation_use_efficiency_grain",
+    "carbon_pool": "",
+    "carbon_pool_label": "",
+    "mapping_status": "resolved"
+  },
+  "rotation-level SWUE (kg ha-1 mm-1)": {
+    "outcome_domain": "WUE",
+    "outcome_metric": "unresolved:rotation-level swue (kg ha-1 mm-1)",
+    "carbon_pool": "",
+    "carbon_pool_label": "",
+    "mapping_status": "unresolved"
+  },
+  "rotation-level WUE (kg ha-1 mm-1)": {
+    "outcome_domain": "WUE",
+    "outcome_metric": "unresolved:rotation-level wue (kg ha-1 mm-1)",
+    "carbon_pool": "",
+    "carbon_pool_label": "",
+    "mapping_status": "unresolved"
+  },
+  "runoff coefficient (%)": {
+    "outcome_domain": "Runoff",
+    "outcome_metric": "runoff_coefficient",
+    "carbon_pool": "",
+    "carbon_pool_label": "",
+    "mapping_status": "resolved"
+  },
+  "runoff coefficient: irrigation-induced": {
+    "outcome_domain": "Runoff",
+    "outcome_metric": "runoff_coefficient",
+    "carbon_pool": "",
+    "carbon_pool_label": "",
+    "mapping_status": "resolved"
+  },
+  "runoff depth (mean per irrigation, mm)": {
+    "outcome_domain": "Runoff",
+    "outcome_metric": "runoff_depth",
+    "carbon_pool": "",
+    "carbon_pool_label": "",
+    "mapping_status": "resolved"
+  },
+  "runoff depth (surface water harvested, mm)": {
+    "outcome_domain": "Runoff",
+    "outcome_metric": "runoff_depth",
+    "carbon_pool": "",
+    "carbon_pool_label": "",
+    "mapping_status": "resolved"
+  },
+  "runoff depth (total seasonal, mm)": {
+    "outcome_domain": "Runoff",
+    "outcome_metric": "runoff_depth",
+    "carbon_pool": "",
+    "carbon_pool_label": "",
+    "mapping_status": "resolved"
+  },
+  "runoff depth: irrigation-induced": {
+    "outcome_domain": "Runoff",
+    "outcome_metric": "runoff_depth",
+    "carbon_pool": "",
+    "carbon_pool_label": "",
+    "mapping_status": "resolved"
+  },
+  "runoff_coefficient": {
+    "outcome_domain": "Runoff",
+    "outcome_metric": "runoff_coefficient",
+    "carbon_pool": "",
+    "carbon_pool_label": "",
+    "mapping_status": "resolved"
+  },
+  "runoff_depth": {
+    "outcome_domain": "Runoff",
+    "outcome_metric": "runoff_depth",
+    "carbon_pool": "",
+    "carbon_pool_label": "",
+    "mapping_status": "resolved"
+  },
+  "sand-associated c concentration": {
+    "outcome_domain": "SOC",
+    "outcome_metric": "soc_concentration",
+    "carbon_pool": "particle_size_fraction",
+    "carbon_pool_label": "sand",
+    "mapping_status": "resolved"
+  },
+  "soc fraction stock: flf plus olf": {
+    "outcome_domain": "SOC",
+    "outcome_metric": "soc_stock",
+    "carbon_pool": "other_fraction",
+    "carbon_pool_label": "flf plus olf",
+    "mapping_status": "resolved"
+  },
+  "soc fraction stock: free light": {
+    "outcome_domain": "SOC",
+    "outcome_metric": "soc_stock",
+    "carbon_pool": "other_fraction",
+    "carbon_pool_label": "free light",
+    "mapping_status": "resolved"
+  },
+  "soc fraction stock: mineral-associated heavy": {
+    "outcome_domain": "SOC",
+    "outcome_metric": "soc_stock",
+    "carbon_pool": "other_fraction",
+    "carbon_pool_label": "mineral associated heavy",
+    "mapping_status": "resolved"
+  },
+  "soc fraction stock: occluded light": {
+    "outcome_domain": "SOC",
+    "outcome_metric": "soc_stock",
+    "carbon_pool": "other_fraction",
+    "carbon_pool_label": "occluded light",
+    "mapping_status": "resolved"
+  },
+  "soc stock: coarse pom within macroaggregates fraction": {
+    "outcome_domain": "SOC",
+    "outcome_metric": "soc_stock",
+    "carbon_pool": "particle_size_fraction",
+    "carbon_pool_label": "coarse pom within macroaggregates",
+    "mapping_status": "resolved"
+  },
+  "soc stock: intra-pom within free microaggregates fraction": {
+    "outcome_domain": "SOC",
+    "outcome_metric": "soc_stock",
+    "carbon_pool": "particle_size_fraction",
+    "carbon_pool_label": "intra pom within free microaggregates",
+    "mapping_status": "resolved"
+  },
+  "soc stock: intra-pom within occluded microaggregates fraction": {
+    "outcome_domain": "SOC",
+    "outcome_metric": "soc_stock",
+    "carbon_pool": "particle_size_fraction",
+    "carbon_pool_label": "intra pom within occluded microaggregates",
+    "mapping_status": "resolved"
+  },
+  "soc stock: light fraction within free microaggregates fraction": {
+    "outcome_domain": "SOC",
+    "outcome_metric": "soc_stock",
+    "carbon_pool": "other_fraction",
+    "carbon_pool_label": "light fraction within free microaggregates",
+    "mapping_status": "resolved"
+  },
+  "soc stock: light fraction within occluded microaggregates fraction": {
+    "outcome_domain": "SOC",
+    "outcome_metric": "soc_stock",
+    "carbon_pool": "other_fraction",
+    "carbon_pool_label": "light fraction within occluded microaggregates",
+    "mapping_status": "resolved"
+  },
+  "soc stock: macroaggregate fraction": {
+    "outcome_domain": "SOC",
+    "outcome_metric": "soc_stock",
+    "carbon_pool": "aggregate_fraction",
+    "carbon_pool_label": "macroaggregate",
+    "mapping_status": "resolved"
+  },
+  "soc stock: microaggregate fraction": {
+    "outcome_domain": "SOC",
+    "outcome_metric": "soc_stock",
+    "carbon_pool": "aggregate_fraction",
+    "carbon_pool_label": "microaggregate",
+    "mapping_status": "resolved"
+  },
+  "soc stock: silt + clay fraction": {
+    "outcome_domain": "SOC",
+    "outcome_metric": "soc_stock",
+    "carbon_pool": "particle_size_fraction",
+    "carbon_pool_label": "silt + clay",
+    "mapping_status": "resolved"
+  },
+  "soc stock: silt-clay within free microaggregates fraction": {
+    "outcome_domain": "SOC",
+    "outcome_metric": "soc_stock",
+    "carbon_pool": "particle_size_fraction",
+    "carbon_pool_label": "silt clay within free microaggregates",
+    "mapping_status": "resolved"
+  },
+  "soc stock: silt-clay within macroaggregates fraction": {
+    "outcome_domain": "SOC",
+    "outcome_metric": "soc_stock",
+    "carbon_pool": "particle_size_fraction",
+    "carbon_pool_label": "silt clay within macroaggregates",
+    "mapping_status": "resolved"
+  },
+  "soc stock: silt-clay within occluded microaggregates fraction": {
+    "outcome_domain": "SOC",
+    "outcome_metric": "soc_stock",
+    "carbon_pool": "particle_size_fraction",
+    "carbon_pool_label": "silt clay within occluded microaggregates",
+    "mapping_status": "resolved"
+  },
+  "soc_concentration": {
+    "outcome_domain": "SOC",
+    "outcome_metric": "soc_concentration",
+    "carbon_pool": "bulk_soil",
+    "carbon_pool_label": "",
+    "mapping_status": "resolved"
+  },
+  "soc_sequestration_rate": {
+    "outcome_domain": "SOC",
+    "outcome_metric": "soc_sequestration_rate",
+    "carbon_pool": "bulk_soil",
+    "carbon_pool_label": "",
+    "mapping_status": "resolved"
+  },
+  "soc_stock": {
+    "outcome_domain": "SOC",
+    "outcome_metric": "soc_stock",
+    "carbon_pool": "bulk_soil",
+    "carbon_pool_label": "",
+    "mapping_status": "resolved"
+  },
+  "soc_stock_change": {
+    "outcome_domain": "SOC",
+    "outcome_metric": "soc_stock_change",
+    "carbon_pool": "bulk_soil",
+    "carbon_pool_label": "",
+    "mapping_status": "resolved"
+  },
+  "soc_volumetric_concentration": {
+    "outcome_domain": "SOC",
+    "outcome_metric": "soc_volumetric_concentration",
+    "carbon_pool": "bulk_soil",
+    "carbon_pool_label": "",
+    "mapping_status": "resolved"
+  },
+  "soil CO2-C flux rate (mg m-2 h-1)": {
+    "outcome_domain": "CE/SCE/CO2",
+    "outcome_metric": "flux_rate",
+    "carbon_pool": "",
+    "carbon_pool_label": "",
+    "mapping_status": "resolved"
+  },
+  "soil bulk density (Mg m-3)": {
+    "outcome_domain": "SOC",
+    "outcome_metric": "bulk_density",
+    "carbon_pool": "bulk_soil",
+    "carbon_pool_label": "",
+    "mapping_status": "resolved"
+  },
+  "soil organic carbon concentration": {
+    "outcome_domain": "SOC",
+    "outcome_metric": "soc_concentration",
+    "carbon_pool": "bulk_soil",
+    "carbon_pool_label": "",
+    "mapping_status": "resolved"
+  },
+  "soil organic carbon stock": {
+    "outcome_domain": "SOC",
+    "outcome_metric": "soc_stock",
+    "carbon_pool": "bulk_soil",
+    "carbon_pool_label": "",
+    "mapping_status": "resolved"
+  },
+  "soil organic matter (OM, %)": {
+    "outcome_domain": "SOM",
+    "outcome_metric": "som_concentration",
+    "carbon_pool": "",
+    "carbon_pool_label": "",
+    "mapping_status": "resolved"
+  },
+  "soil profile water at planting (theta_s, mm)": {
+    "outcome_domain": "SWC",
+    "outcome_metric": "profile_storage_mm",
+    "carbon_pool": "",
+    "carbon_pool_label": "",
+    "mapping_status": "resolved"
+  },
+  "soil water content (daily volumetric soil moisture %, continuous daily time series 1 Aug-31 Oct 2019)": {
+    "outcome_domain": "SWC",
+    "outcome_metric": "volumetric",
+    "carbon_pool": "",
+    "carbon_pool_label": "",
+    "mapping_status": "resolved"
+  },
+  "soil water content (gravimetric moisture GM, %)": {
+    "outcome_domain": "SWC",
+    "outcome_metric": "gravimetric",
+    "carbon_pool": "",
+    "carbon_pool_label": "",
+    "mapping_status": "resolved"
+  },
+  "soil water content (m3 m-3)": {
+    "outcome_domain": "SWC",
+    "outcome_metric": "volumetric",
+    "carbon_pool": "",
+    "carbon_pool_label": "",
+    "mapping_status": "resolved"
+  },
+  "soil water content (soil WFPS %, 10-date time series)": {
+    "outcome_domain": "SWC",
+    "outcome_metric": "WFPS",
+    "carbon_pool": "",
+    "carbon_pool_label": "",
+    "mapping_status": "resolved"
+  },
+  "soil water content (volumetric, m3 m-3)": {
+    "outcome_domain": "SWC",
+    "outcome_metric": "volumetric",
+    "carbon_pool": "",
+    "carbon_pool_label": "",
+    "mapping_status": "resolved"
+  },
+  "soil water use efficiency (SWUE)": {
+    "outcome_domain": "WUE",
+    "outcome_metric": "unresolved:soil water use efficiency (swue)",
+    "carbon_pool": "",
+    "carbon_pool_label": "",
+    "mapping_status": "unresolved"
+  },
+  "soil water use efficiency (SWUE, kg ha-1 mm-1)": {
+    "outcome_domain": "WUE",
+    "outcome_metric": "unresolved:soil water use efficiency (swue, kg ha-1 mm-1)",
+    "carbon_pool": "",
+    "carbon_pool_label": "",
+    "mapping_status": "unresolved"
+  },
+  "soil_organic_carbon_concentration": {
+    "outcome_domain": "SOC",
+    "outcome_metric": "soc_concentration",
+    "carbon_pool": "bulk_soil",
+    "carbon_pool_label": "",
+    "mapping_status": "resolved"
+  },
+  "soil_organic_carbon_stock": {
+    "outcome_domain": "SOC",
+    "outcome_metric": "soc_stock",
+    "carbon_pool": "bulk_soil",
+    "carbon_pool_label": "",
+    "mapping_status": "resolved"
+  },
+  "soil_organic_carbon_stock_change": {
+    "outcome_domain": "SOC",
+    "outcome_metric": "soc_stock_change",
+    "carbon_pool": "bulk_soil",
+    "carbon_pool_label": "",
+    "mapping_status": "resolved"
+  },
+  "soil_organic_matter_concentration": {
+    "outcome_domain": "SOM",
+    "outcome_metric": "som_concentration",
+    "carbon_pool": "",
+    "carbon_pool_label": "",
+    "mapping_status": "resolved"
+  },
+  "soil_water_content": {
+    "outcome_domain": "SWC",
+    "outcome_metric": "unclear",
+    "carbon_pool": "",
+    "carbon_pool_label": "",
+    "mapping_status": "unresolved"
+  },
+  "soil_water_storage": {
+    "outcome_domain": "SWC",
+    "outcome_metric": "profile_storage_mm",
+    "carbon_pool": "",
+    "carbon_pool_label": "",
+    "mapping_status": "resolved"
+  },
+  "soil_water_storage_change": {
+    "outcome_domain": "SWC",
+    "outcome_metric": "signed_water_depletion",
+    "carbon_pool": "",
+    "carbon_pool_label": "",
+    "mapping_status": "resolved"
+  },
+  "total ecosystem respiration (Reco)": {
+    "outcome_domain": "ecosystem_respiration",
+    "outcome_metric": "reco_rate",
+    "carbon_pool": "",
+    "carbon_pool_label": "",
+    "mapping_status": "resolved"
+  },
+  "total ecosystem respiration (Reco), cumulative sum (g C m-2)": {
+    "outcome_domain": "ecosystem_respiration",
+    "outcome_metric": "reco_cumulative",
+    "carbon_pool": "",
+    "carbon_pool_label": "",
+    "mapping_status": "resolved"
+  },
+  "total ecosystem respiration (Reco), daily mean (g C m-2 d-1)": {
+    "outcome_domain": "ecosystem_respiration",
+    "outcome_metric": "reco_rate",
+    "carbon_pool": "",
+    "carbon_pool_label": "",
+    "mapping_status": "resolved"
+  },
+  "total ecosystem respiration (Reco, g C m-2 d-1)": {
+    "outcome_domain": "ecosystem_respiration",
+    "outcome_metric": "reco_rate",
+    "carbon_pool": "",
+    "carbon_pool_label": "",
+    "mapping_status": "resolved"
+  },
+  "total_carbon_concentration": {
+    "outcome_domain": "total_carbon",
+    "outcome_metric": "total_carbon_concentration",
+    "carbon_pool": "",
+    "carbon_pool_label": "",
+    "mapping_status": "resolved"
+  },
+  "total_carbon_stock": {
+    "outcome_domain": "total_carbon",
+    "outcome_metric": "total_carbon_stock",
+    "carbon_pool": "",
+    "carbon_pool_label": "",
+    "mapping_status": "resolved"
+  },
+  "volumetric soil water content (SWC, m3 m-3)": {
+    "outcome_domain": "SWC",
+    "outcome_metric": "volumetric",
+    "carbon_pool": "",
+    "carbon_pool_label": "",
+    "mapping_status": "resolved"
+  },
+  "volumetric soil water content (VWC, %)": {
+    "outcome_domain": "SWC",
+    "outcome_metric": "volumetric",
+    "carbon_pool": "",
+    "carbon_pool_label": "",
+    "mapping_status": "resolved"
+  },
+  "volumetric soil water content (theta, cm3 cm-3)": {
+    "outcome_domain": "SWC",
+    "outcome_metric": "volumetric",
+    "carbon_pool": "",
+    "carbon_pool_label": "",
+    "mapping_status": "resolved"
+  },
+  "volumetric_soil_water_content": {
+    "outcome_domain": "SWC",
+    "outcome_metric": "volumetric",
+    "carbon_pool": "",
+    "carbon_pool_label": "",
+    "mapping_status": "resolved"
+  },
+  "water_use_efficiency": {
+    "outcome_domain": "WUE",
+    "outcome_metric": "unresolved:water use efficiency",
+    "carbon_pool": "",
+    "carbon_pool_label": "",
+    "mapping_status": "unresolved"
+  },
+  "wheat grain yield (t ha-1)": {
+    "outcome_domain": "Yield",
+    "outcome_metric": "grain_yield",
+    "carbon_pool": "",
+    "carbon_pool_label": "",
+    "mapping_status": "resolved"
+  },
+  "wheat yield": {
+    "outcome_domain": "Yield",
+    "outcome_metric": "grain_yield",
+    "carbon_pool": "",
+    "carbon_pool_label": "",
+    "mapping_status": "resolved"
+  },
+  "winter wheat grain yield (t ha-1)": {
+    "outcome_domain": "Yield",
+    "outcome_metric": "grain_yield",
+    "carbon_pool": "",
+    "carbon_pool_label": "",
+    "mapping_status": "resolved"
+  },
+  "wue_et_grain": {
+    "outcome_domain": "WUE",
+    "outcome_metric": "WUE_ET",
+    "carbon_pool": "",
+    "carbon_pool_label": "",
+    "mapping_status": "resolved"
+  },
+  "θd": {
+    "outcome_domain": "unresolved",
+    "outcome_metric": "unresolved:θd",
+    "carbon_pool": "",
+    "carbon_pool_label": "",
+    "mapping_status": "unresolved"
+  },
+  "θg": {
+    "outcome_domain": "unresolved",
+    "outcome_metric": "unresolved:θg",
+    "carbon_pool": "",
+    "carbon_pool_label": "",
+    "mapping_status": "unresolved"
+  },
+  "θs": {
+    "outcome_domain": "unresolved",
+    "outcome_metric": "unresolved:θs",
+    "carbon_pool": "",
+    "carbon_pool_label": "",
+    "mapping_status": "unresolved"
+  }
+}

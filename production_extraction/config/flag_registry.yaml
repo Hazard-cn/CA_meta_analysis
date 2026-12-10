@@ -1,0 +1,356 @@
+# Flag registry for the CA meta-analysis extraction pipeline.
+# Single source of truth for every flag code and for the three admission tiers.
+# Code in the pipeline may only emit codes listed here. Severity decides what a flag blocks:
+#   effect      - no effect size (lnRR) is computed from this record until it is resolved
+#   weight_n    - the mean is usable; replicate-count weighting (main analysis) is not
+#   weight_var  - replicate weighting is usable; inverse-variance weighting (sensitivity analysis) is not
+#   none        - nothing is blocked; the analysis filter or a reviewer decides
+# queue: yes = written to delivery/review_queue.csv; no = recorded on the row only.
+# legacy: v5.9 codes that map to this flag (for the migration; remove after v5.10).
+# verifiable: yes = a reviewer may record `verified` (checked against the PDF; the flagged
+#   condition does not hold and no value changes). A verified flag moves from flag_codes to
+#   resolved_flags and no longer counts toward any tier. It applies only while the record's
+#   fingerprint matches; otherwise the flag is active again and the decision is reported as R18.
+#   verifiable: no = the flag means information is missing or must be chosen; it is resolved
+#   only by a correction in the source tables or by excluding the record.
+# Changing this file follows AGENTS.md section "Change control".
+version: "1.4"
+date: "2026-11-27"
+# Admission tiers. gate.py computes these three fields from this block and nothing else.
+# A record fails a tier if it carries any active flag whose `blocks` value is listed under
+# blocked_by, or any active code listed under blocked_by_codes, or fails the tier in `requires`.
+# Active = in flag_codes; flags moved to resolved_flags by a `verified` decision do not count.
+tiers:
+  mean_tier_pass:
+    use: effect sizes exist (lnRR computable from verified means)
+    requires: null
+    blocked_by: [effect]
+    blocked_by_codes: []
+  n_weighted_tier_pass:
+    use: main analysis, weight = n_CA * n_CT / (n_CA + n_CT); missing n (R06) is imputed in R with a sensitivity check
+    requires: mean_tier_pass
+    blocked_by: [weight_n]
+    blocked_by_codes: []
+  var_weighted_tier_pass:
+    use: inverse-variance sensitivity analysis; needs a per-arm SD (reported or derived) and reported n for both arms
+    requires: n_weighted_tier_pass
+    blocked_by: [weight_var]
+    blocked_by_codes: [R06]
+flags:
+  # ---- blocks the effect size ------------------------------------------------
+  - code: H01
+    name: value_not_located
+    blocks: effect
+    queue: yes
+    trigger: Printed value not found on the cited PDF page (text or table), or a figure value outside or without its reading interval.
+    resolved_by: reviewer
+    verifiable: yes
+    legacy: [value_not_bound_to_quote_or_plot, visual_reading_interval_invalid]
+  - code: H02
+    name: mean_missing
+    blocks: effect
+    queue: no
+    trigger: No numeric mean, including unreadable or overlapping figure points (missing_reason = not_extractable).
+    resolved_by: none
+    verifiable: no
+    legacy: [mean_missing_or_unclear, point_overlap, unreadable_missing_vision_result, unreadable_point_overlap]
+  - code: H03
+    name: nonpositive_mean
+    blocks: effect
+    queue: no
+    trigger: Mean <= 0 or an explicit zero baseline; lnRR undefined (a mean difference may still be used).
+    resolved_by: analysis
+    verifiable: no
+    legacy: [nonpositive_mean_no_logRR, explicit_baseline_zero_no_logRR]
+  - code: H04
+    name: physically_impossible_value
+    blocks: effect
+    queue: yes
+    trigger: Beyond the hard limits in Coding Manual section 6 (for example SOC concentration > 1000 g/kg).
+    resolved_by: reviewer
+    verifiable: yes
+    legacy: [source_carbon_concentration_exceeds_mass_fraction_limit]
+  - code: H05
+    name: cross_source_conflict
+    blocks: effect
+    queue: yes
+    trigger: The same cell has different values in two sources (text vs table, table vs figure).
+    resolved_by: reviewer
+    verifiable: no
+    legacy: [duplicate_source_value_conflict]
+  - code: H06
+    name: comparison_invalid
+    blocks: effect
+    queue: yes
+    trigger: Arms belong to different experiments, the same arm is on both sides, or an arm id does not exist.
+    resolved_by: reviewer
+    verifiable: no
+    legacy: [experiment_reference_mismatch]
+  - code: H07
+    name: sampled_before_intervention
+    blocks: effect
+    queue: yes
+    trigger: The measurement was taken before the compared treatment was applied (a baseline, not an effect).
+    resolved_by: reviewer
+    verifiable: yes
+    legacy: [tillage_not_applied_before_sampling, pre_intervention_tillage_timing]
+  - code: H08
+    name: change_score
+    blocks: effect
+    queue: no
+    trigger: is_change_score = true, or the reported value is a difference between arms rather than an arm mean (exact lookup); excluded from the absolute-mean analysis. Unknown is not a flag.
+    resolved_by: analysis
+    verifiable: no
+    legacy: [change_score_or_unknown_no_logRR]
+  - code: H09
+    name: depth_invalid
+    blocks: effect
+    queue: yes
+    trigger: Soil depth top >= bottom, or only one of top/bottom given.
+    resolved_by: reviewer
+    verifiable: no
+    legacy: [invalid_local_observation_depth]
+  - code: H10
+    name: pairing_ambiguous
+    blocks: effect
+    queue: yes
+    trigger: The exact-key JOIN finds more than one candidate observation for an arm.
+    resolved_by: reviewer
+    verifiable: no
+    legacy: [ambiguous_duplicate_observation_pair]
+  - code: H11
+    name: arm_assignment_ambiguous
+    blocks: effect
+    queue: yes
+    trigger: The value cannot be tied to exactly one arm, including column or arm identity inferred rather than printed (exact lookup).
+    resolved_by: reviewer
+    verifiable: yes
+    legacy: []  # the v5.10 brief's ambiguous_arm_label_* does not exist in v5.9 code or outputs
+  - code: H12
+    name: row_validation_failed
+    blocks: effect
+    queue: yes
+    trigger: The pipeline's own row validation failed (local_validation_errors is non-empty), for example a mean not quoted in the source or a table cell outside the table. Set from that field, never from the note text.
+    resolved_by: reviewer
+    verifiable: yes
+    legacy: [local_observation_validation_unresolved, ambiguous_local_observation_validation]
+  # ---- blocks weighting only -------------------------------------------------
+  - code: W01
+    name: dispersion_not_per_arm
+    blocks: weight_var
+    queue: no
+    trigger: Only LSD, HSD, SED or significance letters are reported; never converted to a per-arm SD. Replicate weighting is unaffected.
+    resolved_by: none
+    verifiable: no
+    legacy: [error_type_not_SD_or_SE]
+  - code: W02
+    name: dispersion_type_unclear
+    blocks: weight_var
+    queue: yes
+    trigger: Error bars or +/- values whose type (SD, SE, CI) is not stated. Replicate weighting is unaffected.
+    resolved_by: reviewer
+    verifiable: no
+    legacy: [SE_sampling_scope_unresolved, marginal_model_SEM_requires_variance_design_verification, dispersion_missing_or_unclear]  # dispersion_missing_or_unclear splits: unclear type -> W02, no value -> W04
+  - code: W03
+    name: n_not_independent
+    blocks: weight_n
+    queue: yes
+    trigger: n counts subsamples, cores, years or lab repeats, or the arms report conflicting n. Blocks both weighted tiers.
+    resolved_by: reviewer
+    verifiable: yes
+    legacy: [n_unit_not_independent, split_plot_n_scope_unresolved, n_scope_not_confirmed]
+  - code: W04
+    name: dispersion_not_reported
+    blocks: weight_var
+    queue: no
+    trigger: No dispersion value of any kind is reported for the arm. Replicate weighting is unaffected.
+    resolved_by: none
+    verifiable: no
+    legacy: [dispersion_missing_or_unclear]  # the no-value half of the split
+  # ---- blocks nothing; analysis filter or reviewer decides ---------------------
+  - code: R01
+    name: contrast_not_tillage_reduction
+    blocks: none
+    queue: no
+    trigger: Derived from tillage_category only - set unless the treatment arm is NT or RT and the control is CT (catches CT-depth comparisons, added tillage, residue-only and rotation-only contrasts).
+    resolved_by: analysis
+    verifiable: no
+    legacy: [tillage_contrast_not_confirmed]
+  - code: R02
+    name: design_quote_unverified
+    blocks: none
+    queue: no
+    trigger: The value is located, but the treatment or design quote does not match the source verbatim (merged cells, punctuation, uncatalogued terms).
+    resolved_by: qa_sample
+    verifiable: no
+    legacy: [design_or_treatment_source_not_located, source_quote_not_located]
+  - code: R03
+    name: non_cell_level
+    blocks: none
+    queue: no
+    trigger: aggregation_level is marginal, multi_year_mean or pooled. Set only on those rows, never on cell rows of the same arm.
+    resolved_by: analysis
+    verifiable: no
+    legacy: [group_estimand_annotation_differs, group_averaging_annotation_differs]
+  - code: R04
+    name: unit_or_magnitude_implausible
+    blocks: none
+    queue: yes
+    trigger: Unknown unit, mg/Mg ambiguity, or value outside the plausibility range in Coding Manual section 6.
+    resolved_by: reviewer
+    verifiable: yes
+    legacy: [unit_unknown]
+  - code: R05
+    name: outcome_definition_unclear
+    blocks: none
+    queue: yes
+    trigger: Required outcome_metric code (NUE, WUE, SOC basis, CO2 rate vs cumulative) cannot be set from the paper.
+    resolved_by: reviewer
+    verifiable: no
+    legacy: []
+  - code: R06
+    name: n_missing
+    blocks: none
+    queue: no
+    trigger: n not reported. Stays in n_weighted_tier_pass (R imputes n, e.g. n = 3, with a sensitivity check); excluded from var_weighted_tier_pass by the tiers block.
+    resolved_by: analysis
+    verifiable: no
+    legacy: [independent_n_missing_or_lt2, SE_requires_independent_n]
+  - code: R07
+    name: year_mismatch
+    blocks: none
+    queue: yes
+    trigger: Treatment and control year sets differ (D43).
+    resolved_by: reviewer
+    verifiable: no
+    legacy: []
+  - code: R08
+    name: cointerventions_unclear
+    blocks: none
+    queue: no
+    trigger: cointerventions_balanced is no, partly or unclear.
+    resolved_by: analysis
+    verifiable: no
+    legacy: []
+  - code: R09
+    name: tillage_category_unclear
+    blocks: none
+    queue: yes
+    trigger: Umbrella term (conservation, minimum, reduced tillage) with no operation described.
+    resolved_by: reviewer
+    verifiable: no
+    legacy: []
+  - code: R10
+    name: coordinates_approximate
+    blocks: none
+    queue: yes
+    trigger: Coordinates geocoded, or printed coordinates invalid (minutes or seconds >= 60, out of range).
+    resolved_by: reviewer
+    verifiable: yes
+    legacy: []
+  - code: R11
+    name: relative_change_only
+    blocks: none
+    queue: yes
+    trigger: Only a percentage difference between arms is reported.
+    resolved_by: analysis
+    verifiable: no
+    legacy: []
+  - code: R12
+    name: figure_value
+    blocks: none
+    queue: no
+    trigger: Value digitized from a figure; included in QA sampling.
+    resolved_by: qa_sample
+    verifiable: no
+    legacy: []
+  - code: R13
+    name: paper_eligibility_doubt
+    blocks: none
+    queue: yes
+    trigger: Eligibility doubt for a paper, an experiment or a comparison (situations in Coding Manual section 2); decided once by a person in decisions/eligibility_decisions.csv at the matching scope; raised once on that target, never copied onto the pairs under it.
+    resolved_by: pi
+    verifiable: no
+    legacy: []
+  - code: R14
+    name: extraction_disagreement
+    blocks: none
+    queue: yes
+    trigger: A second independent extraction differs on a Tier 1 field, including the metadata call against the inventory on tillage category, residue class or cover crop when both are known.
+    resolved_by: reviewer
+    verifiable: no
+    legacy: []
+  - code: R15
+    name: influential_effect
+    blocks: none
+    queue: yes
+    trigger: Set by the analysis for extreme lnRR or high leave-one-out influence.
+    resolved_by: reviewer
+    verifiable: yes
+    legacy: []
+  - code: R16
+    name: possible_duplicate_report
+    blocks: none
+    queue: yes
+    trigger: The same trial and measurement appear in another paper (same experiment_family_id).
+    resolved_by: reviewer
+    verifiable: no
+    legacy: []
+  - code: R17
+    name: derived_field_unclear
+    blocks: none
+    queue: yes
+    trigger: contrast_route or aggregation_level cannot be derived from structured fields by the rules in Coding Manual sections 3 and 8; value left as unclear. When the paper's metadata call failed (listed in run_failures.csv), the reason is metadata_missing and the row is not queued.
+    resolved_by: reviewer
+    verifiable: no
+    legacy: []
+  - code: R18
+    name: decision_orphaned
+    blocks: none
+    queue: yes
+    trigger: A row in decisions/eligibility_decisions.csv or decisions/record_decisions.csv names a target that no longer exists and cannot be matched by its fingerprint (for example after re-extraction changed the IDs), or a verified decision whose record fingerprint has changed.
+    resolved_by: reviewer
+    verifiable: no
+    legacy: []
+  # ---- audit only -------------------------------------------------------------
+  - code: I01
+    name: extra_key_stripped
+    blocks: none
+    queue: no
+    trigger: Schema sanitizer removed an undeclared key from a model response.
+    resolved_by: none
+    verifiable: no
+    legacy: [strip_undeclared_extra_property]
+  - code: I02
+    name: cross_source_duplicate_merged
+    blocks: none
+    queue: no
+    trigger: Identical value in text and table merged; table row kept.
+    resolved_by: none
+    verifiable: no
+    legacy: []
+  - code: I03
+    name: normalization_applied
+    blocks: none
+    queue: no
+    trigger: Unit string, treatment alias or OCR symbol normalized by rule.
+    resolved_by: none
+    verifiable: no
+    legacy: []
+  - code: I04
+    name: basis_not_stated
+    blocks: none
+    queue: no
+    trigger: Moisture basis, depth basis or price year not stated; shared by both arms so it cancels in lnRR.
+    resolved_by: none
+    verifiable: no
+    legacy: []
+# Not flags: rows with target_outcome_eligible = false (for example irrigation or
+# total water input registered under WUE) or a non-target crop are recoded and never
+# paired. legacy: outside_target_scope_*, non_target_outcome_observation,
+# non_target_crop_observation, WATER_INPUT_NOT_EFFICIENCY_REGISTERED_AS_WUE.
+# Removed: unresolved_value_quality_flag (matched free text). Free-text notes never block by
+# themselves. A note string emits a code ("exact lookup" above) only through an exact row in
+# config/quality_flag_lookup.csv; rows that map a note to an effect or weight flag need the
+# project owner's approval (AGENTS.md "Change control"). Unmapped notes are listed in
+# delivery/unmapped_quality_notes.csv for review between batches.

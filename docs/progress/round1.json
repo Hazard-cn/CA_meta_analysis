@@ -1,0 +1,26 @@
+{
+  "locked": 60,
+  "exported": 56,
+  "reference_locked": 60,
+  "compared": 56,
+  "all_statuses": {
+    "inconclusive": 30,
+    "fail": 26,
+    "technical_failure": 4
+  },
+  "passed": 0,
+  "positive_passes": 0,
+  "observed_passing_families": 0,
+  "source_identified_shared_field_groups": 0,
+  "sampled_source_checks": 178,
+  "reviewer_dimensions": {
+    "means_and_units": 100,
+    "dispersion_and_n": 54,
+    "context": 70,
+    "direction": 100,
+    "contrast_class": 82
+  },
+  "reverse_checks": 76,
+  "reverse_accepted": 16,
+  "threshold_met": false
+}
