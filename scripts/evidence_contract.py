@@ -13,7 +13,8 @@ from source_result_contract import RESULT_HEADERS, REVIEW_CONTRACT_VERSION
 from visual_extraction_contract import VISUAL_HEADERS, VISUAL_CONTRACT_VERSION
 
 SCHEMA_VERSION = "2.2"
-RELEASE_VERSION = "2.4.0"
+RELEASE_VERSION = "2.5.0"
+INTEGRITY_CONTRACT_VERSION = "2.5"
 TABLES = ("papers", "experiments", "treatment_arms", "comparisons", "arm_observations")
 PRIMARY_KEYS = dict(zip(TABLES, ("paper_id", "experiment_id", "arm_id", "comparison_id", "arm_observation_id")))
 SIDECAR_HEADERS = {
@@ -30,6 +31,16 @@ SIDECAR_HEADERS = {
 }
 OPTIONAL_SIDECARS = {"observation_source_links", "observation_precision", *RESULT_HEADERS, *VISUAL_HEADERS}
 CHANGE_LOG_HEADER = "source_version,table,record_id,field,old_value,new_value,source_pdf_page,table_figure_id,reason,review_status".split(",")
+SIDECAR_HEADERS["change_log"] = CHANGE_LOG_HEADER
+# Older batches remain inspectable. New 2.5 batches require both this CSV and
+# the explicit manifest; presence of a legacy CSV still invokes its validation.
+OPTIONAL_SIDECARS.add("change_log")
+CHANGE_LOG_MANIFEST_TEMPLATE = {
+    "contract_version": INTEGRITY_CONTRACT_VERSION,
+    "mode": "initial_extraction",
+    "source_version": "",
+    "baseline": None,
+}
 SOURCE_KINDS = {"table", "text", "figure_printed", "figure_digitized", "figure_pending", "figure_reference"}
 REVIEW_STATUSES = {"pending", "reviewed", "unresolved"}
 SCOPE_TYPES = {"marginal_mean", "pooled_across_arms", "pooled_across_years", "overall_mean", "reported_contrast"}
@@ -52,10 +63,11 @@ METADATA_FIELDS = {
     "treatment_arms": {"soil_inversion", "arm_established_year"},
     "arm_observations": {"n", "measurement_year", "years_since_adoption", "soil_depth_top_cm", "soil_depth_bottom_cm", "measurement_start_date", "measurement_end_date"},
 }
-METADATA_EXTRA_FIELDS = {"definition_id", "measurement_basis", "statistic_level", "study_setting", "n_basis", "study_family_id", "dependency_group_id", "study_design_setting"}
+METADATA_EXTRA_FIELDS = {"definition_id", "measurement_basis", "statistic_level", "study_setting", "n_basis", "study_family_id", "dependency_group_id", "study_design_setting", "unit_conversion_factor"}
 PAPER_REVIEW_TEMPLATE = {
     "schema_version": SCHEMA_VERSION,
     "release_version": RELEASE_VERSION,
+    "integrity_contract_version": INTEGRITY_CONTRACT_VERSION,
     "review_contract_version": REVIEW_CONTRACT_VERSION,
     "visual_contract_version": VISUAL_CONTRACT_VERSION,
     "visual_census_complete": False,
@@ -79,14 +91,29 @@ PAPER_REVIEW_TEMPLATE = {
 }
 
 
+def integrity_contract_required(review, task_metadata=()):
+    """A preparation marker prevents removing one review flag to bypass checks."""
+    for record in (review, *task_metadata):
+        if str(record.get("integrity_contract_version", "")) == INTEGRITY_CONTRACT_VERSION:
+            return True
+        parts = str(record.get("release_version", "")).split(".")
+        if len(parts) >= 2 and all(part.isdigit() for part in parts[:2]):
+            if tuple(map(int, parts[:2])) >= (2, 5):
+                return True
+    return False
+
+
 def create_templates(destination: Path) -> None:
     """Create sidecar templates exclusively; never replace an existing file."""
     destination.mkdir(parents=True, exist_ok=True)
-    for name, header in {**SIDECAR_HEADERS, "change_log": CHANGE_LOG_HEADER}.items():
+    for name, header in SIDECAR_HEADERS.items():
         with (destination / f"{name}.csv").open("x", encoding="utf-8", newline="") as handle:
             csv.writer(handle, lineterminator="\n").writerow(header)
     with (destination / "paper_review.json").open("x", encoding="utf-8") as handle:
         json.dump(PAPER_REVIEW_TEMPLATE, handle, ensure_ascii=False, indent=2)
+        handle.write("\n")
+    with (destination / "change_log_manifest.json").open("x", encoding="utf-8") as handle:
+        json.dump(CHANGE_LOG_MANIFEST_TEMPLATE, handle, ensure_ascii=False, indent=2)
         handle.write("\n")
 
 

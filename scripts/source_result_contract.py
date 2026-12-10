@@ -1,14 +1,17 @@
-"""v2.3 source-result accounting; declarations do not prove PDF correctness.
+"""v2.5 source-result checks on the compatible v2.3 accounting schema.
 
 Five core headers and figure schema remain unchanged. Duplicate decisions require
 known measurement identity and a source-supported exact or finite rounding rule.
-No outcome-specific thresholds, relative numeric tolerances or effect estimates.
+Printed strings and declared unit factors are independently checked. Declarations
+do not prove PDF correctness. No effect estimation or relative numeric tolerance.
 """
 from __future__ import annotations
 
 from collections import Counter, defaultdict
 from decimal import Decimal, InvalidOperation, ROUND_HALF_UP, localcontext
 import re
+from numeric_contract import (PRINTED_SOURCE_KINDS, validate_printed_value,
+                              validate_numeric_contract, validate_conversion_contract)
 
 REVIEW_CONTRACT_VERSION = "2.3"
 RESULT_HEADERS = {
@@ -73,7 +76,7 @@ def scaled_equal(value, factor, expected):
 def contract_required(review, task_metadata=()):
     records = (review, *task_metadata)
     return any(str(r.get("review_contract_version", "")) == REVIEW_CONTRACT_VERSION
-               or str(r.get("release_version", "")).startswith(("2.3", "2.4")) for r in records)
+               or str(r.get("release_version", "")).startswith(("2.3", "2.4", "2.5")) for r in records)
 
 
 def validate_result_contract(folder, data, sidecars, review, required, errors, blockers, warnings, check_file, secondary_uncertainty_sources=()):
@@ -179,6 +182,12 @@ def validate_result_contract(folder, data, sidecars, review, required, errors, b
             blockers.append(f"{label}: unresolved numeric value cannot complete a result disposition")
         if APPROXIMATE.search(row.get("value_raw", "")) and row.get("approximate") != "yes":
             errors.append(f"{label}: approximate source qualifier was lost")
+        numeric_issues = validate_printed_value(
+            row.get("value_raw"), row.get("value_reported"), row.get("unit_reported"),
+            raw_is_printed=source is not None and source.get("source_kind") in PRINTED_SOURCE_KINDS,
+            approximate=row.get("approximate"), label=label + ".value_raw")
+        errors.extend(numeric_issues["errors"])
+        blockers.extend(numeric_issues["blockers"])
         for field in IDENTITY_FIELDS:
             if not row.get(field, "").strip():
                 blockers.append(f"{label}: {field} identity missing; use explicit not_applicable only with source justification")
@@ -202,6 +211,12 @@ def validate_result_contract(folder, data, sidecars, review, required, errors, b
                 errors.append(f"{label}: inventory must explicitly link the result's AO")
             if disposition == "core":
                 core_results[oid].append(rid)
+                conversion_evidence = [item for item in sidecars.get("metadata_evidence", [])
+                    if item.get("table") == "arm_observations" and item.get("record_id") == oid
+                    and item.get("field") == "unit_conversion_factor"]
+                numeric_issues = validate_numeric_contract(core, evidence, ledger=row, conversion_evidence=conversion_evidence)
+                errors.extend(f"{label}: {issue}" for issue in numeric_issues["errors"])
+                blockers.extend(f"{label}: {issue}" for issue in numeric_issues["blockers"])
                 ledger_method = row.get("measurement_method", "").strip()
                 core_method = core.get("measurement_method", "").strip()
                 method_matches = ledger_method == core_method or (
@@ -272,6 +287,10 @@ def validate_result_contract(folder, data, sidecars, review, required, errors, b
         if factor is None or factor <= 0:
             errors.append(f"{label}: value_scale_factor must be a finite positive original-unit conversion")
         elif a is not None and b is not None:
+            conversion_issues = validate_conversion_contract(
+                ref.get("unit_reported"), row.get("unit_reported"), relation.get("value_scale_factor"))
+            errors.extend(f"{label}: {issue}" for issue in conversion_issues["errors"])
+            blockers.extend(f"{label}: {issue}" for issue in conversion_issues["blockers"])
             if row.get("unit_reported") == ref.get("unit_reported") and factor != 1:
                 errors.append(f"{label}: identical original units require factor=1")
             kind = relation.get("relation_type")

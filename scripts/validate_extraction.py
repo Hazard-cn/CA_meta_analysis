@@ -19,11 +19,15 @@ from pathlib import Path
 from path_safety import check_output_location, new_file
 from source_result_contract import REVIEW_CONTRACT_VERSION, contract_required, validate_result_contract
 from visual_extraction_contract import VISUAL_CONTRACT_VERSION, visual_contract_required, validate_visual_contract
+from numeric_contract import validate_numeric_contract
+from dependency_contract import validate_dependency_contract, dependency_review_blockers
+from change_log_contract import validate_change_log
+from runoff_contract import validate_runoff
 
 from evidence_contract import (
     COVERAGE_STATUSES, DESIGN_SETTINGS, METADATA_EXTRA_FIELDS, METADATA_FIELDS, OBS_ENUMS, SCOPE_TYPES,
     OPTIONAL_SIDECARS, PRIMARY_KEYS, RELEASE_VERSION, REVIEW_STATUSES, SCHEMA_VERSION, SIDECAR_HEADERS, SOURCE_KINDS,
-    TABLES,
+    TABLES, INTEGRITY_CONTRACT_VERSION, integrity_contract_required,
 )
 
 PACKAGE_DIR = Path(__file__).resolve().parents[1]
@@ -306,6 +310,8 @@ def validate_values(data: dict, schema_dir: Path, errors: list[str], blockers: l
     for comparison in data["comparisons"]:
         if control_use[comparison.get("control_arm_id", "")] > 1 and (not comparison.get("shared_control_id") or not comparison.get("multiarm_set_id")):
             blockers.append(f"{comparison.get('comparison_id')}: shared control requires dependency identifiers")
+    errors.extend(validate_dependency_contract(data["comparisons"]))
+    blockers.extend(dependency_review_blockers(data["comparisons"]))
     for row in data["arm_observations"]:
         rid = row.get("arm_observation_id", "?")
         mean = row.get("mean_value", "").strip()
@@ -315,6 +321,7 @@ def validate_values(data: dict, schema_dir: Path, errors: list[str], blockers: l
         if not mean and not reason:
             errors.append(f"{rid}: mean and missing_reason are both blank")
         outcome_id = row.get("outcome_id", "")
+        errors.extend(validate_runoff(row))
         if not outcome_id:
             blockers.append(f"{rid}: outcome candidate requires ontology review; reported definition remains preserved")
         if outcome_id:
@@ -377,11 +384,14 @@ def validate_paper(folder: Path, schema_dir: Path | None = None) -> dict:
             run_markers.append(marker)
     result_contract_applied = contract_required(initial_review, run_markers)
     visual_contract_applied = visual_contract_required(initial_review, run_markers)
+    integrity_contract_applied = integrity_contract_required(initial_review, run_markers)
     include_observational = initial_review.get("include_observational") is True
     data: dict[str, list[dict[str, str]]] = {}
+    core_headers = {}
     for table in TABLES:
         expected, _, issues = read_csv(schema_dir / f"{table}.csv")
         errors.extend(issues)
+        core_headers[table] = expected
         header, rows, issues = read_csv(folder / f"{table}.csv")
         errors.extend(issues)
         if header != expected:
@@ -425,6 +435,20 @@ def validate_paper(folder: Path, schema_dir: Path | None = None) -> dict:
         if header != expected:
             errors.append(f"{table}.csv: sidecar header differs from v{SCHEMA_VERSION} contract")
         sidecars[table] = rows
+    if integrity_contract_applied:
+        if initial_review.get("integrity_contract_version") != INTEGRITY_CONTRACT_VERSION:
+            errors.append("paper_review.integrity_contract_version: this run requires 2.5")
+        if not (folder / "change_log.csv").is_file():
+            blockers.append("change_log.csv: required by v2.5 integrity contract")
+    change_manifest = None
+    if (folder / "change_log_manifest.json").exists():
+        change_manifest, issues = load_json(folder / "change_log_manifest.json")
+        errors.extend(issues)
+    change_result = validate_change_log(folder, data, sidecars["change_log"], change_manifest,
+                                       core_headers, required=integrity_contract_applied)
+    errors.extend(change_result["errors"])
+    blockers.extend(change_result["blockers"])
+    warnings.extend(change_result["warnings"])
     visual = validate_visual_contract(folder, data, sidecars, initial_review,
                                      visual_contract_applied, errors, blockers, warnings, check_file)
     generic_observations = visual["generic_observation_ids"]
@@ -897,6 +921,15 @@ def validate_paper(folder: Path, schema_dir: Path | None = None) -> dict:
                 if (table, rid, field) not in metadata:
                     blockers.append(f"{table}.{rid}.{field}: traceable metadata evidence required")
     for oid, row in obs.items():
+        conversion_evidence = [entry for entry in sidecars["metadata_evidence"]
+                               if entry.get("table") == "arm_observations"
+                               and entry.get("record_id") == oid
+                               and entry.get("field") == "unit_conversion_factor"]
+        if row.get("mean_value", "").strip() and oid in evmap:
+            numerical = validate_numeric_contract(row, evmap.get(oid, {}),
+                                                  conversion_evidence=conversion_evidence)
+            errors.extend(f"{oid}: {issue}" for issue in numerical["errors"])
+            blockers.extend(f"{oid}: {issue}" for issue in numerical["blockers"])
         if row.get("mean_value", "").strip() and row.get("missing_reason", "").strip():
             explained = [entry for (table, rid, field), entry in metadata.items()
                          if table == "arm_observations" and rid == oid and field in row
@@ -964,7 +997,7 @@ def validate_paper(folder: Path, schema_dir: Path | None = None) -> dict:
     page_count = review.get("pdf_page_count")
     if type(page_count) is int and page_count > 0:
         located_rows = [("arm_observations", row) for row in data["arm_observations"]]
-        located_rows.extend((name, row) for name in ("source_inventory", "digitization_log", "metadata_evidence", "arm_scopes") for row in sidecars[name])
+        located_rows.extend((name, row) for name in ("source_inventory", "digitization_log", "metadata_evidence", "arm_scopes", "change_log") for row in sidecars[name])
         for table, row in located_rows:
             raw_pages = row.get("source_pdf_page", "")
             if not raw_pages:
@@ -1003,6 +1036,8 @@ def validate_paper(folder: Path, schema_dir: Path | None = None) -> dict:
         "schema_version": SCHEMA_VERSION, "release_version": RELEASE_VERSION, "paper_id": folder.name, "input_dir": str(folder),
         "review_contract_version": REVIEW_CONTRACT_VERSION if result_contract_applied else "legacy_not_applied",
         "visual_contract_version": VISUAL_CONTRACT_VERSION if visual_contract_applied else "legacy_not_applied",
+        "integrity_contract_version": INTEGRITY_CONTRACT_VERSION if integrity_contract_applied else "legacy_not_applied",
+        "change_log_mode": change_manifest.get("mode") if isinstance(change_manifest, dict) else "legacy_unverified",
         "visual_counts": visual["counts"],
         "row_counts": {table: len(rows) for table, rows in data.items()},
         "errors": errors, "blockers": blockers, "warnings": warnings,

@@ -52,7 +52,8 @@ def complete_fixture(parent: Path, paper_id="A9999") -> Path:
     rows["experiments"].update(experiment_id=eid, site_id="S999999", experiment_family_id="F1")
     rows["treatment_arms"].update(experiment_id=eid, arm_id=tid)
     control = dict(rows["treatment_arms"], arm_id=cid, arm_role_default="comparator")
-    rows["comparisons"].update(experiment_id=eid, comparison_id=f"{paper_id}-CMP1", treatment_arm_id=tid, control_arm_id=cid)
+    rows["comparisons"].update(experiment_id=eid, comparison_id=f"{paper_id}-CMP1", treatment_arm_id=tid, control_arm_id=cid,
+                               shared_control_id=f"{paper_id}-SC1", multiarm_set_id=f"{paper_id}-MA1")
     rows["arm_observations"].update(experiment_id=eid, arm_id=tid, arm_observation_id=oid,
         outcome_id="FP01", outcome_name_standard="grain_yield", outcome_name_reported="Grain yield",
         source_pdf_page="1", table_figure_id="Table 1", source_row_or_text="row 1",
@@ -94,7 +95,7 @@ def complete_fixture(parent: Path, paper_id="A9999") -> Path:
     review = copy.deepcopy(PAPER_REVIEW_TEMPLATE)
     # Existing regression fixtures represent legacy schema-2.2 input. New-run
     # source-result fixtures explicitly opt into the v2.3 contract separately.
-    for field in ("release_version", "review_contract_version", "source_result_ledger_complete", "source_result_inventory_complete", "visual_contract_version", "visual_census_complete", "visual_positions_complete"):
+    for field in ("release_version", "integrity_contract_version", "review_contract_version", "source_result_ledger_complete", "source_result_inventory_complete", "visual_contract_version", "visual_census_complete", "visual_positions_complete"):
         review.pop(field, None)
     review.update(paper_id=paper_id, pdf_page_count=1, reviewed_pdf_pages=[1], inventory_complete=True,
         full_text_crosscheck_complete=True, metadata_review_complete=True, review_status="reviewed",
@@ -214,6 +215,7 @@ class ValidationTests(unittest.TestCase):
 
     def test_true_zero_is_preserved_and_not_treated_as_missing(self):
         modify(self.paper, "arm_observations", "mean_value", "0")
+        modify(self.paper, "arm_observations", "value_raw", "0")
         self.assertTrue(self.report()["extraction_complete"])
         modify(self.paper, "arm_observations", "missing_reason", "not_reported")
         modify(self.paper, "observation_evidence", "missing_reason_standard", "not_reported")

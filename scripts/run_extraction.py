@@ -15,7 +15,9 @@ from pathlib import Path, PurePosixPath, PureWindowsPath
 
 from path_safety import check_output_location, new_directory
 from prepare_pdf import prepare_pdf, sha256
-from evidence_contract import RELEASE_VERSION, SCHEMA_VERSION, REVIEW_CONTRACT_VERSION, VISUAL_CONTRACT_VERSION, SIDECAR_HEADERS
+from evidence_contract import (RELEASE_VERSION, SCHEMA_VERSION, REVIEW_CONTRACT_VERSION,
+                               VISUAL_CONTRACT_VERSION, INTEGRITY_CONTRACT_VERSION,
+                               CHANGE_LOG_MANIFEST_TEMPLATE, SIDECAR_HEADERS)
 
 PACKAGE = Path(__file__).resolve().parents[1]
 TABLES = ("papers", "experiments", "treatment_arms", "comparisons", "arm_observations")
@@ -240,10 +242,13 @@ def prepare_batch(pdf_dir, output_dir, selected=(), dpi=180, include_observation
         review.update(paper_id=paper, pdf_page_count=manifest["page_count"],
                       include_observational=include_observational)
         write_json_new(folder / "paper_review.json", review)
+        change_manifest = dict(CHANGE_LOG_MANIFEST_TEMPLATE)
+        write_json_new(folder / "change_log_manifest.json", change_manifest)
         task_paths = {
             "paper_id": paper, "release_version": VERSION, "schema_version": SCHEMA_VERSION,
             "review_contract_version": REVIEW_CONTRACT_VERSION,
             "visual_contract_version": VISUAL_CONTRACT_VERSION,
+            "integrity_contract_version": INTEGRITY_CONTRACT_VERSION,
             "pdf_read_only": str(pdf), "output_dir": str(folder),
             "schema_dir_read_only": str(PACKAGE / "codebook"),
             "render_manifest": str(folder / "source" / "render_manifest.json"),
@@ -260,7 +265,7 @@ def prepare_batch(pdf_dir, output_dir, selected=(), dpi=180, include_observation
             "scope": ("完整登记原codebook结局；纳入农户观察提取，但研究设计分层保留，不能自动作因果或独立随机试验比较"
                       if include_observational else
                       "完整登记原codebook结局；survey仅登记范围与排除理由，本轮不纳入分析"),
-            "mandatory": "打开渲染页图逐页检查，填写证据台账；不得以渲染完成充当视觉核验。不得修改source/、预置figure_bundle/、task_paths.json、task_prompt.md、规则包或源PDF。保留paper_review中的release_version、review_contract_version和visual_contract_version。无预置bundle时，可用工具在指定new_figure_bundle_output_dir新建本轮数字化证据。不计算效应量。不得写runner保留的validation_after_run.json/execution_result.json；自检报告使用根目录新文件validation_selfcheck01.json。"
+            "mandatory": "打开渲染页图逐页检查，填写证据台账；不得以渲染完成充当视觉核验。不得修改source/、预置figure_bundle/、task_paths.json、task_prompt.md、规则包或源PDF。保留paper_review中的release_version、review_contract_version、visual_contract_version和integrity_contract_version。初次提取保留initial_extraction模式与空更正日志；既有版本修订必须另用prepare_revision.py建立可验证基线。无预置bundle时，可用工具在指定new_figure_bundle_output_dir新建本轮数字化证据。不计算效应量。不得写runner保留的validation_after_run.json/execution_result.json；自检报告使用根目录新文件validation_selfcheck01.json。"
         }
         write_json_new(folder / "task_paths.json", task_paths)
         prompt = base_prompt + "\n\n## 本次任务的实际路径\n\n" + json.dumps(task_paths, ensure_ascii=False, indent=2) + "\n"

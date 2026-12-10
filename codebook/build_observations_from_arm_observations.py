@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""v2.3: build auditable, review-only pairs; never estimate effects.
+"""v2.5.0: build auditable, review-only pairs; never estimate effects.
 
 Usage:
   python build_observations_from_arm_observations.py --input-dir INPUT --output-dir NEW_DIR
@@ -27,6 +27,10 @@ SCRIPTS_DIR = Path(__file__).resolve().parents[1] / "scripts"
 if str(SCRIPTS_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPTS_DIR))
 from path_safety import check_output_location
+from figure_pairing_bridge import validate_figure_pairing
+from numeric_contract import validate_numeric_contract
+from dependency_contract import dependency_issues_by_comparison
+from runoff_contract import validate_runoff
 
 OBSERVATIONS_HEADER = [
     "observation_id", "paper_id", "experiment_id", "comparison_id",
@@ -127,7 +131,9 @@ def read_csv(path, required=()):
             if None in row or any(v is None for v in row.values()):
                 raise ValueError(f"{path}:{line}: malformed CSV row")
             if any(clean(v) for v in row.values()):
-                rows.append({k: clean(v) for k, v in row.items()})
+                # Preserve original strings for comparison against frozen
+                # sources, including format-only correction-log changes.
+                rows.append(dict(row))
         return rows
 
 
@@ -239,8 +245,15 @@ def reviewed_metadata(meta, row_id, field, expected, numeric=False):
     return accepted[0] if accepted else None
 
 
-def standardize(row, evidence, meta):
+def standardize(row, evidence, meta, *, source_verified=False):
     """Return standard-scale values and notes. Never trust precomputed sd_derived."""
+    numeric = validate_numeric_contract(row, evidence,
+        conversion_evidence=meta.get(("arm_observations", row.get("arm_observation_id"), "unit_conversion_factor"), []) if source_verified else [])
+    if numeric["errors"] or numeric["blockers"]:
+        raise ValueError("; ".join(numeric["errors"] + numeric["blockers"]))
+    runoff_issues = validate_runoff(row)
+    if runoff_issues:
+        raise ValueError("; ".join(runoff_issues))
     mean = number(row.get("mean_value"), "mean_value")
     scale = evidence.get("value_scale")
     unc_scale = evidence.get("uncertainty_scale")
@@ -311,6 +324,7 @@ def standardize(row, evidence, meta):
 
 def prepare(row, ev, meta, indexes):
     reasons = []
+    figure_proof = indexes.get("figure_pairing_provenance", {}).get(row["arm_observation_id"])
     pid, eid, aid = row.get("paper_id"), row.get("experiment_id"), row.get("arm_id")
     experiment, arm = indexes["experiments"].get(eid), indexes["treatment_arms"].get(aid)
     scope = indexes.get("arm_scopes", {}).get(aid)
@@ -358,10 +372,10 @@ def prepare(row, ev, meta, indexes):
         reasons.append("cross-source reconciliation incomplete")
     if ev.get("source_kind") in {"figure_printed", "figure_digitized"} and not ev.get("evidence_image"):
         reasons.append("figure evidence image missing")
-    if ev.get("source_kind") == "figure_digitized" and not ev.get("digitization_id"):
+    if ev.get("source_kind") == "figure_digitized" and not ev.get("digitization_id") and not figure_proof:
         reasons.append("digitization provenance missing")
-    if ev.get("source_kind") == "figure_digitized":
-        reasons.append("digitized observation excluded: this builder does not independently validate the digitization bundle")
+    if (ev.get("source_kind") in {"figure_printed", "figure_digitized"} or ev.get("digitization_id")) and not figure_proof:
+        reasons.append("digitized observation excluded: source_dir is required to independently validate the current figure evidence and digitization bundle")
     if row.get("sampling_event_id") and row["sampling_event_id"] != ev.get("sampling_event_id"):
         reasons.append("sampling_event_id differs between source and sidecar")
     if experiment and experiment.get("experiment_family_id") and experiment["experiment_family_id"] != ev.get("study_family_id"):
@@ -384,12 +398,16 @@ def prepare(row, ev, meta, indexes):
         notes.append("excluded scope/non-mean values remain in core source records; no standardization, n reconstruction or SD derivation")
     else:
         try:
-            values, notes = standardize(row, ev, meta)
+            values, notes = standardize(row, ev, meta, source_verified=indexes.get("current_source_verified", False))
         except (ValueError, OverflowError) as exc:
             reasons.append(str(exc))
+    if figure_proof:
+        notes.extend(figure_proof.get("notes", []))
+        if row.get("uncertainty_type") == "CI95_lower_upper":
+            reasons.append("CI endpoints preserved in source; automatic pairing has no approved CI-to-SD rule")
     return {"row": row, "evidence": ev, "context": context, "reasons": reasons,
             "values": values, "notes": notes, "scope": scope, "result_type": result_type,
-            "result_type_provenance": result_record}
+            "result_type_provenance": result_record, "figure_pairing_provenance": figure_proof}
 
 
 def comparison_issues(comp, indexes, control_use):
@@ -412,6 +430,7 @@ def comparison_issues(comp, indexes, control_use):
         issues.append("control arm_role_default is background_reference, missing, or invalid")
     if control_use[(pid, eid, c)] > 1 and not comp.get("shared_control_id"):
         issues.append("shared control requires explicit shared_control_id")
+    issues.extend(indexes.get("dependency_issues", {}).get(comp.get("comparison_id"), []))
     return issues
 
 
@@ -421,7 +440,8 @@ def provenance(candidates):
              "reported_mean": r["row"].get("mean_value"),
              "reported_uncertainty": r["row"].get("uncertainty_value"),
              "reported_n": r["row"].get("n"), "ignored_precomputed_sd": r["row"].get("sd_derived", ""),
-             "scope": r.get("scope"), "result_type_provenance": r.get("result_type_provenance")}
+             "scope": r.get("scope"), "result_type_provenance": r.get("result_type_provenance"),
+             "figure_pairing_provenance": r.get("figure_pairing_provenance")}
             for r in candidates]
 
 
@@ -469,10 +489,23 @@ def make_pair(comp, ts, cs, obs_id, status, reason, context, indexes):
     return out, audit
 
 
-def prepare_inputs(tables, evidence_rows, metadata_rows=(), scope_rows=(), result_type_rows=None):
+def prepare_inputs(tables, evidence_rows, metadata_rows=(), scope_rows=(), result_type_rows=None, *, source_dir=None):
     indexes = {name: unique_index(tables[name], PKS[name], name) for name in CORE_REQUIRED}
     indexes["arm_scopes"] = scope_index(scope_rows, indexes)
     indexes["observation_result_types"] = result_type_index(result_type_rows, indexes)
+    indexes["dependency_issues"] = dependency_issues_by_comparison(tables["comparisons"])
+    has_figure = any(r.get("source_kind") in {"figure_printed", "figure_digitized"} or r.get("digitization_id") for r in evidence_rows)
+    if source_dir is not None:
+        # Mixed printed means with graph-derived errors also require the full
+        # visual evidence path, even when primary source_kind remains table.
+        from figure_pairing_bridge import _rows
+        visual_path = Path(source_dir) / "visual_value_positions.csv"
+        has_figure = (has_figure or (visual_path.is_file() and bool(_rows(visual_path)))
+                      or (Path(source_dir) / "pairing_evidence_manifest.json").is_file()
+                      or (Path(source_dir) / "paper_review.json").is_file())
+    indexes["figure_pairing_provenance"] = validate_figure_pairing(source_dir, tables, evidence_rows,
+        metadata_rows, scope_rows, result_type_rows) if source_dir is not None and has_figure else {}
+    indexes["current_source_verified"] = source_dir is not None and has_figure
     ev_index = unique_index(evidence_rows, "arm_observation_id", "observation_evidence")
     unknown = set(ev_index) - set(indexes["arm_observations"])
     if unknown:
@@ -484,9 +517,9 @@ def prepare_inputs(tables, evidence_rows, metadata_rows=(), scope_rows=(), resul
     return indexes, by_arm
 
 
-def pairing_exclusions(tables, evidence_rows, metadata_rows=(), scope_rows=(), result_type_rows=None):
+def pairing_exclusions(tables, evidence_rows, metadata_rows=(), scope_rows=(), result_type_rows=None, *, source_dir=None):
     """Each aggregate/non-mean observation is retained, even without comparisons."""
-    _, by_arm = prepare_inputs(tables, evidence_rows, metadata_rows, scope_rows, result_type_rows)
+    _, by_arm = prepare_inputs(tables, evidence_rows, metadata_rows, scope_rows, result_type_rows, source_dir=source_dir)
     exclusions = []
     for aid, records in by_arm.items():
         for record in records:
@@ -509,8 +542,8 @@ def pairing_exclusions(tables, evidence_rows, metadata_rows=(), scope_rows=(), r
     return sorted(exclusions, key=lambda row: row["arm_observation_id"])
 
 
-def build_pairs(tables, evidence_rows, metadata_rows=(), scope_rows=(), result_type_rows=None):
-    indexes, by_arm = prepare_inputs(tables, evidence_rows, metadata_rows, scope_rows, result_type_rows)
+def build_pairs(tables, evidence_rows, metadata_rows=(), scope_rows=(), result_type_rows=None, *, source_dir=None):
+    indexes, by_arm = prepare_inputs(tables, evidence_rows, metadata_rows, scope_rows, result_type_rows, source_dir=source_dir)
     control_use = Counter((c.get("paper_id"), c.get("experiment_id"), c.get("control_arm_id"))
                           for c in tables["comparisons"] if c.get("comparator_eligible") == "yes")
     output, review = [], []
@@ -587,16 +620,16 @@ def run(input_dir, output_dir):
     scopes_path = source / "arm_scopes.csv"
     scopes = read_csv(scopes_path, SCOPE_FIELDS) if scopes_path.exists() else []
     result_types = read_csv(source / "observation_result_types.csv", RESULT_TYPE_FIELDS)
-    rows, review = build_pairs(tables, evidence, metadata, scopes, result_types)
-    exclusions = pairing_exclusions(tables, evidence, metadata, scopes, result_types)
-    summary = {"version": "2.3", "analysis_ready": False, "effect_estimation_performed": False,
+    rows, review = build_pairs(tables, evidence, metadata, scopes, result_types, source_dir=source)
+    exclusions = pairing_exclusions(tables, evidence, metadata, scopes, result_types, source_dir=source)
+    summary = {"version": "2.5.0", "analysis_ready": False, "effect_estimation_performed": False,
                "input_dir": str(source), "output_dir": str(output), "input_counts": {k: len(v) for k, v in tables.items()},
                "observation_rows": len(rows), "pairing_status_counts": dict(Counter(r["pairing_status"] for r in rows)),
                "scope_count": len(scopes),
                "aggregate_observation_exclusions": sum(bool(r["scope_id"]) or r["statistic_level"] in SCOPE_STATISTIC_LEVELS for r in exclusions),
                "non_mean_observation_exclusions": sum(r["result_type"] != "mean" for r in exclusions),
                "scope_pairing_policy": "All scopes and non-mean statistics are excluded; comparisons must reference real treatment arms and explicitly classified means.",
-               "verification_boundary": "Structural/source-ledger checks only; no PDF review or visual validation is performed by this script.",
+               "verification_boundary": "Current figure bundles, file hashes and full source contracts are revalidated for figure candidates. This recomputes coordinates and checks declared identity; it does not reread pixels or certify scientific source interpretation.",
                "unreferenced_arm_observation_ids": sorted(set(r["arm_observation_id"] for r in tables["arm_observations"]) -
                     {rid for audit in review for field in ("treatment_candidate_ids", "control_candidate_ids") for rid in json.loads(audit[field])})}
     # Atomic directory reservation plus exclusive file creation also protects side reports.

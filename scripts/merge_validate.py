@@ -17,6 +17,8 @@ from pathlib import Path
 
 from evidence_contract import OPTIONAL_SIDECARS, SCHEMA_VERSION, SIDECAR_HEADERS, TABLES
 from path_safety import new_directory
+from figure_pairing_bridge import freeze_papers
+from dependency_contract import validate_dependency_contract, dependency_review_blockers
 from validate_extraction import PACKAGE_DIR, load_json, read_csv, validate_paper, validate_relations, write_json_exclusive
 
 
@@ -87,6 +89,8 @@ def merge(input_dir: Path, output_dir: Path, schema_dir: Path, allow_incomplete:
         if (folder / "arm_scopes.csv").exists():
             merged_scopes.extend(read_csv(folder / "arm_scopes.csv")[1])
     errors.extend(validate_relations(merged, merged_scopes))
+    errors.extend(validate_dependency_contract(merged["comparisons"]))
+    blockers.extend(dependency_review_blockers(merged["comparisons"]))
     dois = Counter(row.get("doi", "").strip().lower().removeprefix("https://doi.org/") for row in merged["papers"])
     for doi, count in dois.items():
         if doi and count > 1:
@@ -108,10 +112,11 @@ def merge(input_dir: Path, output_dir: Path, schema_dir: Path, allow_incomplete:
     if can_export:
         for table in TABLES:
             write_csv(output_dir / f"{table}.csv", headers[table], merged[table])
-        # Keep provenance available after merging without relocating evidence files.
-        # Paths remain paper-relative and the origin map identifies their roots.
+        # Original paths are descriptive only. Pairing revalidates the internal
+        # frozen source snapshot and never trusts a stale validation report.
         origins = {folder.name: str(folder) for folder in folders}
         write_json_exclusive(output_dir / "evidence_origins.json", origins)
+        freeze_papers(folders, output_dir)
         for table, header in SIDECAR_HEADERS.items():
             if table in OPTIONAL_SIDECARS and not any((folder / f"{table}.csv").exists() for folder in folders):
                 continue
@@ -127,7 +132,7 @@ def merge(input_dir: Path, output_dir: Path, schema_dir: Path, allow_incomplete:
             handle.write("# CA meta 提取合并输出\n\n")
             handle.write("状态：未完成草稿。\n\n" if report["draft"] else "状态：声明的提取交付检查完成。\n\n")
             handle.write("source_accuracy_verified=false；analysis_ready=false。本输出未完成自动原文数值核验，也未运行效应估计。\n\n")
-            handle.write("证据路径相对于每篇原始提取目录；evidence_origins.json 记录对应位置。不要把本批次目录作为单篇目录再次校验。\n")
+            handle.write("证据保存在 _evidence/ 内的独立快照；pairing_evidence_manifest.json 冻结其文件身份。配对会重新校验当前快照与合并表，不使用旧报告放行。evidence_origins.json 仅记录原始位置。不要把本批次目录作为单篇目录再次校验。\n")
     write_json_exclusive(output_dir / "validation_report.json", report)
     return report
 

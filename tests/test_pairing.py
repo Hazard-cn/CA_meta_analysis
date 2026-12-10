@@ -53,7 +53,7 @@ def fixture():
                    measurement_year='2020', season_label='summer', timepoint_within_year='harvest',
                    measurement_start_date='2020-09-01', measurement_end_date='2020-09-01',
                    depth_basis='not_applicable', measurement_method='weighed_dry_grain',
-                   unit_reported='Mg/ha', unit_standard='Mg/ha', unit_conversion_factor='1', mean_value=mean,
+                   unit_reported='Mg/ha', unit_standard='Mg/ha', unit_conversion_factor='1', mean_value=mean, value_raw=mean,
                    uncertainty_value='0.5', uncertainty_type='SE', n='4',
                    effect_cluster_id='DG1', sampling_event_id='EV1', sd_derived='999999')
         tables['arm_observations'].append(row)
@@ -221,7 +221,7 @@ class PairingTests(unittest.TestCase):
     def test_reported_mean_and_se_are_scaled_once(self):
         data = fixture()
         for row, ev in zip(data[0]['arm_observations'], data[1]):
-            row.update(unit_reported='kg/ha', unit_conversion_factor='0.001', mean_value='10000', uncertainty_value='500')
+            row.update(unit_reported='kg/ha', unit_conversion_factor='0.001', mean_value='10000', value_raw='10000', uncertainty_value='500')
             ev['uncertainty_unit'] = 'kg/ha'
         rows, _ = self.pair(data)
         self.assertEqual(rows[0]['treatment_mean'], 10)
@@ -231,7 +231,7 @@ class PairingTests(unittest.TestCase):
     def test_variance_scales_by_squared_factor(self):
         data = fixture()
         for row, ev in zip(data[0]['arm_observations'], data[1]):
-            row.update(unit_reported='kg/ha', unit_conversion_factor='0.001', mean_value='10000',
+            row.update(unit_reported='kg/ha', unit_conversion_factor='0.001', mean_value='10000', value_raw='10000',
                        uncertainty_value='250000', uncertainty_type='VARIANCE')
             ev['uncertainty_unit'] = '(kg/ha)^2'
         rows, _ = self.pair(data)
@@ -242,6 +242,7 @@ class PairingTests(unittest.TestCase):
         data = fixture()
         for row, ev in zip(data[0]['arm_observations'], data[1]):
             row.update(unit_reported='kg/ha', unit_conversion_factor='0.001')
+            row['value_raw'] = str(float(row['mean_value']) * 1000)
             ev.update(value_scale='standard', uncertainty_scale='standard')
         rows, _ = self.pair(data)
         self.assertEqual(rows[0]['treatment_mean'], 10)
@@ -251,6 +252,7 @@ class PairingTests(unittest.TestCase):
         data = fixture()
         for row, ev in zip(data[0]['arm_observations'], data[1]):
             row.update(unit_reported='kg/ha', unit_conversion_factor='0.001', uncertainty_value='500')
+            row['value_raw'] = str(float(row['mean_value']) * 1000)
             ev.update(value_scale='standard', uncertainty_unit='kg/ha')
         rows, _ = self.pair(data)
         self.assertEqual(rows[0]['treatment_mean'], 10)
@@ -298,7 +300,7 @@ class PairingTests(unittest.TestCase):
     def test_zero_sd_and_zero_mean_are_preserved_without_effects(self):
         data = fixture()
         for row in data[0]['arm_observations']:
-            row.update(mean_value='0', uncertainty_value='0', uncertainty_type='SD')
+            row.update(mean_value='0', value_raw='0', uncertainty_value='0', uncertainty_type='SD')
         rows, _ = self.pair(data)
         self.assertEqual(rows[0]['treatment_mean'], 0)
         self.assertEqual(rows[0]['treatment_sd_derived'], 0)
@@ -373,7 +375,7 @@ class PairingTests(unittest.TestCase):
             ev.update(source_kind='figure_digitized', digitization_id='D1', evidence_image='source/page.png')
         rows, audits = self.pair(data)
         self.assert_unselected(rows)
-        self.assertIn('does not independently validate the digitization bundle', audits[0]['reason'])
+        self.assertIn('source_dir is required to independently validate', audits[0]['reason'])
 
     def test_run_exclusively_creates_output_and_preserves_source(self):
         with temporary_directory() as tmp:

@@ -138,6 +138,7 @@ class ResultContractTests(unittest.TestCase):
 
     def test_valid_rounded_duplicate_preserves_source_approximation(self):
         self.edit("arm_observations", "mean_value", "1.04")
+        self.edit("arm_observations", "value_raw", "1.04")
         self.edit("source_result_ledger", "value_reported", "1.04")
         self.edit("source_result_ledger", "value_raw", "1.04")
         self.duplicate(value="1.0", kind="rounded_duplicate", increment="0.1")
@@ -201,6 +202,7 @@ class ResultContractTests(unittest.TestCase):
 
     def test_zero_is_a_value_not_missing(self):
         self.edit("arm_observations", "mean_value", "0")
+        self.edit("arm_observations", "value_raw", "0")
         self.edit("source_result_ledger", "value_reported", "0")
         self.edit("source_result_ledger", "value_raw", "0")
         self.assertTrue(self.report()["extraction_complete"], self.report())
