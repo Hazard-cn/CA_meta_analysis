@@ -6,6 +6,14 @@ from bs4 import BeautifulSoup
 
 ERROR_LABEL=re.compile(r'^\s*(?:S\.?E\.?M?\.?|S\.?D\.?|LSD|SED|standard\s+(?:error|deviation))\b',re.I)
 NUMBER=re.compile(r'^\s*[$\\{}\s]*[+−-]?\d+(?:[.,]\d+)?')
+
+def dispersion_kind(cells):
+    """Explicit statistic stubs can follow a row-spanned treatment label."""
+    for text in cells[:2]:
+        text=re.sub(r'[.\s]+','',str(text)).casefold()
+        if text in ('sd','stdv','stdev','standarddeviation'):return 'SD'
+        if text in ('se','sem','standarderror'):return 'SE'
+    return None
 def cell_text(c):return c.get_text(' ',strip=True)
 def expand_html(markup):
     soup=BeautifulSoup(markup,'html.parser');table=soup.find('table')
@@ -53,7 +61,7 @@ def expand_html(markup):
             elif re.search(r'rhizosphere|bulk soil',title,re.I):active_titles={k:v for k,v in active_titles.items() if k in ('experiment','site')};level='soil_compartment'
             else:level='factor_or_section'
             active_titles[level]=title;group=list(active_titles.values())
-        elif ERROR_LABEL.match(row[0]):role='dispersion'
+        elif ERROR_LABEL.match(row[0]) or dispersion_kind(row):role='dispersion'
         elif not any(NUMBER.match(v) for v in row[1:]):role='test_or_note'
         else:role='data'
         rows.append(dict(row_index=ri+1,cells=row,cell_origins=origins[ri],role=role,group_titles=list(group),group_id=block))

@@ -3,6 +3,7 @@ from pathlib import Path
 import csv
 import logging
 import yaml
+from functools import lru_cache
 
 BASE = Path(__file__).resolve().parents[2] / 'production_extraction'
 LOGGER = logging.getLogger('extraction.flags')
@@ -64,6 +65,7 @@ def legacy_codes(name, record=None):
     return LEGACY.get(name, [])[:]
 
 
+@lru_cache(maxsize=4)
 def exact_quality_lookup(path=BASE / 'config/quality_flag_lookup.csv'):
     if not path.exists():
         return {}

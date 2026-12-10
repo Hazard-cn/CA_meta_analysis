@@ -33,7 +33,7 @@ def inventory(packet):
         arm.update(arm_id=ident,experiment_id='mock_exp',arm_label_reported=label,independent_n=3,n_unit='plots',
             arm_estimand_type='factorial_cell',reference_plot=False,independent_n_quote='MOCK n=3',
             single_level_no_averaging=True)
-        arm['metadata'].update(tillage_category=category,residue_management='not_reported',
+        arm['metadata'].update(tillage_category=category,residue_management='retained_surface',
             rotation_temporal='no',cover_crop_present='no',intercrop_present='no')
         inv['treatment_arms'].append(arm)
     comparison=blank(schema.INV['properties']['comparisons']['items'])

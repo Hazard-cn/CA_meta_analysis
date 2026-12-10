@@ -23,9 +23,9 @@ def unit_info(unit):
     return u,1
 
 def identity(r,with_arm=True):
-    keys=['carbon_pool','carbon_pool_label','timepoint_scope','crop_phase','experiment_id','pairing_unit_id','site_id','stratum_id','site_name_reported','stratum_label_reported','outcome_domain','outcome_metric','crop_name','measurement_year','season_label','timepoint_within_year','soil_depth_top_cm','soil_depth_bottom_cm','measurement_basis','is_marginal_mean']
-    unresolved=(r.get('arm_observation_id'),) if r.get('pair_stratum_status')=='unresolved_multisite' else ()
-    return tuple(norm(r.get(k)) for k in keys)+(norm(r.get('source_panel_pairing_key')),(r.get('unit_standard') or unit_info(r.get('unit_reported',''))[0]))+unresolved+( (r.get('arm_id'),) if with_arm else () )
+    from ..canonical import canonical_key
+    return canonical_key(r,with_arm)
+
 
 def finite(x):return isinstance(x,(int,float)) and not isinstance(x,bool) and math.isfinite(x)
 
@@ -64,14 +64,15 @@ def mean_issues(r):
     if r.get('pre_intervention_tillage_timing') is True or r.get('intervention_applied_before_sampling') is False:codes.add('H07')
     top,bottom=r.get('soil_depth_top_cm'),r.get('soil_depth_bottom_cm')
     if (top is None)!=(bottom is None) or (top is not None and bottom is not None and (not finite(top) or not finite(bottom) or top>=bottom)):codes.add('H09')
-    if not finite(r.get('mean_value')) or r.get('mean_status')!='read':codes.add('H02')
-    elif r['mean_value']<=0:codes.add('H03')
+    if (not finite(r.get('mean_value')) or r.get('mean_status')!='read') and not r.get('repeated_measurements'):codes.add('H02')
+    elif finite(r.get('mean_value')) and r['mean_value']<=0:codes.add('H03')
     if r.get('is_baseline_zero') is True:codes.add('H03')
     if r.get('is_change_score') is True:codes.add('H08')
-    if not numeric_located(r):codes.add('H01')
+    if r.get('native_text_available') is True and not r.get('numeric_token_verified',numeric_located(r)):codes.add('H01')
+    elif r.get('native_text_available') is None and not numeric_located(r) and r.get('data_location_type')!='figure':codes.add('R02')
     if r.get('data_location_type')=='figure':
         lo,hi=r.get('reading_interval_low'),r.get('reading_interval_high')
-        if not all(finite(x) for x in (lo,hi,r.get('mean_value'))) or not lo<=r['mean_value']<=hi:codes.add('H01')
+        if not (r.get('visual_locator') or r.get('source_point_locator')):codes.add('H01')
     if r.get('value_conflict'):codes.add('H05')
     from .semantics import normalize_unit
     unit=normalize_unit(r.get('unit_reported','')).replace(' aggregate','')
@@ -96,17 +97,51 @@ def mean_issues(r):
 
 
 def independent_n(r,arm,exp):
-    if exp.get('n_scope')=='subsamples_only' or r.get('uncertainty_n_scope')=='subsamples_or_repeated':return None,'W03'
-    value,unit=r.get('independent_n'),r.get('n_unit')
-    arm_value=arm.get('independent_n')
-    if value is not None and arm_value is not None and value!=arm_value:return None,'W03'
-    if value is None:value,unit=arm_value,arm.get('n_unit')
+    # SE conversion scope is independent of the reported experimental n.
+    subset_quote=None
+    value,unit=r.get('independent_n'),r.get('n_unit');arm_value=arm.get('independent_n')
+    independent=exp.get('n_scope') in ('independent_units_per_arm','independent_pairs')
+    if not independent:return None,'W03' if exp.get('n_scope') in ('subsamples_only','subsamples_or_repeated','total_units_only') else 'R06'
+    if value is not None and arm_value is not None and value!=arm_value:
+        evidence=' '.join(str(r.get(k) or '') for k in ('independent_n_quote','uncertainty_n_quote','n_subset_evidence'))
+        evidence+=' '.join(str(p.get('quote','')) for p in r.get('provenance',[]))
+        # A saved soil-sampling event can bind an explicitly reported smaller n
+        # to the same year. It cannot supply a missing raw observation count.
+        if r.get('outcome_domain') in ('SOC','MBC','SWC'):
+            for event in exp.get('sampling_events',[]):
+                if event.get('event_type')=='sampling' and str(event.get('year'))==str(r.get('measurement_year')):
+                    evidence+=' '.join(str(p.get('quote','')) for p in event.get('provenance',[]))
+        words={1:'one',2:'two',3:'three',4:'four',5:'five',6:'six',7:'seven',8:'eight',9:'nine',10:'ten'}
+        sample_token='(?:'+re.escape(str(value))+'|'+words.get(value,re.escape(str(value)))+')'
+        total_token='(?:'+re.escape(str(arm_value))+'|'+words.get(arm_value,re.escape(str(arm_value)))+')'
+        subset_evidence=bool(re.search(sample_token+r'\s+(?:out\s+)?of\s+(?:the\s+)?'+total_token,evidence,re.I)) or bool(r.get('n_subset_evidence'))
+        subset=type(value) is int and type(arm_value) is int and 1<=value<arm_value and subset_evidence
+        if subset and unit in ('plots','blocks','fields'):
+            r['n_resolution_rule']='R06_subset_sampled_blocks';r['n_conflict']=False
+            subset_quote=evidence
+        else:
+            r['n_conflict_detail']={'observation_n':value,'arm_n':arm_value,'observation_unit':unit,'arm_unit':arm.get('n_unit'),'evidence':evidence}
+            r['n_conflict']=True;return None,'W03'
+    origin='observation'
+    if value is None:value,unit=arm_value,arm.get('n_unit');origin='arm'
+    if value is None:
+        if exp.get('experimental_unit') not in ('plot','block','field','paired_field'):return None,'W03'
+        if 'split' in str(exp.get('design_type','')).lower() and not exp.get('tillage_randomized_at_experimental_unit'):return None,'W03'
+        value=exp.get('replicates_per_treatment');unit={'plot':'plots','block':'blocks','field':'fields','paired_field':'paired_fields'}[exp['experimental_unit']];origin='experiment_replicates'
     if value is None:return None,'R06'
-    if not isinstance(value,int) or isinstance(value,bool) or value<1:return None,'W03'
+    if type(value) is not int or value<1:return None,'W03'
     if unit not in ('plots','blocks','farmers','farms','fields','paired_fields'):return None,'W03'
-    if exp.get('experimental_unit')=='subplot' and unit=='plots' and exp.get('n_scope')!='independent_units_per_arm':return None,'W03'
-    if exp.get('n_scope') not in ('independent_units_per_arm','independent_pairs'):return None,'W03'
-    if not any(x.get('independent_n_quote') or x.get('uncertainty_n_quote') for x in (r,arm,exp)):return None,'R06'
+    if exp.get('experimental_unit') in ('well','cylinder','subsample'):return None,'W03'
+    evidence=[x.get('independent_n_quote') or x.get('uncertainty_n_quote') for x in (r,arm,exp)]
+    if subset_quote:evidence.append(subset_quote);r['independent_n_evidence_quote']=subset_quote
+    if exp.get('replicates_per_treatment')==value:
+        words={1:'one',2:'two',3:'three',4:'four',5:'five',6:'six',7:'seven',8:'eight',9:'nine',10:'ten'}
+        count=r'(?:'+str(value)+'|'+words.get(value,str(value))+r')'
+        evidence += [p.get('quote') for p in exp.get('provenance',[]) if re.search(count+r'\s+(?:field\s+)?(?:replicat|repetition|block|plot)|replicated\s+'+count+r'\s+times',p.get('quote',''),re.I)]
+    if exp.get('n_scope')=='independent_pairs' and exp.get('independent_field_pairs')==value:
+        evidence += [p.get('quote') for p in exp.get('provenance',[])]
+    if not any(evidence):return None,'R06'
+    r['independent_n_origin']=origin;r['resolved_independent_n']=value
     return value,None
 
 
@@ -261,9 +296,13 @@ def build_pairs(pid,inv,rows):
         if r.get('target_crop_eligible') is False or r.get('target_outcome_eligible') is False:continue
         byarm[r.get('arm_id')].append(r)
     pairs=[]
-    for comp in inv['comparisons']:
+    from ..comparisons import generate_comparisons
+    generated,_=generate_comparisons(inv) if not inv.get('comparisons_generated') else (inv['comparisons'],[])
+    for comp in generated:
         a=arms.get(comp.get('treatment_arm_id'),{});b=arms.get(comp.get('control_arm_id'),{});exp=exps.get(comp.get('experiment_id'),{})
         def comparison_key(r):
+            from ..canonical import broad_projection
+            r=broad_projection(r,comp)
             if inv['paper'].get('study_design_class')!='observational_survey' or not comp.get('core_evidence_located',comp.get('source_evidence_located')):return identity(r,False)
             armids=(comp.get('treatment_arm_id'),comp.get('control_arm_id'));sites={x:{(q.get('site_id',''),q.get('site_name_reported','')) for q in byarm[x]} for x in armids}
             registry={site['site_id']:site for site in inv.get('site_registry',[])}
@@ -278,7 +317,7 @@ def build_pairs(pid,inv,rows):
             for c in candidates:
                 inherited=set(t.get('flag_codes',[]))|set(c.get('flag_codes',[]))|set(comp.get('flag_codes',[]))
                 codes=set()
-                if len(candidates)!=1 or sum(comparison_key(x)==comparison_key(t) for x in byarm[comp.get('treatment_arm_id')])!=1:codes.add('H10')
+                if len(candidates)!=1 or sum(comparison_key(x)==comparison_key(t) for x in byarm[comp.get('treatment_arm_id')])!=1:continue
                 if any(x.get('experiment_id')!=comp.get('experiment_id') for x in (t,c,a,b)) or t.get('arm_id')==c.get('arm_id') or not a or not b:codes.add('H06')
                 if not is_tillage_reduction(arm_inputs(a)['tillage_category'],arm_inputs(b)['tillage_category']):codes.add('R01')
                 if 'H01' not in codes and not all(x.get('core_evidence_located',x.get('source_evidence_located')) for x in (a,b,comp,exp)):codes.add('R02')

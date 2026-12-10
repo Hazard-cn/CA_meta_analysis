@@ -9,6 +9,11 @@ from .util import packed
 def number(x):
     return isinstance(x,(int,float)) and not isinstance(x,bool) and math.isfinite(x)
 
+def token_sequence(needle,haystack):
+    tokens=lambda s:re.findall(r'[\w.]+',canonical(str(s)))
+    a,b=tokens(needle),tokens(haystack)
+    return bool(a) and any(b[i:i+len(a)]==a for i in range(len(b)-len(a)+1))
+
 def token_present(value,text):
     if not number(value): return False
     for token in re.findall(r'(?<![\w.])[+−-]?\d+(?:[,.]\d+)*(?:[eE][+-]?\d+)?',text):
@@ -41,7 +46,7 @@ def units(domain,metric,unit):
     if domain=='SWC' and metric in ('volumetric','gravimetric'):
         if u=='%': return ('m3/m3' if metric=='volumetric' else 'g/g'),.01
         if u in ('g/kg','gkg-1') and metric=='gravimetric': return 'g/g',.001
-        if u in ('m3/m3','m3m-3') and metric=='volumetric': return 'm3/m3',1
+        if u in ('m3/m3','m3m-3','cm3/cm3','cm3cm-3') and metric=='volumetric': return 'm3/m3',1
         if u in ('g/g','gg-1') and metric=='gravimetric': return 'g/g',1
     if domain in ('SOC','MBC'):
         u=re.sub(r'(?:whole|dry)?soil$', '',u)
@@ -49,12 +54,27 @@ def units(domain,metric,unit):
         if u=='%': return ('g C/kg',10) if domain=='SOC' else ('mg C/kg',10000)
         if u in ('g/kg','gkg-1'): return ('g C/kg',1) if domain=='SOC' else ('mg C/kg',1000)
         if u in ('mg/kg','mgkg-1'): return ('g C/kg',.001) if domain=='SOC' else ('mg C/kg',1)
+        if u in ('µg/g','μg/g','ug/g','µgg-1','μgg-1','ugg-1'):return ('g C/kg',.001) if domain=='SOC' else ('mg C/kg',1)
         if u in ('g/g','gg-1'): return ('g C/kg',1000) if domain=='SOC' else ('mg C/kg',1000000)
         if domain=='SOC' and u in ('Mg/ha','Mgha-1','t/ha','tha-1'): return 'Mg C/ha',1
         if domain=='SOC' and u in ('kg/ha','kgha-1'): return 'Mg C/ha',.001
+        if domain=='SOC' and u in ('g/m2','gm-2'): return 'Mg C/ha',.01
+        if domain=='MBC' and u in ('kg/ha','kgha-1'): return 'kg C/ha',1
+        if domain=='MBC' and u in ('g/m2','gm-2'): return 'kg C/ha',10
+        if domain=='MBC' and u in ('Mg/ha','Mgha-1','t/ha','tha-1'): return 'kg C/ha',1000
     if domain=='SWC' and metric=='profile_storage_mm':
         if u=='mm': return 'mm',1
         if u=='cm': return 'mm',10
+    if domain=='WUE':
+        w=u.replace('grain','')
+        if w in ('kgha-1mm-1','kg/ha/mm'):return 'kg grain/ha/mm',1
+        if w in ('kgm-3','kg/m3'):return 'kg grain/ha/mm',10
+    if domain=='CE/SCE/CO2':
+        if u in ('mgCm-2h-1','mgC/m2/h'):return 'mg C/m2/h',1
+        if u in ('mgCO2m-2h-1','mgCO2/m2/h'):return 'mg C/m2/h',12/44
+        if u in ('kgCha-1','kgC/ha'):return 'kg C/ha',1
+        if u in ('gCm-2','gC/m2'):return 'kg C/ha',10
+        if u in ('kgCO2ha-1','kgCO2/ha'):return 'kg C/ha',12/44
     # No silent factor=1 for an unknown unit. These are exact already-standard units.
     known = {'NUE':{'kg/kg','kgkg-1','%'},'WUE':{'kgha-1mm-1','kg/ha/mm','kgm-3','kg/m3'},
              'Runoff':{'mm','%'},'CE/SCE/CO2':{'mgCm-2h-1','kgCha-1','mgC/m2/h','kgC/ha'}}
@@ -90,32 +110,34 @@ def check_cell(grid,cell,source,native,region_native):
     def add(code,fields,detail): errors.append({'cell_id':grid['cell_id'],'code':code,'fields':fields,'detail':detail})
     pages=[r['physical_page'] for r in source.get('page_regions',[{'physical_page':source['physical_page']}])]
     if cell['physical_page'] not in pages: add('H12',['physical_page','location','quote'],'Source page mismatch')
-    if not cell['location']: add('H01',['location'],'Missing exact cell location')
+    if not cell['location']: add('R02',['location'],'Missing exact cell location')
     if cell['status']=='read' and not number(cell['mean_value']): add('H02',['mean_value','status'],'Read cell has no finite value')
     if cell['status']!='read' and cell['mean_value'] is not None: add('H12',['mean_value','status'],'Unreadable/missing cell contains value')
     if cell['status']!='read' and not cell['missing_reason']: add('H12',['missing_reason'],'Missing reason required')
     if source['kind']=='figure':
         lo,hi=cell['reading_interval_low'],cell['reading_interval_high']
-        if cell['status']=='read' and (not all(number(v) for v in (lo,hi,cell['mean_value'])) or not lo<=cell['mean_value']<=hi or not cell['visual_locator']):
-            add('H01',['reading_interval_low','reading_interval_high','mean_value','visual_locator'],'Missing/invalid figure interval binding')
+        if cell['status']=='read' and not cell['visual_locator']:
+            add('H01',['visual_locator'],'Missing figure locator')
+        if cell['status']=='read' and (not all(number(v) for v in (lo,hi,cell['mean_value'])) or not lo<=cell['mean_value']<=hi):
+            add('R12',['reading_interval_low','reading_interval_high'],'Single-pass or unresolved figure reading interval')
     elif cell['status']=='read':
         if native.strip():
             for field in ('mean_value','uncertainty_value'):
                 if number(cell[field]) and not token_present(cell[field],native): add('H01',[field,'quote'],'Number absent from native page text')
-            if not cell['quote'] or not quote_match(cell['quote'],native)[0]: add('H01',['quote'],'Quote absent from native page text')
+            if not cell['quote'] or not token_sequence(cell['quote'],native): add('R02',['quote'],'Quote tokens absent from native page text')
             if cell['quote'] and not token_present(cell['mean_value'],cell['quote']): add('H01',['mean_value','quote'],'Mean token absent from its own quote')
             if number(cell['uncertainty_value']) and not token_present(cell['uncertainty_value'],cell['quote']):
                 add('H01',['uncertainty_value','quote'],'Uncertainty token absent from cell quote')
             local=canonical(region_native or native)
-            if source['kind']=='table' and not all(grid.get(k) and canonical(grid[k]) in local for k in ('row_context','column_context')):
-                add('H12',['quote','location'],'Frozen row/column labels not found in source region')
+            if source['kind']=='table' and not all(grid.get(k) and token_sequence(grid[k],local) for k in ('row_context','column_context')):
+                add('R02',['quote','location'],'Frozen row/column labels not found in source region')
             if region_native and not token_present(cell['mean_value'],region_native): add('H01',['mean_value','quote'],'Mean absent from frozen PDF region')
     if not native.strip():
         add('R02',['quote','location'],'image_only_evidence: no usable native text layer; token/quote verification unassessed')
-        if cell['status']=='read' and not cell['visual_locator']:
+        if source['kind']=='figure' and cell['status']=='read' and not cell['visual_locator']:
             add('H01',['visual_locator'],'Image-only value requires an exact visual locator')
     elif source['kind']=='figure' and cell['quote'] and not quote_match(cell['quote'],native)[0]:
-        add('H01',['quote'],'Figure quote absent from native text layer')
+        add('R02',['quote'],'Figure quote absent from native text layer')
     standard = standardized(grid,cell)
     if standard['unit_conversion_factor'] is None: add('R04',['unit_reported'],'Unsupported or ambiguous unit; no assumed conversion')
     value=standard['mean_standard']

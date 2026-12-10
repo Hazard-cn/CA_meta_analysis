@@ -80,7 +80,7 @@ class IdentitySources:
         native=ARCHIVE/archive['native_text']
         if native.exists():
             packet=self.read(native); hashes[str(native)]=self.inputs[str(native.resolve())]
-            for s in packet.get('sources',[]):sources.append({**s,'artifact_path':str(native)})
+            for s in packet.get('sources',[]):sources.append({**s,'kind':s.get('kind','native_pdf_text'),'artifact_path':str(native)})
         else:gaps.append('native_text_missing')
         base=ARCHIVE/archive['result'];targets=sorted(base.rglob('targets.json'),key=lambda p:(len(p.parts),str(p)))
         if targets:

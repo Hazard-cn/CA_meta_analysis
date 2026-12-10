@@ -2,7 +2,7 @@
 import io
 import tempfile
 import unittest
-from contextlib import redirect_stdout
+from contextlib import redirect_stdout,redirect_stderr
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import MagicMock, Mock, patch
@@ -14,6 +14,17 @@ from .util import MODEL, RUN, read, sha256, write
 
 
 class LaunchAuthTests(unittest.TestCase):
+    def test_live_rejects_offline_flags_before_prompt_or_policy(self):
+        variants=[['--manifest','x'],['--manifest=x'],['--table-mode','replay_observations'],
+                  ['--figure-index','x'],['--figure-tier','none'],['--run-dir','x'],
+                  ['--strict-dev30-policy'],['--table-m=interpret_ocr']]
+        for extra in variants:
+            with self.subTest(extra=extra),patch.object(launch,'self_check') as policy,patch.object(launch.getpass,'getpass') as prompt,patch.object(launch,'PaidTerra') as provider,redirect_stderr(io.StringIO()) as output:
+                with self.assertRaises(SystemExit) as stopped:launch.main(['--execution-mode','live',*extra])
+                self.assertEqual(stopped.exception.code,2)
+                self.assertIn('offline-only',output.getvalue())
+                policy.assert_not_called();prompt.assert_not_called();provider.assert_not_called()
+
     def setUp(self):
         scratch=RUN/'tests'
         scratch.mkdir(exist_ok=True)
@@ -23,7 +34,7 @@ class LaunchAuthTests(unittest.TestCase):
 
     def invoke_main(self,key,execute=True):
         policy={'total_cap_usd':65,'per_paper_cap_usd':4.5}
-        args=['--policy-sha256','offline']
+        args=['--execution-mode','live','--policy-sha256','offline']
         if execute:
             args+=['--execute','--authorize-total-usd','65',
                    '--authorize-per-paper-usd','4.5','--confirm-key-revoked']
@@ -193,7 +204,7 @@ class LaunchAuthTests(unittest.TestCase):
                 with patch.object(launch,'RUN',self.folder), \
                      patch.object(launch.getpass,'getpass') as prompt, \
                      patch.object(launch,'PaidTerra') as provider,redirect_stdout(io.StringIO()):
-                    self.assertEqual(launch.main(['--policy-sha256',h,'--execute']),2)
+                    self.assertEqual(launch.main(['--execution-mode','live','--policy-sha256',h,'--execute']),2)
                 prompt.assert_not_called()
                 provider.assert_not_called()
                 live.unlink()

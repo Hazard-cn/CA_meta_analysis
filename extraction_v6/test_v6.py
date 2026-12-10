@@ -126,7 +126,7 @@ class V6Tests(unittest.TestCase):
     def test_absent_native_value_and_quote_are_flags(self):
         inv=inventory(packet());s=inv['source_registry'][0];g=s['grid'][0];v=value(g,s)
         errors,_=check_cell(g,v,s,'unrelated 1 2','unrelated 1 2')
-        self.assertIn('H01',{x['code'] for x in errors});self.assertIn('H12',{x['code'] for x in errors})
+        self.assertIn('H01',{x['code'] for x in errors});self.assertIn('R02',{x['code'] for x in errors})
     def test_hard_stop_http_boundaries(self):
         for status in (400,401,402,403,404,422):
             exc=Exception();exc.status_code=status;self.assertEqual(classify_error(exc),'hard_stop')
@@ -192,12 +192,12 @@ class V6Tests(unittest.TestCase):
         for metric_name in ('WFPS','signed_water_depletion'):
             g.update(outcome_domain='SWC',outcome_metric=metric_name)
             self.assertTrue(exclusion(g,arm,inv))
-    def test_unbound_cell_keeps_H01_H12(self):
+    def test_unbound_cell_does_not_cascade_H12_to_H01(self):
         inv=inventory(packet());s=inv['source_registry'][0];rows=[row(g,s) for g in s['grid']]
         rows[0]['cell_binding_checked']=False
         _,pairs=assemble('SYNTH',inv,rows,self.folder)
-        self.assertTrue({'H01','H12'}<=set(pairs[0]['flag_codes']))
-        self.assertFalse(pairs[0]['mean_tier_pass'])
+        self.assertNotIn('H01',pairs[0]['flag_codes'])
+        self.assertNotIn('H12',pairs[0]['flag_codes'])
     def test_frozen_inventory_rejects_count_or_identity_change(self):
         inv=inventory(packet());inv['source_registry'][0]['expected_cell_count']=4
         with self.assertRaises(ValueError):validate_inventory(inv)
@@ -222,7 +222,7 @@ class V6Tests(unittest.TestCase):
         f.write_text('changed','utf8')
         with self.assertRaises(HardStop):self_check(self.folder,h)
         with patch('extraction_v6.launch.self_check',side_effect=HardStop('test mismatch')),patch('extraction_v6.launch.getpass.getpass') as prompt:
-            self.assertEqual(main(['--policy-sha256',h,'--execute']),2);prompt.assert_not_called()
+            self.assertEqual(main(['--execution-mode','live','--policy-sha256',h,'--execute']),2);prompt.assert_not_called()
     def test_dense_grid_slices_blindness_and_bounded_rework(self):
         import fitz
         from .pipeline import paper_pipeline

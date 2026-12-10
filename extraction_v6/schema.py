@@ -16,7 +16,7 @@ def extend(schema, fields):
 POOL = c.enum('bulk_soil', 'aggregate_fraction', 'particle_size_fraction', 'labile_fraction', 'chemically_bound', 'other_fraction', 'not_applicable', 'unclear')
 TIME = c.enum('seasonal_aggregate', 'single_season_measurement', 'repeated_measures', 'date', 'multi_year_mean', 'unclear')
 METRICS_BY_DOMAIN = {
- 'Yield':('grain_dry','grain_moisture_std','grain_yield'),
+ 'Yield':('grain_dry','grain_moisture_std','grain_yield','unclear'),
  'SOC':('soc_concentration','soc_stock','soc_stock_change','soc_sequestration_rate','soc_relative_index','bulk_density','unclear'),
  'MBC':('fumigation_extraction','SIR','other','unclear'),
  'SWC':('volumetric','gravimetric','profile_storage_mm','WFPS','signed_water_depletion','unclear'),

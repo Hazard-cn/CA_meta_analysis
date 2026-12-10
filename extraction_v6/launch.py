@@ -118,12 +118,29 @@ def execute(run,policy,key):
 
 def main(argv=None):
     parser=argparse.ArgumentParser()
-    parser.add_argument('--policy-sha256',required=True)
+    parser.add_argument('--execution-mode',choices=('offline','live'),default='offline')
+    parser.add_argument('--manifest')
+    parser.add_argument('--table-mode',choices=('interpret_ocr','replay_observations','auto_prefer_replay'),default='interpret_ocr')
+    parser.add_argument('--figure-index',default='D:/CA_meta_analysis/reports/gpt_remaining_figures_20261201/codex_subscription_20261201/UNIFIED_INDEX.json')
+    parser.add_argument('--figure-tier',choices=('explicit_mean','legacy_central','none'),default='explicit_mean')
+    parser.add_argument('--run-dir')
+    parser.add_argument('--strict-dev30-policy',action='store_true')
+    parser.add_argument('--policy-sha256')
     parser.add_argument('--execute',action='store_true')
     parser.add_argument('--authorize-total-usd',type=float)
     parser.add_argument('--authorize-per-paper-usd',type=float)
     parser.add_argument('--confirm-key-revoked',action='store_true')
-    args=parser.parse_args(argv)
+    raw_args=list(sys.argv[1:] if argv is None else argv)
+    args=parser.parse_args(raw_args)
+    offline_only=('--manifest','--table-mode','--figure-index','--figure-tier','--run-dir','--strict-dev30-policy')
+    supplied={token.split('=',1)[0] for token in raw_args if token.startswith('--') and token!='--'}
+    if args.execution_mode=='live' and any(option.startswith(token) for option in offline_only for token in supplied):
+        parser.error('offline-only flags cannot be combined with --execution-mode live; live retains the historical Dev-30 PDF-only policy. Use --execution-mode offline for archived OCR, replay and figures. No key prompt or provider call was made.')
+    if args.execution_mode=='offline':
+        if not args.manifest or not args.run_dir:
+            parser.error('Offline execution requires --manifest and --run-dir; no key or TTY is needed')
+        from .offline_run import execute as execute_offline
+        return execute_offline(args)
     try:
         policy=self_check(RUN,args.policy_sha256)
         if not args.execute:

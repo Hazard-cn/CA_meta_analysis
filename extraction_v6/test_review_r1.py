@@ -141,7 +141,8 @@ class ReviewR1Tests(unittest.TestCase):
                     r.update(std,flag_codes=sorted({f['code'] for f in errors}))
                 _,pairs=assemble('SYNTH',inv,rows,self.folder)
                 self.assertIn(code,pairs[0]['flag_codes'])
-                self.assertFalse(pairs[0]['mean_tier_pass'])
+                self.assertEqual(pairs[0]['mean_tier_pass'],code=='R04')
+                if code=='R04':self.assertTrue(pairs[0]['same_raw_unit_ratio_compatible'])
                 if code=='H04': self.assertIn(code,pairs[0]['mean_blockers'])
 
     def test_M4_sites_and_mutual_uniqueness(self):

@@ -101,7 +101,7 @@ class ReviewSupportTests(unittest.TestCase):
         self.assertEqual((prepared['total_cap_usd'],prepared['per_paper_cap_usd']),(45,4.5))
         self.assertIn(h,(self.folder/'RUN_COMMANDS.md').read_text('utf8'))
         with patch('extraction_v6.launch.self_check',return_value=prepared),patch('extraction_v6.launch.getpass.getpass') as prompt:
-            self.assertEqual(main(['--policy-sha256',h,'--execute','--authorize-total-usd','25',
+            self.assertEqual(main(['--execution-mode','live','--policy-sha256',h,'--execute','--authorize-total-usd','25',
                 '--authorize-per-paper-usd','1.5','--confirm-key-revoked']),2)
             prompt.assert_not_called()
         (self.folder/'STOP_NEW_REQUESTS').write_text('stop','utf8')
