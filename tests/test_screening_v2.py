@@ -33,7 +33,7 @@ def packet(stage="full_text", complete=True):
 def answer(stage="full_text", decision="exclude", reason="E13", kind="other"):
     return {"paper_id": "S001", "stage": stage, "decision": decision, "primary_reason": reason,
             "study_type": kind, "rationale": "来源明确说明研究类型", "uncertainties": [],
-            "evidence": [{"source_id": "p0001", "quote": "This review summarizes published tillage experiments."}]}
+            "evidence": [{"source_id": "p0001", "quote": "This review summarizes published tillage experiments.", "role": "decisive", "supports_reason": True}]}
 
 
 class FakeClient:
@@ -51,7 +51,7 @@ class FakeClient:
         a = {"paper_id": p["paper_id"], "stage": p["stage"], "decision": dec,
              "primary_reason": ("TA06" if p["stage"] == "title_abstract" else "E13") if dec == "exclude" else "",
              "study_type": self.kind, "rationale": "合成筛选结果，仅用于路由测试", "uncertainties": [],
-             "evidence": [{"source_id": src["source_id"], "quote": src["text"][:90]}]}
+             "evidence": [{"source_id": src["source_id"], "quote": src["text"], "role": "decisive", "supports_reason": True}]}
         return json.dumps(a), {"request_model": "deepseek-flash", "response_model": "deepseek-flash",
              "duration_seconds": 1.0, "usage_available": True,
              "usage": {"prompt_tokens": 10, "completion_tokens": 5, "total_tokens": 15}}

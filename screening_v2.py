@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import argparse
+import base64
 from collections import Counter, defaultdict
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime, timezone
@@ -13,12 +14,14 @@ from pathlib import Path
 import statistics
 import sys
 import time
+import shutil
 
 from credentials import redact
 from decisions import validate_decision, route
+from reasons import stage_instruction
 from deepseek_client import DeepSeekClient, ProviderError
 from sources import (inventory, sample_rows, metadata, fulltext, audit_packet,
-                     request_content, sha256)
+                     request_content, sha256, check_metadata_quality)
 
 PACKAGE = Path(__file__).resolve().parent
 
@@ -115,6 +118,36 @@ def verify_run(folder):
     return manifest
 
 
+def prepare_same_sample(baseline_dir, output_dir):
+    """Reuse only identities and source packets, never previous model decisions."""
+    baseline_dir = Path(baseline_dir).resolve()
+    old = read(baseline_dir / 'run_manifest.json')
+    config = read(PACKAGE / 'config.json')
+    output = output_guard(output_dir, [baseline_dir, old['source_root'], PACKAGE, config['extraction_release']])
+    for row in old['papers']:
+        if sha256(row['pdf_path']) != row['pdf_sha256']:
+            raise ValueError('基线PDF已变化：' + row['paper_id'])
+        if sha256(baseline_dir / 'papers' / row['paper_id'] / 'metadata.json') != row['metadata_sha256']:
+            raise ValueError('基线题摘要已变化')
+    output.mkdir(parents=True, exist_ok=False)
+    selected = []
+    for original in old['papers']:
+        row = dict(original)
+        packet = check_metadata_quality(read(baseline_dir / 'papers' / row['paper_id'] / 'metadata.json'))
+        dest = output / 'papers' / row['paper_id'] / 'metadata.json'
+        write_new(dest, packet)
+        row['metadata_sha256'] = sha256(dest)
+        selected.append(row)
+    manifest = {**old, 'created_utc': utc(), 'config': config, 'papers': selected,
+                'package_sha256': package_hashes(), 'baseline_run': str(baseline_dir),
+                'baseline_manifest_sha256': sha256(baseline_dir / 'run_manifest.json'),
+                'comparison_design': 'identical_PDFs_and_metadata_content; readability_annotations_added; fresh_model_calls'}
+    write_new(output / 'run_manifest.json', manifest)
+    shutil.copyfile(baseline_dir / 'inventory.csv', output / 'inventory.csv')
+    shutil.copyfile(baseline_dir / 'sample.csv', output / 'sample.csv')
+    return output
+
+
 def latest(folder, paper_id, stage):
     attempts = sorted((folder / "papers" / paper_id / stage).glob("attempt_*"))
     if not attempts:
@@ -131,6 +164,11 @@ def one_stage(folder, row, packet, client, system, retry_failed=False):
     root = folder / "papers" / pid / stage
     attempt = root / f"attempt_{len(list(root.glob('attempt_*'))) + 1:03d}"
     attempt.mkdir(parents=True, exist_ok=False)
+    for im in packet['images']:
+        image_path = attempt / im['relative_path']
+        image_path.parent.mkdir(parents=True, exist_ok=True)
+        with image_path.open('xb') as f:
+            f.write(base64.b64decode(im['data_url'].split(',', 1)[1]))
     write_new(attempt / "source_packet.json", audit_packet(packet))
     write_new(attempt / "started.json", {"started_utc": utc(), "paper_id": pid, "stage": stage,
               "pdf_sha256": row["pdf_sha256"], "source_packet_sha256": sha256(attempt / "source_packet.json")})
@@ -143,7 +181,7 @@ def one_stage(folder, row, packet, client, system, retry_failed=False):
                 "automatic_flags": ["source_unavailable"], "source_accuracy_verified": False, "analysis_ready": False},
                 "audit": {"model_calls": 0, "usage_available": True}, "completed_utc": utc()}
         else:
-            raw, audit = client.complete(system, request_content(packet))
+            raw, audit = client.complete(system + stage_instruction(stage), request_content(packet))
             write_new(attempt / "model_content.json", {"content": redact(raw)})
             decision = validate_decision(raw, packet)
             result = {"status": "complete", "decision": decision, "audit": audit, "completed_utc": utc()}
@@ -292,6 +330,9 @@ def main():
     prep.add_argument("--output-dir", required=True, type=Path)
     prep.add_argument("--sample-size", type=int, default=100, help="0 表示全库；默认仅100篇")
     prep.add_argument("--seed", type=int, default=20261109)
+    same = sub.add_parser('prepare-same-sample', help='从既有试跑冻结同一批PDF与题摘要，模型判断全部重新生成')
+    same.add_argument('--baseline-run', required=True, type=Path)
+    same.add_argument('--output-dir', required=True, type=Path)
     execute = sub.add_parser("run", help="实际两阶段筛选；未设置费用上限")
     execute.add_argument("--run-dir", required=True, type=Path)
     execute.add_argument("--workers", type=int, default=6)
@@ -303,6 +344,8 @@ def main():
     args = p.parse_args()
     if args.command == "prepare":
         print(prepare(args.pdf_dir, args.output_dir, args.sample_size, args.seed))
+    elif args.command == 'prepare-same-sample':
+        print(prepare_same_sample(args.baseline_run, args.output_dir))
     elif args.command == "run":
         if not 1 <= args.workers <= 16:
             p.error("workers must be between 1 and 16")

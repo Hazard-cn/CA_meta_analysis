@@ -27,6 +27,36 @@ def normal(text):
     return re.sub(r"\s+", " ", text).strip()
 
 
+def text_quality(text):
+    compact = ''.join(text.split())
+    total = len(compact)
+    letters = sum(c.isalpha() for c in compact)
+    cjk = sum('\u3400' <= c <= '\u9fff' for c in compact)
+    latin = re.findall(r'[A-Za-z]+', text)
+    latin_letters = sum(map(len, latin))
+    singleton_ratio = sum(len(w) == 1 for w in latin) / max(1, latin_letters)
+    replacement_ratio = text.count('\ufffd') / max(1, total)
+    reasons = []
+    if total >= 80 and letters / total < .35:
+        reasons.append('low_letter_ratio')
+    if latin_letters >= 30 and cjk < 20 and singleton_ratio > .65:
+        reasons.append('fragmented_latin_characters')
+    if replacement_ratio > .01:
+        reasons.append('replacement_characters')
+    return {'suspect': bool(reasons), 'reasons': reasons, 'nonspace_chars': total,
+            'letter_ratio': round(letters / max(1, total), 4),
+            'singleton_latin_ratio': round(singleton_ratio, 4),
+            'replacement_ratio': round(replacement_ratio, 4)}
+
+
+def check_metadata_quality(packet):
+    packet['text_quality'] = text_quality('\n'.join(x['text'] for x in packet['sources']))
+    if packet['text_quality']['suspect']:
+        packet['complete'] = False
+        packet['limitations'] = sorted(set(packet['limitations'] + ['unreadable_metadata_use_fulltext_images']))
+    return packet
+
+
 def inventory(root):
     root = Path(root).resolve(strict=True)
     rows = []
@@ -96,10 +126,10 @@ def metadata(row):
     for name, value in values.items():
         if value:
             units.append({"source_id": name, "text": value, "physical_pages": list(range(1, min(2, page_count) + 1))})
-    return {"paper_id": row["paper_id"], "stage": "title_abstract", "sources": units,
+    return check_metadata_quality({"paper_id": row["paper_id"], "stage": "title_abstract", "sources": units,
             "complete": bool(title and abstract), "metadata_method": "explicit_heading_and_font_heuristic_unreviewed",
             "filename_hint": re.sub(r"^\d{4}\s+", "", p.stem), "pdf_page_count": page_count,
-            "limitations": [] if title and abstract else ["title_or_abstract_not_located"], "images": []}
+            "limitations": [] if title and abstract else ["title_or_abstract_not_located"], "images": []})
 
 
 def fulltext(row, config):
@@ -109,30 +139,40 @@ def fulltext(row, config):
     with fitz.open(row["pdf_path"]) as doc:
         if doc.needs_pass:
             raise ValueError("encrypted_pdf")
+        page_texts = [page.get_text(sort=True) for page in doc]
+        document_suspect = sum(text_quality(t)['suspect'] for t in page_texts) >= max(2, len(doc) / 2)
         for i, page in enumerate(doc, 1):
-            raw = page.get_text(sort=True)
+            raw = page_texts[i - 1]
+            quality = text_quality(raw)
+            quality['document_suspect'] = document_suspect
+            suspect = quality['suspect'] or document_suspect
             used = raw[:max(0, limits["max_text_chars"] - total)]
             if len(used) != len(raw):
                 limitations.append(f"text_limit_page_{i}")
             total += len(used)
             if used.strip():
-                sources.append({"source_id": f"p{i:04d}", "text": used, "physical_page": i})
+                sources.append({"source_id": f"p{i:04d}", "text": used, "physical_page": i,
+                                "text_quality": quality, "text_usable": not suspect})
             image = None
-            if len(normal(raw)) < limits["sparse_page_chars"]:
+            needs_image = len(normal(raw)) < limits["sparse_page_chars"] or suspect
+            if needs_image:
                 if len(images) < limits["max_sparse_page_images"]:
                     pix = page.get_pixmap(dpi=limits["image_dpi"], alpha=False)
                     data = pix.tobytes("jpeg")
                     image = {"source_id": f"image_p{i:04d}", "physical_page": i,
                              "sha256": hashlib.sha256(data).hexdigest(),
-                             "data_url": "data:image/jpeg;base64," + base64.b64encode(data).decode()}
+                             "data_url": "data:image/jpeg;base64," + base64.b64encode(data).decode(),
+                             "relative_path": f"page_images/{i:04d}.jpg",
+                             "fallback_reason": 'unreadable_text' if suspect else 'sparse_text'}
                     images.append(image)
                 else:
                     limitations.append(f"image_limit_page_{i}")
             coverage.append({"physical_page": i, "text_chars": len(raw), "sent_text_chars": len(used),
-                             "image_supplied": image is not None})
+                              "image_supplied": image is not None, 'text_quality': quality,
+                              'readable_source_supplied': bool(image) or (bool(used.strip()) and not suspect)})
     return {"paper_id": row["paper_id"], "stage": "full_text", "complete": not limitations,
             "sources": sources, "images": images, "page_coverage": coverage,
-            "limitations": limitations, "pdf_page_count": len(coverage)}
+            "limitations": limitations, "pdf_page_count": len(coverage), 'document_text_quality_suspect': document_suspect}
 
 
 def audit_packet(packet):
