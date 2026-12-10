@@ -3,6 +3,7 @@ from collections import defaultdict
 from pathlib import Path
 import re
 from .util import ROOT, RUN, read, sha256
+from production_extraction.region_text import repair_table_regions
 
 ARCHIVE = Path('D:/CA_meta_analysis/reports/OCR完整结果_2758篇_20261114')
 POOL = ROOT / 'data/curated/production_1874_20261124/pool_registry.json'
@@ -99,6 +100,8 @@ class IdentitySources:
                 assets.append(asset)
         else:gaps.append('targets_missing')
         self.inputs.update(hashes)
-        return {'paper_id':paper['paper_id'],'pdf_sha256':h,'pdf_path':str(pdf),'sources':sources,'assets':assets,'artifact_hashes':hashes,
+        bundle = {'paper_id':paper['paper_id'],'pdf_sha256':h,'pdf_path':str(pdf),'sources':sources,'assets':assets,'artifact_hashes':hashes,
                 'source_gaps':gaps,'aliases':paper['aliases'],'screening_decision':entry['pool'][0].get('decision',{}) if entry['pool'] else {},
                 'ocr_rerun':False,'source_accuracy_verified':False,'analysis_ready':False}
+        repair_table_regions(bundle)
+        return bundle

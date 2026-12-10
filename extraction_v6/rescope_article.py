@@ -85,8 +85,10 @@ def label_states(label):
     types = {v for v, present in [('NT', full_nt), ('RT', full_rt), ('CT', full_ct)] if present}
     if not types:
         types = {v for v in ('NT', 'RT', 'CT') if re.search(LABEL_DICTIONARY[v], t)}
-    retained = bool(re.search(r'\+\s*R\b', signed_label) or re.search(r'\b(?:residue|straw)[ -]?(?:retention|retained)\b|\bretained (?:on |at )?(?:the )?surface\b', t))
-    removed = bool(re.search(r'-\s*R\b', signed_label) or re.search(r'\b(?:residue|straw)[ -]?(?:removal|removed)\b', t))
+    # A delimiter before a suffix-signed factor is not its sign. Leave the
+    # meaning of that code to the paper's structured management records.
+    retained = bool(re.search(r'\+\s*R\b(?![+-])', signed_label) or re.search(r'\b(?:residue|straw)[ -]?(?:retention|retained)\b|\bretained (?:on |at )?(?:the )?surface\b', t))
+    removed = bool(re.search(r'-\s*R\b(?![+-])', signed_label) or re.search(r'\b(?:residue|straw)[ -]?(?:removal|removed)\b', t))
     # K/R is meaningful only as a separate factorial residue token beside a
     # recognized tillage token. A bare R, or an R in a crop/rotation code, is not.
     if types and re.search(r'(?:^|,)\s*K\s*(?:,|$)', signed_label): retained = True
