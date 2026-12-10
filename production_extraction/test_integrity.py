@@ -102,4 +102,31 @@ class Integrity(unittest.TestCase):
             rows,errors,splits=values(None,'synthetic',inv,b)
             self.assertEqual(len(rows),1);self.assertIn('values_bad_validation_retry',calls);self.assertIn('values_good',calls);self.assertTrue(errors)
 
+    def test_aggregate_metric_uses_normalized_exponent_unit(self):
+        from semantics import metric_key
+        for unit in ('mg C g^-1 aggregate', 'mg SOC g−1 aggregate', 'mg C/g aggregate', 'g/kg aggregate', 'mg C g$^{-1}$ aggregate'):
+            row=dict(outcome_domain='SOC',outcome_metric='organic carbon concentration',measurement_basis='per g aggregate',unit_reported=unit)
+            self.assertEqual(metric_key(row),('soil_organic_carbon_concentration','aggregate_mass'))
+
+    def test_methods_inputs_are_not_outcome_marginal_means(self):
+        from inventory_rules import validate_result_groups
+        inv={'treatment_arms':[],'assets':[{'region_id':'methods','kind':'table','action':'extract_table','target_outcomes':[],'reason':'inputs','reported_arm_groups':[{'arm_id':'unknown','arm_estimand_type':'marginal_mean'}]}]}
+        validate_result_groups(inv,{'sources':[]})
+        self.assertEqual(inv['assets'][0]['action'],'exclude')
+        self.assertEqual(inv['assets'][0]['result_group_registry_check'],'management_context_not_outcome_estimand')
+
+    def test_two_stage_inventory_has_one_bounded_cross_registry_repair(self):
+        from text_pipeline import validate_recovered_inventory
+        d={'treatment_arms':[],'comparisons':[],'assets':[{'region_id':'target','reported_arm_groups':[]}],'source_limitations':[]}
+        patch_result={'additional_treatment_arms':[{'arm_id':'new_marginal'}],'additional_comparisons':[],'asset_group_replacements':[{'region_id':'target','reported_arm_groups':[{'arm_id':'new_marginal'}]}],'source_limitations':[]}
+        with patch('text_pipeline.inv_check',side_effect=[ValueError('missing marginal'),None]),patch('text_pipeline.save'),patch('text_pipeline.call',return_value=patch_result) as request:
+            result=validate_recovered_inventory(None,'synthetic',{},'prompt',{},d,{'thinking':{'type':'disabled'}})
+            self.assertEqual(request.call_count,1)
+            self.assertEqual(result['assets'][0]['reported_arm_groups'][0]['arm_id'],'new_marginal')
+            self.assertEqual(request.call_args.kwargs['request_options']['thinking'],{'type':'disabled'})
+        d={'treatment_arms':[],'comparisons':[],'assets':[{'region_id':'target','reported_arm_groups':[]}],'source_limitations':[]}
+        with patch('text_pipeline.inv_check',side_effect=ValueError('still invalid')),patch('text_pipeline.save'),patch('text_pipeline.call',return_value=patch_result) as request:
+            with self.assertRaises(ValueError):validate_recovered_inventory(None,'synthetic',{},'prompt',{},d,{'thinking':{'type':'enabled'}})
+            self.assertEqual(request.call_count,1)
+
 if __name__=='__main__':unittest.main()

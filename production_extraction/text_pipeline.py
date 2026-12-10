@@ -132,7 +132,33 @@ def inventory_with_recovery(client,pid,b,prompt,payload):
         added=registries.pop('additional_treatment_arms');comp=registries.pop('additional_comparisons')
         if {a['arm_id'] for a in added}&{a['arm_id'] for a in design['treatment_arms']}:raise InvalidOutput('Additional registry arms must have new IDs')
         design['treatment_arms']+=added;design['comparisons']+=comp
-        d={**design,**registries};jsonschema.validate(d,INV);inv_check(d,b);return d
+        d={**design,**registries};jsonschema.validate(d,INV)
+        return validate_recovered_inventory(client,pid,b,prompt,payload,d,options)
+
+def validate_recovered_inventory(client,pid,b,prompt,payload,d,options):
+    try:inv_check(d,b);return d
+    except ValueError as exc:
+        # A disjoint recovery may expose missing marginal arms only after both
+        # halves exist. One bounded, source-grounded patch repairs their links.
+        # Never reissue the full long inventory or mutate source means.
+        save(OUT/'papers'/pid/'inventory_recovery_validation_failure.json',dict(error=str(exc),inventory=d))
+        asset=INV['properties']['assets']['items']['properties']
+        patch_schema=obj({'additional_treatment_arms':INV['properties']['treatment_arms'],
+            'additional_comparisons':INV['properties']['comparisons'],
+            'asset_group_replacements':arr(obj({'region_id':S,'reported_arm_groups':asset['reported_arm_groups']})),
+            'source_limitations':SS})
+        patch=call(client,pid,'inventory_cross_registry_repair',prompt+'\nFINAL BOUNDED LINK REPAIR: the design and asset registries already exist. Return only the requested patch. For each source-reported marginal group missing from arms, add the complete marginal arm and correct asset_group_replacements for every affected target figure/table. Never map a marginal to a factorial arm. Do not classify methods/input tables as target mean tables. No observation values. Preserve original existing arm IDs and labels. All new records need exact source evidence.',
+            {**payload,'merged_inventory_to_validate':d,'validation_error':str(exc)},patch_schema,
+            request_options={**options,'max_tokens':16384})
+        ids={a['arm_id'] for a in d['treatment_arms']}
+        if any(a['arm_id'] in ids for a in patch['additional_treatment_arms']):raise InvalidOutput('Repair cannot overwrite existing arm identities')
+        d['treatment_arms']+=patch['additional_treatment_arms'];d['comparisons']+=patch['additional_comparisons']
+        assets={a['region_id']:a for a in d['assets']}
+        for change in patch['asset_group_replacements']:
+            if change['region_id'] not in assets:raise InvalidOutput('Repair cannot create unknown source region')
+            assets[change['region_id']]['reported_arm_groups']=change['reported_arm_groups']
+        d['source_limitations']+=patch['source_limitations']
+        inv_check(d,b);return d
 
 def normalize_independent_design(inv):
     if inv.get('paper',{}).get('study_design_class')!='field_experiment':return

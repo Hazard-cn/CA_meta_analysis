@@ -167,6 +167,15 @@ def validate_result_groups(inv, bundle):
     arms = {a['arm_id']: a for a in inv['treatment_arms']}
     sources = {s['source_id']: s['text'] for s in bundle['sources']}
     for asset in inv['assets']:
+        if not asset.get('target_outcomes') and asset.get('kind')=='table':
+            # Definitions/inputs remain available to management joins. Their
+            # management levels are not outcome estimands or target means.
+            if asset.get('action')=='extract_table':
+                asset['model_route_before_context_only']=asset['action']
+                asset['action']='exclude'
+                asset['reason']='Methods/input context only: no registered target outcome. '+asset.get('reason','')
+            asset['result_group_registry_check']='management_context_not_outcome_estimand'
+            continue
         groups = asset.get('reported_arm_groups', [])
         if asset.get('row_origin_filter')=='explicit_current_study_rows_only' and not groups:
             asset['result_group_registry_validated']=False

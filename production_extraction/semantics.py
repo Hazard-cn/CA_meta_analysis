@@ -115,7 +115,7 @@ def normalize_local_background(row,inv):
     return row
 def metric_key(row):
     domain=row['outcome_domain'];unit=normalize_unit(row.get('unit_reported'));text=' '.join(str(row.get(k,'')) for k in ('outcome_metric','outcome_name_reported','measurement_basis')).casefold()
-    if domain in ('SOC','MBC') and re.search(r'(?:/\s*(?:g|kg)|(?:g|kg)\s*(?:[-−]\s*1)?)\s*aggregat',str(row.get('unit_reported','')),re.I):return ('soil_organic_carbon_concentration' if domain=='SOC' else 'microbial_biomass_carbon_concentration'),'aggregate_mass'
+    if domain in ('SOC','MBC') and unit in ('g/kg aggregate','mg/kg aggregate','g/g aggregate'):return ('soil_organic_carbon_concentration' if domain=='SOC' else 'microbial_biomass_carbon_concentration'),'aggregate_mass'
     if domain=='SOC' and unit in ('Mg/ha','kg/ha','mg/ha'):return 'soil_organic_carbon_stock','soil_area'
     if domain=='SOC' and unit in ('g/kg','mg/kg','%'):return 'soil_organic_carbon_concentration','soil_mass'
     if domain=='MBC':return 'microbial_biomass_carbon_concentration','soil_mass'
