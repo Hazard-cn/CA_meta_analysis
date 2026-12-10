@@ -4,7 +4,7 @@ import itertools
 import re
 from collections import defaultdict
 from .legacy.assembly_io import csv_write, scope_guard
-from .legacy.gate import build_pairs, compute_tiers, independent_n, sd_value
+from .legacy.gate import build_pairs, compute_tiers, independent_n, sd_value, mean_issues
 from .legacy.flag_rules import emit, FLAGS
 from .legacy.coordinates import printed_coordinates
 from .legacy.derived_fields import annual_n
@@ -41,46 +41,69 @@ def exclusion(grid, arm, inv):
 def block_key(row, with_arm=True):
     return canonical_key(row,with_arm,dates=False)
 
-def pair_rows(rows):
-    """Retain original dated rows; assemble one non-pooled block placeholder per arm."""
-    grouped=defaultdict(list)
-    for row in rows:
-        if row.get('target_crop_eligible') is False or row.get('target_outcome_eligible') is False or row.get('duplicate_of'): continue
-        grouped[block_key(row)].append(row)
-    result=[]
-    for values in grouped.values():
-        seasonal=[r for r in values if r['timepoint_scope']=='seasonal_aggregate']
-        if seasonal:
-            selected=seasonal
-        elif any(r['timepoint_scope'] in ('date','repeated_measures') for r in values):
-            dates=[r for r in values if r['timepoint_scope'] in ('date','repeated_measures')]
-            distinct={r.get('timepoint_within_year','') for r in dates}
-            if len(distinct)==1:
-                for r in dates:r['timepoint_scope']='single_date_in_season';r['scalar_effect_available']=True
-                result.extend(copy.deepcopy(dates));continue
-            block=copy.deepcopy(dates[0])
-            block.update(arm_observation_id='block:'+digest([r['arm_observation_id'] for r in dates])[:24],
-                timepoint_scope='repeated_measures',timepoint_within_year='repeated_measures',
-                mean_value=None,mean_standard=None,uncertainty_value=None,sd_standard=None,variance_standard=None,
-                mean_status='not_applicable_repeated_measures_series',error_status='not_applicable',scalar_effect_available=False,
-                repeated_measurements=[{'observation_id':r['arm_observation_id'],'date':r['timepoint_within_year'],
-                    'mean_value':r['mean_value'],'mean_standard':r['mean_standard'],'unit_reported':r['unit_reported'],
-                    'uncertainty_value':r['uncertainty_value'],'uncertainty_type':r['uncertainty_type'],'sd_standard':r.get('sd_standard'),'independent_n':r.get('resolved_independent_n'),'source_artifact':r.get('source_artifact'),'provenance':r.get('provenance',[])} for r in dates],
-                block_member_observation_ids=[r['arm_observation_id'] for r in dates])
-            selected=[block]
+def inherit_members(target,members):
+    for member in members:
+        for code in member.get('flag_codes',[]):emit(target,code)
+        for code,reasons in member.get('flag_reasons',{}).items():
+            for reason in reasons:emit(target,code,reason)
+    target['local_validation_errors']=list(dict.fromkeys(str(e) for m in members for e in m.get('local_validation_errors',[])))
+
+def dedup_dates(values):
+    dedup={}
+    for row in values:
+        key=(row['timepoint_scope'],row['timepoint_within_year'])
+        if key not in dedup:dedup[key]=copy.deepcopy(row)
         else:
-            selected=values
-        # Duplicate sources are retained in observations but cannot multiply comparisons.
-        dedup={}
-        for row in selected:
-            key=(row['timepoint_scope'],row['timepoint_within_year'])
-            if key not in dedup: dedup[key]=copy.deepcopy(row)
-            else:
-                old=dedup[key]
-                old.setdefault('duplicate_observation_ids',[]).append(row['arm_observation_id'])
-                if old.get('mean_standard')!=row.get('mean_standard') or old.get('sd_standard')!=row.get('sd_standard'):
-                    old['value_conflict']=True
-        result.extend(dedup.values())
+            old=dedup[key];old.setdefault('duplicate_observation_ids',[]).append(row['arm_observation_id'])
+            inherit_members(old,[old,row])
+            if any(old.get(k)!=row.get(k) for k in ('mean_value','mean_standard','uncertainty_value','sd_standard')):
+                old['value_conflict']=True;emit(old,'H05','Conflicting observations on the same arm and date')
+    return list(dedup.values())
+
+def date_block(values,comparison):
+    dates=dedup_dates(values);block=copy.deepcopy(dates[0]);members=[]
+    for r in dates:
+        member={'observation_id':r['arm_observation_id'],'date':r['timepoint_within_year']}
+        for k in ('mean_value','mean_standard','unit_reported','uncertainty_value','uncertainty_type','sd_standard',
+                  'flag_codes','flag_reasons','local_validation_errors','source_artifact','provenance','duplicate_observation_ids'):
+            member[k]=copy.deepcopy(r.get(k,[] if k in ('flag_codes','local_validation_errors','provenance') else {} if k=='flag_reasons' else None))
+        member['independent_n']=r.get('resolved_independent_n')
+        member['n_evidence']={k:copy.deepcopy(v) for k,v in r.items() if k.startswith('n_') or k.startswith('independent_n') or k in ('resolved_independent_n','uncertainty_n_scope','uncertainty_n_quote')}
+        members.append(member)
+    block.update(arm_observation_id='block:'+digest([comparison.get('comparison_id'),[r['arm_observation_id'] for r in dates]])[:24],
+        timepoint_scope='repeated_measures',timepoint_within_year='repeated_measures',mean_value=None,mean_standard=None,
+        uncertainty_value=None,sd_standard=None,variance_standard=None,mean_status='not_applicable_repeated_measures_series',
+        error_status='not_applicable',scalar_effect_available=False,repeated_measurements=members,
+        block_member_observation_ids=[r['arm_observation_id'] for r in values])
+    inherit_members(block,dates)
+    if len({r.get('resolved_independent_n') for r in dates})>1:emit(block,'W03','Member dates have different resolved independent n; see member n_evidence')
+    return block
+
+def pair_rows(rows,comparison=None):
+    """Choose the temporal representation jointly for (T,C,non-date key)."""
+    comparison=comparison or {};grouped=defaultdict(lambda:defaultdict(list));result=[]
+    armids=(comparison.get('treatment_arm_id'),comparison.get('control_arm_id'))
+    for row in rows:
+        if row.get('target_crop_eligible') is False or row.get('target_outcome_eligible') is False or row.get('duplicate_of'):continue
+        if comparison and row['arm_id'] not in armids:continue
+        grouped[block_key(broad_projection(row,comparison),False)][row['arm_id']].append(row)
+    for group in grouped.values():
+        sides=[group.get(a,[]) for a in armids] if comparison else list(group.values())
+        seasonal=[[r for r in side if r['timepoint_scope']=='seasonal_aggregate'] for side in sides]
+        dated=[[r for r in side if r['timepoint_scope'] in ('date','single_date_in_season','repeated_measures')] for side in sides]
+        if all(seasonal):
+            for values in seasonal:result.extend(dedup_dates(values))
+        elif all(dated):
+            keys=[{r['timepoint_within_year'] for r in side} for side in dated]
+            single=all(len(k)==1 for k in keys) and len(set.union(*keys))==1
+            for values in dated:
+                if single:
+                    for r in dedup_dates(values):r.update(timepoint_scope='single_date_in_season',scalar_effect_available=True);result.append(r)
+                else:result.append(date_block(values,comparison))
+        else:
+            # Keep unmatched source rows visible in diagnostics, without
+            # manufacturing a seasonal/date join or a repeated empty scalar.
+            for values in sides:result.extend(dedup_dates(values))
     return result
 
 def assemble(pid,inv,rows,folder):
@@ -123,8 +146,23 @@ def assemble(pid,inv,rows,folder):
             scope_guard(row)
         row.update(**{k:v for k,v in PROVISIONAL.items() if k!='defaults'})
     link_duplicates(rows)
-    selected=pair_rows(rows)
-    pairs=build_pairs(pid,inv,selected)
+    for row in rows:mean_issues(row)
+    selected=[];pairs=[]
+    for comp in inv['comparisons']:
+        current=pair_rows(rows,comp)
+        for pair in build_pairs(pid,{**inv,'comparisons':[comp]},current):
+            pair['pair_id']=f'{pid}:pair:{len(pairs)+1}';pairs.append(pair)
+        selected.extend(current)
+    represented={r['arm_observation_id'] for r in selected}|{i for r in selected for i in r.get('block_member_observation_ids',[])}|{i for r in selected for i in r.get('duplicate_observation_ids',[])}
+    selected.extend(copy.deepcopy(r) for r in rows if r['arm_observation_id'] not in represented and not r.get('duplicate_of') and r.get('target_outcome_eligible') is not False and r.get('target_crop_eligible') is not False)
+    unique={}
+    for r in selected:
+        old=unique.get(r['arm_observation_id'])
+        # An orphan copy from another comparison must not erase the temporal
+        # decision of a real one-date pair using this same source observation.
+        if old is None or not (old['timepoint_scope']=='single_date_in_season' and r['timepoint_scope']=='date'):
+            unique[r['arm_observation_id']]=r
+    selected=list(unique.values())
     byid={r['arm_observation_id']:r for r in selected}
     for pair in pairs:
         treatment=byid[pair['treatment_observation_id']]
@@ -150,19 +188,18 @@ def assemble(pid,inv,rows,folder):
             td={r['date']:r for r in treatment.get('repeated_measurements',[])};cd={r['date']:r for r in control.get('repeated_measurements',[])}
             pair['aligned_timepoints']=[{'date':d,'treatment':td[d],'control':cd[d]} for d in sorted(td.keys()&cd.keys())]
             pair['unmatched_dates']={'treatment':sorted(td.keys()-cd.keys()),'control':sorted(cd.keys()-td.keys())}
-            pair['flag_codes']=[c for c in pair['flag_codes'] if c not in ('H01','H02')]
-            for c in ('H01','H02'):pair['flag_reasons'].pop(c,None)
         if treatment.get('unit_standard') is None and norm_unit(treatment)==norm_unit(control) and norm_unit(treatment):
             pair['same_raw_unit_ratio_compatible']=True
             emit(pair,'R04','Same reported raw units; canonical conversion unresolved')
         if any(r.get('crop_scope')=='unclear' or not r.get('crop_phase') or r.get('crop_phase')=='unclear' for r in (treatment,control)):
             emit(pair,'R17','Crop/phase matching unresolved')
         pair['clean_analysis_filter']=comp['comparison_class'] in ('in_strict','in_broad_joint')
-        pair['treatment_stratum_identity']={k:treatment.get(k) for k in ('crop_sequence_key','stratum_dimensions','crop_phase','source_panel_pairing_key','stratum_identity_status')}
-        pair['control_stratum_identity']={k:control.get(k) for k in ('crop_sequence_key','stratum_dimensions','crop_phase','source_panel_pairing_key','stratum_identity_status')}
+        pair['treatment_stratum_identity']={k:treatment.get(k) for k in ('crop_sequence_key','stratum_dimensions','stratum_id','stratum_label_reported','crop_phase','source_panel_id','source_panel_pairing_key','stratum_identity_status')}
+        pair['control_stratum_identity']={k:control.get(k) for k in ('crop_sequence_key','stratum_dimensions','stratum_id','stratum_label_reported','crop_phase','source_panel_id','source_panel_pairing_key','stratum_identity_status')}
         pair['cross_stratum']=key_values(treatment)!=key_values(control)
         pair['supported_broad_component_difference']=pair['cross_stratum'] and comp['comparison_class']=='in_broad_joint' and key_values(broad_projection(treatment,comp))==key_values(broad_projection(control,comp))
         blockers=[]
+        if pair['timepoint_scope']=='repeated_measures' and not pair['aligned_timepoints']:blockers.append('no_aligned_dates')
         if comp['comparison_class'] not in ('in_strict','in_broad_joint'):blockers.append(comp['comparison_class'])
         if any(r.get('stratum_identity_status')=='unknown' for r in (treatment,control)):blockers.append('unknown_stratum')
         if pair['cross_stratum'] and not pair['supported_broad_component_difference']:blockers.append('inequivalent_stratum')

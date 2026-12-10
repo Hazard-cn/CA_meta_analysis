@@ -25,8 +25,14 @@ def trace(version):
         folder=PAIRING_RUNS/(suite+'_'+version)/'papers'/pid;core=read(folder/'core_tables.json');pairs=read(folder/'pairs.json')
         selected=read(folder/'pairing_observations.json');byid={r['arm_observation_id']:r for r in selected};allrows={r['arm_observation_id']:r for r in core['observations']}
         pair=next((p for p in pairs if predicate(p)),None);chain=[]
-        for side in ('treatment','control') if pair else ():
-            row=byid[pair[side+'_observation_id']]
+        excluded=read(folder/'excluded_contrasts.json');unpaired=read(folder/'unpaired_observations_diagnostic.json')
+        bindings=[(side,byid[pair[side+'_observation_id']]) for side in ('treatment','control')] if pair else []
+        if not pair:
+            for contrast in excluded:
+                if not contrast.get('comparison_id'):continue
+                possible=[(side,next((r for r in core['observations'] if r['arm_id']==contrast.get(side+'_arm_id')),None)) for side in ('treatment','control')]
+                if all(r for _,r in possible):bindings=possible;break
+        for side,row in bindings:
             if row.get('repeated_measurements'):row=allrows[row['repeated_measurements'][0]['observation_id']]
             artifact=row.get('source_artifact');locator=row.get('source_point_locator') or row.get('source_cell_binding');raw=None
             if row.get('source_point_locator'):
@@ -40,7 +46,8 @@ def trace(version):
                 raw=row.get('replay_original_record')
             chain.append({'side':side,'pdf_sha256':row['source_pdf_sha256'],'artifact_path':artifact,
                 'artifact_sha256':sha256(artifact) if artifact and Path(artifact).is_file() else None,
-                'locator':locator,'raw':raw,'observation':row,'pair_id':pair['pair_id']})
+                'locator':locator,'raw':raw,'observation':row,'pair_id':pair['pair_id'] if pair else None,
+                'binding_status':'paired_candidate' if pair else 'source_observation_in_excluded_comparison'})
         scorelinks=[]
         for pop in ('v6_same20','v5_11_same20','v5_11_all30'):
             root=PAIRING_RUNS/('ablation_'+version)/pop
@@ -52,6 +59,18 @@ def trace(version):
                     if rid.startswith(pid+':'):
                         scorelinks.append({'population':pop,'scorer':scorer,'reference_id':rid,'detail':detail,'artifact':str(path)})
         flog=read(folder/'figure_ingestion_log.json');tlog=read(folder/'table_interpretation_flags.json')
+        if not chain:
+            for figure in flog.get('figures',[]):
+                if figure['points']:
+                    point=figure['points'][0]
+                    chain.append({'side':'excluded_input','artifact_path':figure['path'],'artifact_sha256':sha256(figure['path']),
+                        'locator':point['locator'],'raw':dereference(read(figure['path']),point['locator']),
+                        'observation':None,'pair_id':None,'binding_status':point['status']})
+                    break
+            if not chain and tlog.get('tables'):
+                table=tlog['tables'][0]
+                chain.append({'side':'withheld_table','artifact_path':table.get('artifact_path'),'artifact_sha256':table.get('artifact_sha256'),
+                    'locator':table['table_id'],'raw':None,'observation':None,'pair_id':None,'binding_status':table.get('flag') or table['status']})
         supplementary={}
         if pid=='Sc5eb304a94180de2':
             supplementary={'correct_source_note':'F2 is aggregate mean weight diameter, outside target outcomes. F4 is soil water.',
@@ -84,6 +103,7 @@ def trace(version):
             'status':'withheld' if pair and not pair['mean_tier_pass'] else 'eligible_candidate' if pair else 'unpaired_or_excluded',
             'score_links':scorelinks,'score_status':'Outside Dev-30 benchmark' if not scorelinks and suite.startswith(('cohort2','cohort3')) else 'See saved full scorer graph; no unique captured reference' if not scorelinks else 'Saved matched-reference details',
             'table_log':tlog,'figure_log':flog,'supplementary':supplementary,'source_accuracy_verified':False,'analysis_ready':False})
+        if not pair:out[-1]['no_pair_evidence']={'excluded_contrasts':excluded,'unpaired_observations':unpaired}
     write(PAIRING_REPORT/'trace_examples.json',out)
     print('trace cases',len(out),[(r['paper_id'],r['status']) for r in out])
 

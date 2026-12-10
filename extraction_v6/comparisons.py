@@ -46,12 +46,25 @@ def classify(t,c,evidence):
     balances={norm((e.get('metadata') or {}).get('cointerventions_balanced',e.get('cointerventions_balanced'))) for e in evidence}
     balances-={'','none','unclear','not reported','unknown'}
     if len(balances)>1:conflicts.append('cointerventions_balanced')
-    common=any(e.get('common_management_explicitly_reported') is True for e in evidence)
-    common |= bool(balances & {'yes','true'})
+    changed=[k for k,v in states.items() if v=='differs']
+    other=[]
+    for e in evidence:
+        for raw in (e.get('other_differences'),(e.get('metadata') or {}).get('other_differences')):
+            if raw:other.extend(raw if isinstance(raw,list) else [raw])
+    modeled={'rr':'RR','residue':'RR','residue management':'RR','residue_management':'RR',
+             'cr':'CR','rotation':'CR','crop rotation':'CR','rotation_temporal':'CR'}
+    residual=[v for v in other if not (modeled.get(norm(v)) in changed or (norm(v) in ('weed','weed control','weed_control','weed_control_method') and 'R08_weed_substitution' in rules))]
+    differences.extend('reported_other_difference:'+str(v) for v in residual)
+    negative=bool(balances & {'no','false','partly'})
+    # A negative balance cannot be overridden by equality in three selected
+    # fields. Its only narrow exception has an exhaustive modeled explanation.
+    explained=bool(other) and not residual and bool(changed or 'R08_weed_substitution' in rules)
+    allowed_balance=not negative or explained
+    common=allowed_balance and not residual and (any(e.get('common_management_explicitly_reported') is True for e in evidence) or bool(balances & {'yes','true'}))
     # Equality of N, water and weed management is positive background evidence.
     equal=lambda k:known(a['background'][k]) and known(b['background'][k]) and norm(a['background'][k])==norm(b['background'][k])
-    common |= equal('n_fertilizer_kg_ha') and equal('irrigation_regime') and known(a['weed']) and known(b['weed']) and (norm(a['weed'])==norm(b['weed']) or bool(rules))
-    changed=[k for k,v in states.items() if v=='differs']
+    common |= allowed_balance and not residual and equal('n_fertilizer_kg_ha') and equal('irrigation_regime') and known(a['weed']) and known(b['weed']) and (norm(a['weed'])==norm(b['weed']) or bool(rules))
+    if negative and not explained:unknown.append('explicit_unbalanced_cointerventions')
     unknown+= [k for k,v in states.items() if v=='unknown']
     cls='conflict_management' if conflicts else 'out_confounded_management' if differences else 'unclear_management'
     if not conflicts and not differences and common and all(v!='unknown' for v in states.values()):

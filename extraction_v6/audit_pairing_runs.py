@@ -3,10 +3,10 @@ import argparse,copy,math,re
 from collections import Counter,defaultdict
 from pathlib import Path
 from .util import PAIRING_REPORT,PAIRING_RUNS,read,write,sha256,digest
-from .canonical import normalize_row,key_values
+from .canonical import normalize_row,key_values,stratum_text,broad_projection
 from .comparisons import arm_states
 from .checks import number
-from .ocr_interpreter import structural_gate,parse_cell
+from .ocr_interpreter import structural_gate,parse_cell,value_cell
 from .ocr_reuse import prepare_table
 
 SUITES=['cohort1a','saved_response','cohort1b','cohort1b_a','cohort2_b','cohort2_a','cohort3_seeded','cohort3_full']
@@ -60,6 +60,20 @@ def strata_audit(root):
             tk,ck=key_values(t),key_values(c)
             dims=['canonical_crop','crop_phase','crop_sequence_key','non_tillage_strata','panel_key']
             different=[k for k in dims if tk[k]!=ck[k]];broad=bool(p.get('supported_broad_component_difference'))
+            raw_differences={k:[t.get(k),c.get(k)] for k in ('stratum_id','stratum_label_reported','source_panel_id') if t.get(k)!=c.get(k)}
+            for field in raw_differences:
+                tv,cv=t.get(field,''),c.get(field,'')
+                if field!='source_panel_id':
+                    tv,cv=stratum_text(tv,t),stratum_text(cv,c)
+                    if broad:
+                        pt,pc=broad_projection(t,p),broad_projection(c,p)
+                        if stratum_text(pt.get(field,''),pt)==stratum_text(pc.get(field,''),pc):continue
+                elif t.get('panel_key_role')==c.get('panel_key_role')=='timepoint':continue
+                elif t.get('single_tillage_sibling_panel') and c.get('single_tillage_sibling_panel'):
+                    from .figure_ingest import panel_residual
+                    tv,cv=panel_residual(tv),panel_residual(cv)
+                if tv!=cv:
+                    key='raw:'+field;different.append(key);tk[key]=tv;ck[key]=cv
             unknown=any(r.get('stratum_identity_status')=='unknown' for r in (t,c))
             labels=['all','input:'+','.join(p.get('input_modes',sorted({t.get('input_mode','unknown'),c.get('input_mode','unknown')}))),
                     'figure_panel' if t['data_location_type']=='figure' or c['data_location_type']=='figure' else 'table_or_text']
@@ -71,7 +85,7 @@ def strata_audit(root):
                 co['unknown_stratum']+=unknown;co['accepted_unknown_stratum']+=unknown and bool(p.get('mean_tier_pass'))
                 co['accepted_disallowed_class']+=p.get('comparison_class') not in ('in_strict','in_broad_joint') and bool(p.get('mean_tier_pass') or p.get('n_weighted_tier_pass'))
             if different:records.append({'paper_id':p['paper_id'],'pair_id':p['pair_id'],'fields':different,'mean_tier_pass':p.get('mean_tier_pass'),
-                    'supported_broad':broad,'treatment':{k:tk[k] for k in different},'control':{k:ck[k] for k in different}})
+                    'supported_broad':broad,'raw_differences':raw_differences,'treatment':{k:tk[k] for k in different},'control':{k:ck[k] for k in different}})
     return {'available':True,'contexts':dict(contexts),'crossing_records':records}
 
 def a1_audit(root):
@@ -89,7 +103,7 @@ def a1_audit(root):
                 src=next(s for s in bundle['sources'] if s.get('source_id')=='table_'+asset['region_id']);markup=src['text']
                 native=asset.get('native_region_text') or '\n'.join(s.get('text','') for s in bundle['sources'] if s.get('kind','native_pdf_text')=='native_pdf_text' and s.get('physical_page')==asset['physical_page'])
                 t=structural_gate(markup,native,Path(asset['html_path']).parent,asset.get('archive_flags',[]))
-                t['raw_numeric_cell_count']=sum(parse_cell(c.get_text(' ',strip=True)) is not None for c in BeautifulSoup(markup,'html.parser').find_all(['td','th']))
+                t['raw_numeric_cell_count']=sum(value_cell(c.get_text(' ',strip=True)) for c in BeautifulSoup(markup,'html.parser').find_all(['td','th']))
                 try:prepare_table(bundle,asset,{})
                 except (ValueError,KeyError,TypeError,IndexError,RuntimeError) as exc:
                     t.update(old_a1_blocked=True,new_a1_blocked=True,generic_flags_only=False,hard_reasons=['span_or_source_binding_error'],detail=str(exc))
@@ -161,6 +175,7 @@ def run(version):
     for name in SUITES:
         prior=PAIRING_RUNS/(name+'_v2')
         if (prior/'papers').exists():before[name+'_v2']=strata_audit(prior)
+        if version=='v8':before[name+'_v7']=strata_audit(PAIRING_RUNS/(name+'_v7'))
     comparisons={'Dev30':agreement(PAIRING_RUNS/('cohort1b_a_'+version),PAIRING_RUNS/('cohort1b_'+version)),
                  'overlap7':agreement(PAIRING_RUNS/('cohort2_a_'+version),PAIRING_RUNS/('cohort2_b_'+version))}
     report={'version':version,'cohorts':suites,'guard_checks':dict(checks),'violations':dict(violations),'violation_counts':{k:len(v) for k,v in violations.items()},

@@ -296,7 +296,7 @@ def build_pairs(pid,inv,rows):
         if r.get('target_crop_eligible') is False or r.get('target_outcome_eligible') is False:continue
         byarm[r.get('arm_id')].append(r)
     pairs=[]
-    from ..comparisons import generate_comparisons
+    from ..comparisons import generate_comparisons,arm_states
     generated,_=generate_comparisons(inv) if not inv.get('comparisons_generated') else (inv['comparisons'],[])
     for comp in generated:
         a=arms.get(comp.get('treatment_arm_id'),{});b=arms.get(comp.get('control_arm_id'),{});exp=exps.get(comp.get('experiment_id'),{})
@@ -319,7 +319,7 @@ def build_pairs(pid,inv,rows):
                 codes=set()
                 if len(candidates)!=1 or sum(comparison_key(x)==comparison_key(t) for x in byarm[comp.get('treatment_arm_id')])!=1:continue
                 if any(x.get('experiment_id')!=comp.get('experiment_id') for x in (t,c,a,b)) or t.get('arm_id')==c.get('arm_id') or not a or not b:codes.add('H06')
-                if not is_tillage_reduction(arm_inputs(a)['tillage_category'],arm_inputs(b)['tillage_category']):codes.add('R01')
+                if not (arm_states(a)['tillage'] in ('NT','RT') and arm_states(b)['tillage']=='CT'):codes.add('R01')
                 if 'H01' not in codes and not all(x.get('core_evidence_located',x.get('source_evidence_located')) for x in (a,b,comp,exp)):codes.add('R02')
                 tn,te=independent_n(t,a,exp);cn,ce=independent_n(c,b,exp);tsd,ts=sd_value(t,tn);csd,cs=sd_value(c,cn)
                 inherited.update(x for x in (te,ce,ts,cs) if x)

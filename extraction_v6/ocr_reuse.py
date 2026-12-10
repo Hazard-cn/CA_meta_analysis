@@ -18,7 +18,7 @@ def cell_text(c):return c.get_text(' ',strip=True)
 def expand_html(markup):
     soup=BeautifulSoup(markup,'html.parser');table=soup.find('table')
     if table is None:raise ValueError('No HTML table')
-    grid=[];origins=[];raw=[];header_end=0
+    grid=[];origins=[];raw=[];occupied=[];header_end=0
     trs=[t for t in table.find_all('tr') if t.find_parent('table') is table]
     for ri,tr in enumerate(trs):
         while len(grid)<=ri:grid.append([]);origins.append([])
@@ -36,6 +36,7 @@ def expand_html(markup):
                     grid[rr][cc]=cell_text(cell);origins[rr][cc]=dict(row=ri+1,cell=ci+1,rowspan=rs,colspan=cs)
             col+=cs
         if tr.find_parent('thead') or (ri==header_end and cells and all(c.name=='th' and c.get('scope')!='row' for c in cells)):header_end=max(header_end,ri+1)
+        occupied.append(max(col,len(grid[ri])))
     width=max(map(len,grid),default=0)
     for row,origin in zip(grid,origins):row.extend(['']*(width-len(row)));origin.extend([None]*(width-len(origin)))
     grid=[[v or '' for v in row] for row in grid]
@@ -49,7 +50,8 @@ def expand_html(markup):
             if data_values:break
             if any(v in ('*','**','NS','NA') for v in row[1:]):break
             header_end+=1
-    headers=grid[:header_end];rows=[];group=[];block=0;active_titles={}
+    header_width=max(occupied[:header_end],default=width)
+    headers=grid[:header_end];rows=[];group=[];block=0;active_titles={};shape_alerts=[]
     for ri,row in enumerate(grid[header_end:],header_end):
         nonempty=list(dict.fromkeys(v for v in row if v.strip()))
         tr=trs[ri] if ri<len(trs) else None
@@ -62,13 +64,16 @@ def expand_html(markup):
             else:level='factor_or_section'
             active_titles[level]=title;group=list(active_titles.values())
         elif ERROR_LABEL.match(row[0]) or dispersion_kind(row):role='dispersion'
-        elif not any(NUMBER.match(v) for v in row[1:]):role='test_or_note'
+        elif not any(NUMBER.match(v) or re.search(r'[<>≤≥]|\bLOD\b',v,re.I) for v in row[1:]):role='test_or_note'
         else:role='data'
-        rows.append(dict(row_index=ri+1,cells=row,cell_origins=origins[ri],role=role,group_titles=list(group),group_id=block))
+        actual=occupied[ri] if ri<len(occupied) else len([o for o in origins[ri] if o])
+        if role in ('data','dispersion') and (actual!=header_width or any(o is None for o in origins[ri][:header_width])):
+            shape_alerts.append({'reason':'incomplete_row_width','row':ri+1,'occupied_width':actual,'header_width':header_width,'role':role})
+        rows.append(dict(row_index=ri+1,cells=row,cell_origins=origins[ri],role=role,group_titles=list(group),group_id=block,occupied_width=actual))
     # Dispersion and comparison-statistic rows belong to the same row group.
     for row in rows:
         row['group_tail_rows']=[x['row_index'] for x in rows if x['group_id']==row['group_id'] and x['role'] in ('dispersion','test_or_note')]
-    return dict(width=width,header_rows=headers,header_row_count=header_end,rows=rows,caption=' '.join(c.get_text(' ',strip=True) for c in table.find_all('caption')),footnotes=[x['cells'] for x in rows if x['role']=='footnote'],span_count=sum(int(c.get('rowspan',1))>1 or int(c.get('colspan',1))>1 for cs in raw for c in cs),column_header_paths=[' | '.join(dict.fromkeys(row[c] for row in headers if row[c])) for c in range(width)])
+    return dict(width=width,header_width=header_width,structural_alerts=shape_alerts,header_rows=headers,header_row_count=header_end,rows=rows,caption=' '.join(c.get_text(' ',strip=True) for c in table.find_all('caption')),footnotes=[x['cells'] for x in rows if x['role']=='footnote'],span_count=sum(int(c.get('rowspan',1))>1 or int(c.get('colspan',1))>1 for cs in raw for c in cs),column_header_paths=[' | '.join(dict.fromkeys(row[c] for row in headers if row[c])) for c in range(width)])
 
 def render_packet(table,indices=None):
     data=[r for r in table['rows'] if r['role']=='data'];indices=set(indices if indices is not None else [r['row_index'] for r in data])
@@ -209,6 +214,7 @@ def particle_size_definitions(table):
 def printed_table_binding(bundle,asset):
     """Geometric caption binding; printed ID is never an archive region ID."""
     import fitz
+    if not asset.get('source_bbox_points') or not Path(bundle['pdf_path']).is_file():return None
     box=fitz.Rect(asset['source_bbox_points']);hits=[];page=asset['physical_page']
     with fitz.open(bundle['pdf_path']) as doc:
         pg=doc[page-1];lines=[]

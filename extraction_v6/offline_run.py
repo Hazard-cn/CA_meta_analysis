@@ -20,6 +20,8 @@ def execute(args):
     from .transport import PaidTerra
     with network_denied() as attempts,patch.object(PaidTerra,'__init__',no_provider):
         code_hashes={str(Path(m.__file__).resolve()):sha256(m.__file__) for name,m in list(sys.modules.items()) if name.startswith('extraction_v6') and getattr(m,'__file__',None) and Path(m.__file__).suffix=='.py'}
+        launch=Path(__file__).with_name('launch.py').resolve()
+        code_hashes[str(launch)]=sha256(launch)
         identities=IdentitySources(args.figure_index);papers=identities.manifest(read(args.manifest))
         write(out/'identity_alias_map.json',{alias:sorted(hashes) for alias,hashes in sorted(identities.aliases.items())})
         if args.strict_dev30_policy and len(papers)!=30:raise ValueError('Strict Dev-30 policy requires exactly 30 unique PDFs')
