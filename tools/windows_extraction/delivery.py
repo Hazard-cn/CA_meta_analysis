@@ -75,10 +75,17 @@ def normalize_review_fields(table,row):
         if 'not suppl' in row['supplement_status'].lower() and re.search('online|supplementary data are',row['supplement_status'],re.I):
             row['supplement_status']='available_not_used'
     if table=='experiments':
-        for col in ('replicate_units','plot_area_m2'):
-            if col not in row:continue
-            m=re.match(r'^(two|three|four|five|six|\d+)\s+(?:independent |replicate[d]? |experimental |field )*(?:plots|blocks|replicates|replications)\b',row[col],re.I)
-            if col=='replicate_units' and m:row[col]=dict(two='2',three='3',four='4',five='5',six='6').get(m[1].lower(),m[1])
+        from delivery_evidence import replication_count
+        count=replication_count(row.get('replicate_units',''))
+        if count is not None:row['replicate_units']=count
+        # Only classify an unambiguous leading design; retain the full text separately.
+        design=row.get('design_type','').lower()
+        for pattern,code in ((r'^randomi[sz]ed complete block\b','RCBD'),
+                             (r'^completely randomi[sz]ed design\b','CRD'),
+                             (r'^(?:blocked )?split[- ]plot\b','split_plot')):
+            if re.match(pattern,design):
+                row['design_type']=code
+                break
         if row.get('climate_source') not in ('reported','externally_matched','calculated','unknown'):
             row['climate_source']='reported' if re.search('table|site description|reported (?:in|by)|article',row['climate_source'],re.I) else 'unknown'
         if row.get('coordinate_precision') not in ('exact','site_centroid','locality_centroid','geocoded','unknown'):
@@ -98,6 +105,7 @@ def normalize_review_fields(table,row):
 
 def provenance(dest,work,allrows,p):
     inv=load(work/'frozen_inventory.json');qs=load(work/'frozen_fields.json');pid=p['paper_id']
+    family_by_exp={r['experiment_id']:r['experiment_family_id'] for r in allrows['experiments'] if r['paper_id']==pid}
     source={a['key']:a for a in inv['assets']};srows=[];observations=allrows['arm_observations'];ev=[]
     figfield={q['id']:q for q in qs if q['kind']=='figure'}
     def template(name,rows):
@@ -138,7 +146,7 @@ def provenance(dest,work,allrows,p):
             value_scale='reported',uncertainty_scale='reported' if r.get('uncertainty_value') else 'none',
             uncertainty_unit=r.get('unit_reported','') if r.get('uncertainty_value') else '',
             n_basis='unclear' if r.get('n') else 'not_reported',statistic_level='unclear',study_setting='unclear',
-            study_family_id=r.get('experiment_id',''),sampling_event_id=r.get('sampling_event_id',''),dependency_group_id=r.get('effect_cluster_id',''),
+            study_family_id=family_by_exp.get(r.get('experiment_id',''),''),sampling_event_id=r.get('sampling_event_id',''),dependency_group_id=r.get('effect_cluster_id',''),
             review_status='pending',cross_source_checked='no',digitization_id=figfield[fid]['asset'] if fid in figfield else '',
             missing_reason_standard='figure_not_digitized' if fig and not r.get('mean_value') else ''))
     template('source_inventory',srows);template('observation_evidence',ev)
@@ -158,6 +166,87 @@ def provenance(dest,work,allrows,p):
     dump(dest/'paper_review.json',paper_review)
 
 def deliver(work,p):
+    """Build once, then apply only explicit source-bound edits in a staged copy."""
+    import shutil,tempfile
+    from delivery_evidence import finalize,write
+    from prepare_pdf import sha256
+    if not (work/'done.json').exists():return
+    dest=work/'delivery'/p['paper_id']
+    plan_path=work/'phase_a_bindings.json'
+    plan=load(plan_path) if plan_path.is_file() else {}
+    reply=work/'field_patch_reply.json'
+    patch_status=work/'field_patch_status.json'
+    processed=load(patch_status) if patch_status.is_file() else {}
+    state_path=work/'review_state.json'
+    current_state=load(state_path) if state_path.is_file() else {}
+    if reply.is_file():
+        if plan:raise ValueError('Ambiguous local review and session patch')
+        response=load(reply)
+        if processed.get('reply_sha256')==sha256(reply) or current_state.get('committed_reply')==sha256(reply):
+            return load(work/'scientific_validation.json')
+        queue=work/'field_retry_targets.json'
+        request=current_state.get('original_request') if current_state.get('publishing_reply')==sha256(reply) else None
+        if request is None and (not queue.is_file() or response.get('target_sha256')!=sha256(queue)):
+            raise ValueError('Stale or unknown field repair targets')
+        if request is None:request=load(queue)
+        if (not request.get('session_id') or response.get('session_id')!=request['session_id']
+                or request.get('source_pdf_sha256')!=p['pdf_sha256'] or request.get('paper')!=p['paper_id']):
+            raise ValueError('Wrong field repair session or source')
+        plan=response['bindings']
+    previous_report=work/'scientific_validation.json'
+    if previous_report.is_file() and load(previous_report).get('extraction_complete') is True and not (work/'review_state.json').exists():
+        if plan:raise ValueError('Archived accepted delivery is locked')
+        report=load(previous_report)
+        if report.get('paper_id')!=p['paper_id']:raise ValueError('Wrong acceptance receipt')
+        write(work/'review_state.json',dict(paper=p['paper_id'],extraction='complete',review='accepted',accepted=True,target_count=0))
+        return report
+    if not (dest/'paper_review.json').exists():
+        _initial_delivery(work,p)
+    if state_path.exists() and load(state_path).get('accepted'):
+        if plan.get('field_edits'):raise ValueError('Accepted paper is locked')
+        return load(work/'scientific_validation.json')
+    # Validation and source binding can fail. Publish only a fully built revision.
+    with tempfile.TemporaryDirectory(dir=work) as tmp:
+        stage=Path(tmp)
+        output=stage/'delivery'/p['paper_id']
+        shutil.copytree(dest,output)
+        if (work/'segment_conflicts.json').exists():shutil.copyfile(work/'segment_conflicts.json',stage/'segment_conflicts.json')
+        if (work/'field_retry_targets.json').exists():shutil.copyfile(work/'field_retry_targets.json',stage/'field_retry_targets.json')
+        for relative in ('receipts/fulltext.json','source_check.json'):
+            if (work/relative).is_file():
+                (stage/relative).parent.mkdir(exist_ok=True)
+                shutil.copyfile(work/relative,stage/relative)
+        report=finalize(stage,output,p,plan)
+        report['input_dir']=str(dest.resolve())
+        write(stage/'scientific_validation.json',report)
+        from delivery_evidence import retained_details
+        retained_details(work,output)
+        publishing=dict(paper=p['paper_id'],extraction='complete',review='publishing',accepted=False)
+        if reply.is_file():
+            publishing.update(publishing_reply=sha256(reply),original_request=request)
+            committed=load(stage/'review_state.json')
+            committed['committed_reply']=sha256(reply)
+            write(stage/'review_state.json',committed)
+        write(state_path,publishing)
+        # Files are replaced atomically; the final state is the commit marker.
+        import os
+        for path in sorted(output.rglob('*')):
+            if path.is_file():
+                target=dest/path.relative_to(output)
+                target.parent.mkdir(parents=True,exist_ok=True)
+                if not target.exists() or path.read_bytes()!=target.read_bytes():os.replace(path,target)
+        for name in ('scientific_validation.json','field_retry_targets.json','review_state.json'):
+            os.replace(stage/name,work/name)
+        if reply.is_file():
+            next_queue=load(work/'field_retry_targets.json')
+            before={json.dumps(t,sort_keys=True) for t in request['items']}
+            after={json.dumps(t,sort_keys=True) for t in next_queue['items']}
+            write(patch_status,dict(reply_sha256=sha256(reply),target_sha256=response['target_sha256'],
+                  session_id=request['session_id'],closed_items=len(before-after),
+                  disposition='applied' if before-after else 'no_progress_hold'))
+    return report
+
+def _initial_delivery(work,p):
     if not (work/'done.json').exists():return
     pid=p['paper_id'];dest=work/'delivery'/pid;dest.mkdir(parents=True,exist_ok=True)
     fields={q['id']:q for q in load(work/'frozen_fields.json') if q['kind']=='figure'}
@@ -203,10 +292,6 @@ def deliver(work,p):
                     if str(row.get(k,''))!=str(v):changes.append(dict(table=table,id=next(iter(orig.values())),field=k,old=v,new=row.get(k,'')))
         save_csv(dest/(table+'.csv'),columns,records)
     provenance(dest,work,allrows,p)
+    from contract_alignment import align
+    align(dest,work/'five_tables')
     dump(work/'format_changes.json',changes)
-    # The unmodified v3.1 project gate is run on the canonical paper-named directory.
-    sys.path.insert(0,str(BOOK/'scripts'))
-    from validate_extraction import validate_paper
-    report=validate_paper(dest,BOOK/'codebook')
-    dump(work/'scientific_validation.json',report)
-    return report
