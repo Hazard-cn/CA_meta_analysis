@@ -203,6 +203,12 @@ class Handoff(unittest.TestCase):
         h.pack(BATCH, self.private, checked, True)
         archive = self.private / (BATCH + ".zip")
         h.verify(archive, BATCH, checked, True)
+        h.pack(BATCH, self.private, checked, False, tables_only=True)
+        extra = self.private / (BATCH + "-tables.zip")
+        h.verify(extra, BATCH, checked, False, tables_only=True)
+        with zipfile.ZipFile(extra) as z:
+            self.assertNotIn(source.name, z.namelist())
+            self.assertIn("tables/" + self.pid + "/manifest.json", z.namelist())
         with zipfile.ZipFile(archive) as z:
             self.assertFalse(any("not-for-zip" in k for k in z.namelist()))
         with zipfile.ZipFile(archive, "a") as z:

@@ -311,8 +311,8 @@ def check(name):
     return files, tables, csvs
 
 
-def inventory(files, tables, csvs, include):
-    expected = set(files) | set(csvs)
+def inventory(files, tables, csvs, include, tables_only=False):
+    expected = set(csvs) if tables_only else set(files) | set(csvs)
     if include:
         for t in tables:
             if t["status"] != "failed":
@@ -323,16 +323,24 @@ def inventory(files, tables, csvs, include):
     return expected
 
 
-def verify(path, name, checked, include):
+def verify(path, name, checked, include, tables_only=False):
+    include = include or tables_only
     files, tables, csvs = checked
     require(files and (not include or tables), "No deliverables or invalid --include-tables")
     tasks = queue(attempt(name))
     with zipfile.ZipFile(path) as z:
-        expected = inventory(files, tables, csvs, include)
+        expected = inventory(files, tables, csvs, include, tables_only)
+        # The original-only archive may predate a later, separate tables receipt.
+        if not include and tables and "tables/" + name + ".csv" not in z.namelist():
+            csvs = {name + ".csv": csvs[name + ".csv"]}
+            expected = set(files) | set(csvs)
+            print("旧正文包不含转换回执。转换补包需另验。")
         require(set(z.namelist()) == expected and len(z.namelist()) == len(expected), "ZIP file set mismatch")
         for arc, source in csvs.items():
             require(z.read(arc) == source.read_bytes(), f"Receipt differs: {arc}")
         for arc, row in files.items():
+            if tables_only:
+                continue
             data = z.read(arc)
             require(str(len(data)) == row["bytes"] and digest(data) == row["sha256"], f"Original changed: {arc}")
             if name.startswith("B"):
@@ -349,23 +357,25 @@ def verify(path, name, checked, include):
                     f"{pid}: wrong file list")
             for k, sha in hashes.items():
                 require(digest(z.read(folder + k)) == sha, f"{pid}: changed {k}")
-    print("ZIP OK", path.name, path.stat().st_size, "bytes", "含转换目录" if include else "仅原件和回执")
+    detail = "转换补包，未复核原件" if tables_only else ("含转换目录" if include else "仅原件和回执")
+    print("ZIP OK", path.name, path.stat().st_size, "bytes", detail)
 
 
-def pack(name, private, checked, include):
+def pack(name, private, checked, include, tables_only=False):
+    include = include or tables_only
     files, tables, csvs = checked
     if not files:
         print("仅交回执，无需 ZIP。")
         return
     require(not include or tables, "--include-tables only applies to XML")
-    dest = private / (name + ".zip")
+    dest = private / (name + ("-tables.zip" if tables_only else ".zip"))
     require(not dest.exists(), "ZIP already exists")
     with tempfile.TemporaryDirectory(dir=private) as temp:
         candidate = Path(temp) / dest.name
         with zipfile.ZipFile(candidate, "x", compression=zipfile.ZIP_DEFLATED) as z:
-            for arc in sorted(inventory(files, tables, csvs, include)):
+            for arc in sorted(inventory(files, tables, csvs, include, tables_only)):
                 z.write(csvs[arc] if arc in csvs else inside(private, arc), arc)
-        verify(candidate, name, checked, include)
+        verify(candidate, name, checked, include, tables_only)
         # Publish without overwriting a concurrent delivery.
         with dest.open("xb") as out, candidate.open("rb") as stream:
             shutil.copyfileobj(stream, out)
@@ -383,7 +393,9 @@ def run():
         p = sub.add_parser(cmd)
         p.add_argument("name", help="batch-date-attempt without extension")
         if cmd in {"check", "pack"}:
-            p.add_argument("--include-tables", action="store_true", help="verify or include private v2 files")
+            mode = p.add_mutually_exclusive_group()
+            mode.add_argument("--include-tables", action="store_true", help="originals with v2 files")
+            mode.add_argument("--tables-only", action="store_true", help="supplemental v2 ZIP, no originals")
         if cmd == "check":
             p.add_argument("--zip", type=Path, help="check the exact ZIP without unpacking")
     a = cli.parse_args()
@@ -405,12 +417,12 @@ def run():
         convert(a.name, private)
     checked = check(a.name)
     if a.action == "pack":
-        pack(a.name, private, checked, a.include_tables)
+        pack(a.name, private, checked, a.include_tables, a.tables_only)
     elif a.action == "check":
         if a.zip:
-            verify(a.zip, a.name, checked, a.include_tables)
+            verify(a.zip, a.name, checked, a.include_tables, a.tables_only)
         else:
-            require(not a.include_tables, "Specify --zip to check private files")
+            require(not (a.include_tables or a.tables_only), "Specify --zip to check private files")
             print("仅完成公开 CSV 检查，尚未核验原件。")
 
 
