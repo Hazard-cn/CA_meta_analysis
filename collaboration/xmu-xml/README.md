@@ -31,9 +31,11 @@ python -B -X utf8 handoff.py todo B001 --limit 3
 python -B -X utf8 handoff.py todo SI-PILOT
 ```
 
-先确认 `doctor` 是否显示 `XML v2 READY`。若显示 `PENDING`，仅做正文和 SI 试取并保存原件。`make` 仍可生成正文回执，表格任务标记待办，跳过的测试不算通过。更新到含 v2 的 `main` 后，在有原件和对应正文回执的分支补跑 `python -B -X utf8 handoff.py convert B001-2026-12-11-01`，不用重复下载。若已交过原件，另用干净的同名私有目录复核，避免覆盖旧 ZIP。
+**按自检结果分流。** 显示 `XML v2 READY` 后按下文转换。若显示 `PENDING`，本副本缺少 v2 源码。向项目负责人报告，先完成正文及 SI 试取，保留原件。`make` 仍可交正文回执，表格记待办。此时只暂存已有 CSV，打包不加 `--include-tables`。跳过的测试不算通过。无需向负责人索取含论文数据的验收包。
 
-自检使用临时合成样例，不请求论文、不生成真实回执。先看[认领记录](https://github.com/Hazard-cn/CA_meta_analysis/issues)和[待合并 PR](https://github.com/Hazard-cn/CA_meta_analysis/pulls)。`todo` 只排除本地已有回执的编号，包括曾失败的编号。它无法查看线上认领，也不判定是否已签收。换批时替换命令中的批号。续做失败项先查上次回执和原 Issue，在同一 Issue 标出重试编号。
+**已有正文回执时补做转换。** 更新到含 v2 的 `main`，确保 `doctor` 显示就绪。把该回执所有成功行的原件放在同名私有目录，核对后运行 `python -B -X utf8 handoff.py convert B001-2026-12-11-01`。程序会逐篇核对指纹。只提交新增的表格回执，不重复下载或改动原正文回执。若原件已交，保留原 ZIP，另行协调补交转换结果。
+
+自检使用临时合成样例，不请求论文、不生成真实回执。先看[认领记录](https://github.com/Hazard-cn/CA_meta_analysis/issues)和[待合并 PR](https://github.com/Hazard-cn/CA_meta_analysis/pulls)。`todo` 只排除本地已有回执的编号，包括曾失败的编号。它会列出待补转换、转换失败和需重查的记录。它无法查看线上认领，也不判定是否已签收。换批时替换命令中的批号。续做失败项先查上次回执和原 Issue，在同一 Issue 标出重试编号。
 
 在首个空闲批次建 Issue，标题形如 `[XMU XML] B001`、`[XMU SI] SI-PILOT` 或 `[XMU SI] SI001`。填上实际范围，避免重复。表格沿用正文编号，不再认领。每次从最新 `main` 开独立分支，如 `git switch -c xmu/b001-20261211-01`。正文和对应表格共用一个 PR，SI 另开。
 
@@ -59,7 +61,7 @@ X-ELS-APIKey: <本机配置>
 
 ## 表格 v2
 
-准备好本次原件和失败记录后运行一次。下方批号是示例，后续所有命令保持同一个实际名称。
+准备好本次原件和失败记录后运行一次。若提示源码待补，请执行上方的自检分流步骤。下方批号是示例，后续所有命令保持同一个实际名称。
 
 ```sh
 python -B -X utf8 handoff.py make B001-2026-12-11-01

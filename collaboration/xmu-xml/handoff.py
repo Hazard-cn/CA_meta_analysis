@@ -4,6 +4,7 @@ import csv
 import hashlib
 import json
 import re
+import shutil
 import sys
 import tempfile
 import zipfile
@@ -58,7 +59,7 @@ def todo(batch, limit):
     tasks = queue(batch)
     require(limit > 0, "Use a positive limit")
     folder = (HERE / "si" if batch.startswith("SI") else HERE) / "results"
-    seen = set()
+    seen, open_review = set(), {}
     for path in sorted(folder.glob(batch + "-*.csv")):
         require(attempt(path.stem) == batch, "Invalid receipt name")
         rows = read_rows(path, SI if batch.startswith("SI") else xml.FIELDS)
@@ -66,7 +67,25 @@ def todo(batch, limit):
             si_files(rows, batch)
         else:
             xml.validate(rows, tasks)
-        seen.update(r["paper_id"] for r in rows)
+            _, second = paths(path.stem)
+            if second.exists():
+                tables = read_rows(second, FIELDS)
+                validate_tables(tables, rows)
+                failed = [r["paper_id"] for r in tables if r["status"] == "failed"]
+                if failed:
+                    print("转换失败，查原记录后决定是否重试", path.stem, *failed)
+            elif any(r["status"] in xml.SUCCESS for r in rows):
+                print("待转换正文回执", path.stem)
+        pids = {r["paper_id"] for r in rows}
+        for pid in pids:
+            review = {r["status"] for r in rows if r["paper_id"] == pid} & {"retry", "needs_review"}
+            if review:
+                open_review[pid] = (path.stem, sorted(review))
+            else:
+                open_review.pop(pid, None)
+        seen.update(pids)
+    for pid, (source, flags) in sorted(open_review.items()):
+        print("需查前次回执", source, pid, *flags)
     pending = [t for pid, t in tasks.items() if pid not in seen]
     print(f"{batch} | {len(tasks)} 篇，已有回执 {len(seen)} 篇，未尝试 {len(pending)} 篇。另查 Issues、PR 和待重试项。")
     for row in pending[:limit]:
@@ -116,14 +135,17 @@ def table_rows(rows, private):
 
     output = private / "tables"
     require(not output.exists(), "Private tables directory exists, use a fresh copy of this attempt")
+    for row in rows:
+        pid = row["paper_id"]
+        source = inside(private, pid + ".xml")
+        doi, state = article_doi(source.read_bytes())
+        if state in {"invalid", "conflict"} or (doi and xml.doi_value(doi) != row["returned_doi"]):
+            raise ValueError(f"{pid}: conflicting XML article identifiers, quarantine and review")
+    output.mkdir()
     results, errors = [], {}
     for row in rows:
         pid = row["paper_id"]
         source, pdf, dest = private / (pid + ".xml"), private / "pdf" / (pid + ".pdf"), output / pid
-        doi, state = article_doi(source.read_bytes())
-        if state in {"invalid", "conflict"} or (doi and xml.doi_value(doi) != row["returned_doi"]):
-            raise ValueError(f"{pid}: conflicting XML article identifiers, quarantine and review")
-        output.mkdir(exist_ok=True)
         try:
             if pdf.is_file():
                 try:
@@ -344,8 +366,9 @@ def pack(name, private, checked, include):
             for arc in sorted(inventory(files, tables, csvs, include)):
                 z.write(csvs[arc] if arc in csvs else inside(private, arc), arc)
         verify(candidate, name, checked, include)
-        require(not dest.exists(), "ZIP already exists")
-        candidate.rename(dest)
+        # Publish without overwriting a concurrent delivery.
+        with dest.open("xb") as out, candidate.open("rb") as stream:
+            shutil.copyfileobj(stream, out)
     print(dest)
 
 

@@ -2,6 +2,7 @@
 from contextlib import redirect_stdout
 import csv
 import io
+import json
 from pathlib import Path
 import shutil
 import tempfile
@@ -164,6 +165,95 @@ class Handoff(unittest.TestCase):
         h.pack(BATCH, self.private, checked, True)
         with zipfile.ZipFile(self.private / (BATCH + ".zip")) as z:
             self.assertNotIn("tables/errors.json", z.namelist())
+
+    def test_manifest_packaging_with_synthetic_bundle(self):
+        """Exercise the receipt/ZIP interface in isolation, even before v2 is installed."""
+        source = self.article()
+        with patch("handoff.ready", return_value=False):
+            h.make(BATCH, self.private)
+        files, _, _ = h.check(BATCH)
+        row = files[source.name]
+        folder = self.private / "tables" / self.pid
+        folder.mkdir(parents=True)
+        data = dict(bundle_version=2, source_name=source.name, source_sha256=row["sha256"],
+                    table_count=2, table_status={"structured": 1, "image_only": 1},
+                    paragraph_count=1, review_entries=1, raw_cells=4, value_export={"values": 2},
+                    pdf={"identity": {"status": "verified"}, "table_status": {"located": 1, "excluded": 1}},
+                    output_sha256={})
+        for name in h.OUTPUTS | {"pdf_locations.json"}:
+            raw = ("test " + name).encode()
+            (folder / name).write_bytes(raw)
+            data["output_sha256"][name] = h.digest(raw)
+        manifest = json.dumps(data).encode()
+        (folder / "manifest.json").write_bytes(manifest)
+        record = h.summary(row, manifest)
+        self.assertEqual((record["status"], record["pdf_located"]), ("mixed", "1"))
+        h.write_csv(h.paths(BATCH)[1], h.FIELDS, [record])
+        checked = h.check(BATCH)
+        with self.assertRaises(ValueError):
+            h.validate_tables([record | {"values": "999"}], [row])
+        with self.assertRaises(ValueError):
+            h.validate_tables([record | {"source_sha256": "0" * 64}], [row])
+        bad = folder / "values.csv"
+        bad.write_bytes(b"changed")
+        with self.assertRaises(ValueError):
+            h.pack(BATCH, self.private, checked, True)
+        bad.write_bytes(b"test values.csv")
+        (folder / "not-for-zip.txt").write_bytes(b"ignored")
+        h.pack(BATCH, self.private, checked, True)
+        archive = self.private / (BATCH + ".zip")
+        h.verify(archive, BATCH, checked, True)
+        with zipfile.ZipFile(archive) as z:
+            self.assertFalse(any("not-for-zip" in k for k in z.namelist()))
+        with zipfile.ZipFile(archive, "a") as z:
+            z.writestr("extra.xml", "")
+        with self.assertRaises(ValueError):
+            h.verify(archive, BATCH, checked, True)
+
+    def test_si_retries_and_colliding_filenames(self):
+        task = next(iter(h.queue("SI001").values()))
+        pid = task["paper_id"]
+        private = h.PRIVATE / SI_NAME
+        rows = []
+        for ref in ("mmc1", "mmc2"):
+            (private / pid / ref).mkdir(parents=True)
+            (private / pid / ref / "data.csv").write_text(ref, encoding="utf8")
+            rows.append(dict.fromkeys(h.SI, "") | dict(paper_id=pid, doi=task["doi"], catalog_http="200",
+                object_http="200", status="downloaded", route="elsevier_api", object_ref=ref, filename="data.csv"))
+        rows.append(dict.fromkeys(h.SI, "") | dict(paper_id=pid, doi=task["doi"], catalog_http="200",
+            object_http="429", status="retry", route="elsevier_api", object_ref="mmc3"))
+        h.write_csv(private / "receipt.csv", h.SI, rows)
+        h.make(SI_NAME, private)
+        checked = h.check(SI_NAME)
+        self.assertEqual(len(checked[0]), 2)
+        out = io.StringIO()
+        with redirect_stdout(out):
+            h.todo("SI001", 1)
+        self.assertIn("retry", out.getvalue())
+        h.pack(SI_NAME, private, checked, False)
+        h.verify(private / (SI_NAME + ".zip"), SI_NAME, checked, False)
+
+    def test_installer_limits_files(self):
+        import install_v2
+        archive = self.private / "test.zip"
+        dest = self.private / "fresh"
+        dest.mkdir()
+        self.assertEqual(len(set(install_v2.FILES)), 25)
+        with zipfile.ZipFile(archive, "x") as z:
+            for name in install_v2.FILES:
+                z.writestr(name, "SAMPLE = 1\n")
+            z.writestr("data/paper.xml", "<article/>")
+            z.writestr("field_extract/other.py", "private = 1")
+        with self.assertRaises(ValueError):
+            install_v2.install(archive, dest)
+        with patch.object(install_v2, "ARCHIVE", h.digest(archive.read_bytes())):
+            self.assertEqual(install_v2.install(archive, dest), install_v2.FILES)
+            self.assertEqual(install_v2.install(archive, dest), [])
+            self.assertFalse((dest / "data").exists())
+            self.assertFalse((dest / "field_extract/other.py").exists())
+            (dest / install_v2.FILES[0]).write_bytes(b"preserve")
+            with self.assertRaises(FileExistsError):
+                install_v2.install(archive, dest)
 
     def test_si_and_pilot(self):
         with (self.site / "si/receipt-template.csv").open(encoding="utf-8-sig") as f:

@@ -57,6 +57,7 @@
 !/collaboration/xmu-xml/tasks.csv
 !/collaboration/xmu-xml/receipt.py
 !/collaboration/xmu-xml/handoff.py
+!/collaboration/xmu-xml/install_v2.py
 !/collaboration/xmu-xml/test_handoff.py
 !/collaboration/xmu-xml/requirements.txt
 !/collaboration/xmu-xml/results/B[0-9][0-9][0-9]-[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]-[0-9][0-9].csv
