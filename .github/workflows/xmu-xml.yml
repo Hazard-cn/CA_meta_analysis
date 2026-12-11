@@ -4,6 +4,7 @@ on:
     paths:
       - "collaboration/xmu-xml/**"
       - "field_extract/xml_*.py"
+      - "field_extract/test_review_links.py"
       - "field_extract/test_xml_*.py"
       - "table_evidence/**"
       - ".github/workflows/xmu-xml.yml"
@@ -11,6 +12,8 @@ on:
     paths:
       - "collaboration/xmu-xml/**"
       - "field_extract/xml_*.py"
+      - "field_extract/test_review_links.py"
+      - "field_extract/test_xml_*.py"
       - "table_evidence/**"
       - ".github/workflows/xmu-xml.yml"
 permissions:
@@ -34,11 +37,13 @@ jobs:
           python -m pip install -r requirements.txt
           python -B -X utf8 handoff.py doctor
           python -B -X utf8 -m unittest -v test_handoff
-      - name: Run converter regression tests when the engine is present
-        if: ${{ hashFiles('field_extract/xml_bundle.py') != '' }}
+      - name: Run XML v2 regressions including offline review pages
         working-directory: .
         run: |
-          python -m pip install PyMuPDF fonttools
+          python -m pip install PyMuPDF fonttools playwright
+          XML_REVIEW_BROWSER="$(command -v google-chrome)"
+          test -x "$XML_REVIEW_BROWSER"
+          export XML_REVIEW_BROWSER
           python -B -X utf8 -m unittest field_extract.test_review_links field_extract.test_xml_caption_context field_extract.test_xml_file field_extract.test_xml_inheritance field_extract.test_xml_native field_extract.test_xml_paragraphs field_extract.test_xml_pdf_locator field_extract.test_xml_review field_extract.test_xml_select field_extract.test_xml_values
       - name: Check both DOI queues and all submitted CSV files
         run: |

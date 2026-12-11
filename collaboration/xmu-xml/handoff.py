@@ -13,6 +13,7 @@ from datetime import date
 from pathlib import Path
 
 import receipt as xml
+from install_v2 import FILES as V2_FILES
 from receipt import read_rows, require
 
 HERE = Path(__file__).resolve().parent
@@ -123,10 +124,12 @@ def summary(row, raw, pdf_error=False):
                 manifest_sha256=digest(raw))
 
 
+def missing_engine_files():
+    return [p for p in V2_FILES if not Path(p).name.startswith("test_") and not (REPO / p).is_file()]
+
+
 def ready():
-    return all((REPO / p).is_file() for p in ("field_extract/xml_bundle.py",
-               "field_extract/xml_pdf_locator.py", "field_extract/xml_file.py",
-               "table_evidence/values.py", "table_evidence/text.py"))
+    return not missing_engine_files()
 
 
 def table_rows(rows, private):
@@ -404,7 +407,7 @@ def run():
             from field_extract.xml_bundle import build_bundle
             print("XML v2 READY", build_bundle.__module__)
         else:
-            print("XML v2 PENDING: 本副本缺少转换源码。可先试取和登记 XML、SI，保留原件。")
+            sys.exit("XML v2 PENDING: 缺少 " + ", ".join(missing_engine_files()))
         return
     if a.action == "todo":
         return todo(a.batch, a.limit)

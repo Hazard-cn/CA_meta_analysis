@@ -31,13 +31,11 @@ python -B -X utf8 handoff.py todo B001 --limit 3
 python -B -X utf8 handoff.py todo SI-PILOT
 ```
 
-**按自检结果分流。** 显示 `XML v2 READY` 后按下文转换。若显示 `PENDING`，本副本缺少 v2 源码。向项目负责人报告，先完成正文及 SI 试取，保留原件。`make` 仍可交正文回执，表格记待办。此时只暂存已有 CSV，打包不加 `--include-tables`。跳过的测试不算通过。无需向负责人索取含论文数据的验收包。
+**确认就绪。** 新克隆自带[XML v2 转换器](../../field_extract/xml_bundle.py)和全部运行依赖的清单，无需另领源码包。确认 `doctor` 输出 `XML v2 READY`，且 12 项协作测试全部通过、无跳过。若提示 `PENDING`，先核对当前分支并更新到最新 `main`。仍未就绪时，可先试取并保留原件，报告缺少的文件，不要把正文回执当作完成转换。
 
-**已有正文回执时补做转换。** 更新到含 v2 的 `main`，确保 `doctor` 显示就绪。把该回执所有成功行的原件放在同名私有目录，核对后运行 `python -B -X utf8 handoff.py convert B001-2026-12-11-01`。程序会逐篇核对指纹。只提交新增的表格回执，不重复下载或改动原正文回执。若原件已交且允许交转换结果，运行 `python -B -X utf8 handoff.py pack B001-2026-12-11-01 --tables-only`。将生成独立的 `B001-2026-12-11-01-tables.zip`，原 ZIP 保持不变。签收补包时用 `check 批次名 --zip 补包路径 --tables-only`。
+自检使用临时合成样例，不请求论文、不生成真实回执。先看[认领记录](https://github.com/Hazard-cn/CA_meta_analysis/issues)和[待合并 PR](https://github.com/Hazard-cn/CA_meta_analysis/pulls)。`todo` 只排除本地已有回执的编号，包括曾失败的编号。它会列出待补转换、转换失败和需重查的记录。它无法查看线上认领，也不判定是否已签收。换批时替换命令中的批号。如果 `SI-PILOT` 已有成功回执，先核对取得途径和目录、对象响应，不重复提交相同试取。续做失败项先查上次回执和原 Issue，在同一 Issue 标出重试编号。
 
-自检使用临时合成样例，不请求论文、不生成真实回执。先看[认领记录](https://github.com/Hazard-cn/CA_meta_analysis/issues)和[待合并 PR](https://github.com/Hazard-cn/CA_meta_analysis/pulls)。`todo` 只排除本地已有回执的编号，包括曾失败的编号。它会列出待补转换、转换失败和需重查的记录。它无法查看线上认领，也不判定是否已签收。换批时替换命令中的批号。续做失败项先查上次回执和原 Issue，在同一 Issue 标出重试编号。
-
-在首个空闲批次建 Issue，标题形如 `[XMU XML] B001`、`[XMU SI] SI-PILOT` 或 `[XMU SI] SI001`。填上实际范围，避免重复。表格沿用正文编号，不再认领。每次从最新 `main` 开独立分支，如 `git switch -c xmu/b001-20261211-01`。正文和对应表格共用一个 PR，SI 另开。
+在首个空闲批次建 Issue，标题形如 `[XMU XML] B001`、`[XMU SI] SI-PILOT` 或 `[XMU SI] SI001`。填上实际范围，避免重复。表格沿用正文编号，不再认领。每次从最新 `main` 开独立分支，如 `git switch -c xmu/b001-20261211-01`。若试取回执尚未合入 `main`，续做时也要跳过待合并 PR 中的编号。正文和对应表格共用一个 PR，SI 另开。
 
 **目录规则**　将 `xmu-private` 放在仓库的同级目录。每次在其中新建 `批号-YYYY-MM-DD-序号` 目录。示例为 `../../../xmu-private/B001-2026-12-11-01/`，使用实际批号和日期。试取也交回执。续做同批同日从 `02` 递增，只放本次尝试。不要覆盖旧回执或已有输出。
 
@@ -61,14 +59,14 @@ X-ELS-APIKey: <本机配置>
 
 ## 表格 v2
 
-准备好本次原件和失败记录后运行一次。若提示源码待补，请执行上方的自检分流步骤。下方批号是示例，后续所有命令保持同一个实际名称。
+`make` 读取本机已经核过的 XML 和失败记录，自动生成正文回执、转换结果和表格回执。它不会请求出版社接口。每次交付只运行一次 `make`，之后可重复运行 `check`。把示例批次名换成本次私有目录名。
 
 ```sh
 python -B -X utf8 handoff.py make B001-2026-12-11-01
 python -B -X utf8 handoff.py check B001-2026-12-11-01
 ```
 
-[批次工具](handoff.py)按任务清单和 XML 元数据核实 DOI、字节数和 SHA-256，调用仓库根目录的 `field_extract/xml_bundle.py`。公开的 `results/<批次名>.csv` 每篇尝试一行。有可交付 XML 时，另生成 `tables/results/<批次名>.csv`，按 `paper_id` 和 XML 指纹逐一关联，记录表数、原格数、来源记录数、段落数、待核条数和 PDF 定位情况。全批无原件则只交正文 CSV。
+[批次工具](handoff.py)按任务清单和 XML 元数据核实 DOI、字节数和 SHA-256，调用[单篇转换脚本](../../field_extract/xml_bundle.py)。公开的 `results/<批次名>.csv` 每篇尝试一行。有可交付 XML 时，另生成 `tables/results/<批次名>.csv`，按 `paper_id` 和 XML 指纹逐一关联，记录表数、原格数、来源记录数、段落数、待核条数和 PDF 定位情况。全批无原件则只交正文 CSV。
 
 **先验一篇。** 首次找到带数值的表，先按原表记下表号、处理、年份、土层、时点、列名和误差说明，再打开私有批次下 `tables/<paper_id>/review.html`，按行列回查一个数值格及其原格 ID。有 ± 或显著性字母时一并核对。把已查范围、结果、耗时和遗留问题记在私有目录，不在公开 PR 写原值。若错行、串列或指纹不一致，保留原件，暂停受影响的步骤，给出编号、表号和复核原因。后续返工只重做相关编号，用新序号保留旧结果。
 
@@ -82,6 +80,13 @@ python -B -X utf8 handoff.py check B001-2026-12-11-01
 | `failed`、PDF 的 `error` | 查看私有 `tables/errors.json`。转换失败单列，其他论文继续。PDF 出错会重试纯 XML。缺 PDF 为 `absent`，身份未确认时为 `unverified` |
 
 五篇旧样本同口径测试中，440 个目标格均可唯一定位，单位严格一致 390/431，整表 PDF 定位 23/24。新文章仍需抽核。这里到原格和来源证据为止，不推断处理对照、独立重复数或实验设计，不生成分析观测，不修改五张核心表，不运行估计。
+
+<details>
+<summary>已有正文回执，需要补做表格转换</summary>
+
+确保当前分支含原正文回执，且 `doctor` 显示就绪。把该回执所有成功行的原件放在同名私有目录，核对后运行 `python -B -X utf8 handoff.py convert B001-2026-12-11-01`。程序会逐篇核对指纹。只提交新增的表格回执，不重复下载或改动原正文回执。若原件已交且允许交转换结果，运行 `python -B -X utf8 handoff.py pack B001-2026-12-11-01 --tables-only`。将生成独立的 `B001-2026-12-11-01-tables.zip`，原 ZIP 保持不变。签收补包时用 `check 批次名 --zip 补包路径 --tables-only`。
+
+</details>
 
 ## 补充材料 SI
 
@@ -135,18 +140,3 @@ git push -u origin HEAD
 ```sh
 python -B -X utf8 handoff.py check B001-2026-12-11-01 --zip ../../../xmu-private/B001-2026-12-11-01/B001-2026-12-11-01.zip --include-tables
 ```
-
-<details>
-<summary>仅项目负责人使用 · 从已核验的原始发布包补齐源码</summary>
-
-同学无需获取项目验收包。若仓库缺少 v2，负责人在最新公开仓库的干净副本中，从本目录运行下方命令。将示例路径换成本机仓库外的原始包。导入器先核对整包 SHA-256，再只提取 25 个指定 Python 文件，不复制论文、原始数据、测试参照或报告。遇到同名不同内容会停止。
-
-```sh
-python -B -X utf8 install_v2.py "/path/to/XML_table_converter_v2.zip"
-python -B -X utf8 handoff.py doctor
-python -B -X utf8 -m unittest -v test_handoff
-```
-
-确认显示就绪且协作测试无失败、无跳过后，只提交导入器列出的 `field_extract/` 和 `table_evidence/` 下的源码及测试。合入 `main` 后，从新克隆再做一次自检。原 ZIP 不进入 Git 或协作收件夹。
-
-</details>
