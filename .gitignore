@@ -53,3 +53,9 @@
 !/collaboration/xmu-xml/tasks.csv
 !/collaboration/xmu-xml/receipt.py
 !/collaboration/xmu-xml/results/B[0-9][0-9][0-9]-[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]-[0-9][0-9].csv
+
+!/collaboration/xmu-xml/si/README.md
+!/collaboration/xmu-xml/si/tasks.csv
+!/collaboration/xmu-xml/si/receipt-template.csv
+!/collaboration/xmu-xml/si/results/SI[0-9][0-9][0-9]-[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]-[0-9][0-9].csv
+!/collaboration/xmu-xml/si/results/SI-PILOT-[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]-[0-9][0-9].csv

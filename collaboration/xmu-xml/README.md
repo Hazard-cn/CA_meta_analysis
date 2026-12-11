@@ -1,8 +1,10 @@
-# 厦大协作：补齐 1,852 篇论文的出版社全文 XML
+# 厦大协作：出版社全文 XML 与补充材料（SI）
 
 请用你本人获准使用的厦大图书馆或出版商渠道，按 [DOI 下载清单](tasks.csv) 获取论文原生全文 XML。在 GitHub 认领任务，用 Pull Request（PR）提交逐篇回执 CSV。每批允许交付的 XML 原件打包后上传到 Google Drive 的[厦大 XML 收件](https://drive.google.com/drive/folders/102yERMupPQbJUm9s0uKYEcH4vVuqZ87O)。请用已获编辑权限的 Google 账号打开。初次接手只需要这个目录和 Python 3.9 或以上版本，无需安装项目依赖。
 
-**给 Codex 的第一条指令**
+**补充材料（SI）任务。** 先读[厦大 SI 试取与交付说明](si/README.md)，用已知有 Excel 的 `CA001384` 测试附件目录和文件下载。核实后，再按独立的 [1,691 篇 SI 待查清单](si/tasks.csv) 领批，使用 [SI 回执模板](si/receipt-template.csv)。下文的 1,852 篇清单和 `receipt.py` 用于正文 XML。
+
+**给 Codex 的正文 XML 指令**
 
 “读取本目录的 README 和 tasks.csv。先查已有认领和回执，从第一个未认领批次选 3 篇试取。逐篇核对题名、DOI 和正文，先告诉我试取结果和需要我本人完成的登录步骤，再接着处理该批。交付时用 receipt.py 生成并核验回执，把允许交付的 XML 和同一份回执打成 ZIP 上传到上面的收件夹，再向 GitHub 提交回执 CSV。”
 
