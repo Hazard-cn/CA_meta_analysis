@@ -47,7 +47,10 @@ def is_notice(title):
 
 
 def xml_record(path, task):
-    data = path.read_bytes()
+    return xml_bytes(path.read_bytes(), task)
+
+
+def xml_bytes(data, task):
     root = ET.fromstring(data)
     if tag(root) == "full-text-retrieval-response":
         core = root.findall("./{*}coredata")
@@ -125,6 +128,19 @@ def read_files(directory, tasks):
     return records
 
 
+def collect(directory, tasks):
+    records = read_files(directory, tasks)
+    rows = list(records.values())
+    outcomes = directory / "outcomes.csv"
+    if outcomes.exists():
+        for row in read_rows(outcomes, ["paper_id", "status"]):
+            pid = row["paper_id"]
+            require(pid in tasks and row["status"] in OTHER, f"{pid}: invalid outcome")
+            rows.append(dict(zip(FIELDS, (pid, tasks[pid]["doi"], row["status"], "", "", ""))))
+    validate(rows, tasks)
+    return sorted(rows, key=lambda r: r["paper_id"])
+
+
 def run():
     cli = argparse.ArgumentParser(description=__doc__)
     commands = cli.add_subparsers(dest="action", required=True)
@@ -137,20 +153,12 @@ def run():
     args = cli.parse_args()
     tasks = tasks_for(args.receipt)
     if args.action == "make":
-        records = read_files(args.directory, tasks)
-        rows = list(records.values())
-        outcomes = args.directory / "outcomes.csv"
-        if outcomes.exists():
-            for row in read_rows(outcomes, ["paper_id", "status"]):
-                pid = row["paper_id"]
-                require(pid in tasks and row["status"] in OTHER, f"{pid}: invalid outcome")
-                rows.append(dict(zip(FIELDS, (pid, tasks[pid]["doi"], row["status"], "", "", ""))))
-        validate(rows, tasks)
+        rows = collect(args.directory, tasks)
         args.receipt.parent.mkdir(parents=True, exist_ok=True)
         with args.receipt.open("x", encoding="utf-8", newline="") as stream:
             writer = csv.DictWriter(stream, FIELDS, lineterminator="\n")
             writer.writeheader()
-            writer.writerows(sorted(rows, key=lambda r: r["paper_id"]))
+            writer.writerows(rows)
     else:
         rows = read_rows(args.receipt, FIELDS)
         validate(rows, tasks)

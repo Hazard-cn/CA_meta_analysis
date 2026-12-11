@@ -4,7 +4,7 @@
 
 查看[脚本版本导航](docs/script-versions.md)，按任务查找 86 个历史和工作快照、入口文件及相邻版本差异。日常开发使用 `main`，历史脚本通过 `ca/` 开头的标签读取。
 
-厦大同学请从[出版社全文 XML 下载任务](collaboration/xmu-xml/README.md)开始。目录内有 1,852 篇正文 XML 的 DOI、回执工具和原件交付说明。另有[补充材料 SI 任务](collaboration/xmu-xml/si/README.md)，先试取一份已知 Excel，再按 1,691 篇待查清单补查。
+厦大同学和接手的 Codex 请从[厦大文献协作总入口](collaboration/xmu-xml/README.md)开始。按页内步骤试取出版社全文 XML、用 v2 在本地转换表格、单独补查 SI。该页包含环境安装、批次清单、核验、私有交付和公开回执的全部步骤。
 
 ## 在另一台电脑上开始
 

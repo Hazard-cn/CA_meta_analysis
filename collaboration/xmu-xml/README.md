@@ -1,118 +1,135 @@
 # 厦大文献协作总入口
 
-这里有两项任务：获取出版社全文 XML，以及作者随论文发表的补充材料（SI）。两份 DOI 清单有重叠，同一篇论文的正文和附件分别记录。
+**给接手的 Codex**　请执行本页任务。先完成离线自检和两项权限试取。正文取得一篇就用本仓库的 XML v2 转换一篇，核对首批结果后继续。附件单独查，两个任务可以独立推进。登录、验证码和机构授权由账号本人处理。只有拿到这个链接时，从下方克隆仓库即可，无需查其他聊天记录。
 
-**正文 XML**　[1,852 篇 DOI 清单](tasks.csv)，共 38 批。先认领一个空闲批次，从中试取 3 篇，核对 DOI、题名和正文。[正文下载与回执步骤](#正文-xml)
+| 顺序 | 先做什么 | 放大到整批的条件 |
+| --- | --- | --- |
+| 1. [正文 XML](#正文-xml) | 查 [1,852 篇清单](tasks.csv) 的首个空闲批次，试取 3 篇 | 核实至少一份出版社原生全文，查清其余返回状态。三篇均被拒就暂停正文批量请求 |
+| 2. [表格 v2](#表格-v2) | 对本次可交付的每份 XML 自动转换，抽查首张有数据的表 | 首次转换和回查相符再继续。没有结构化表就保留状态，换下一篇有表的全文验证 |
+| 3. [补充材料 SI](#补充材料-si) | 先试取指定的 Excel，单独验证目录和对象 | 厦大接口试通后再查 [1,691 篇清单](si/tasks.csv)。只拿到公开链接的文件不能证明接口可用 |
+| 4. [交付](#交付与签收) | 私有 ZIP 传[厦大 XML 收件夹](https://drive.google.com/drive/folders/102yERMupPQbJUm9s0uKYEcH4vVuqZ87O)，公开 CSV 提交 PR | 确认上传、PR、签收各自的状态，交接未尝试和需重试编号 |
 
-**补充材料 SI**　[1,691 篇 DOI 清单](si/tasks.csv)，共 34 批。先用已知有 Excel 附件的论文 `CA001384`（DOI `10.1016/j.fcr.2017.11.011`）试取，分别记录能否列出目录、能否下载原件。[SI 试取与交付步骤](#补充材料-si)
+只处理本人获准获取、处理和交付的内容。**仓库公开**。原文、PDF、附件、表值、正文段落、HTML、日志、ZIP、密钥、账号和下载链接都留在仓库外。受限原件记为 `local_only`，按许可保存在原位置。不要把原文或表格发给模型。v2 在本地运行，模型 API 费用为零。出版社接口的访问权限和限额需单独确认。
 
-**交付位置**　两项任务都把允许交付的原件连同对应回执按批打成 ZIP，上传到[厦大 XML 收件夹（Google Drive）](https://drive.google.com/drive/folders/102yERMupPQbJUm9s0uKYEcH4vVuqZ87O)。请使用收到共享邀请的 Google 账号。正文回执用 [receipt.py](receipt.py) 生成，提交到 `collaboration/xmu-xml/results/`。附件回执按 [SI 模板](si/receipt-template.csv) 填写，提交到 `collaboration/xmu-xml/si/results/`。没有可交付原件时只交回执。两类回执都用 Pull Request（PR）提交到本仓库的 `main`。
+## 准备与认领
 
-## 给接手的 Codex
-
-> 请先读完本页，查看仓库的 Issues、已合并的回执和待合并的 PR，避免重复工作。分别完成正文 3 篇试取和 SI 已知 Excel 试取，说明各自成功或受阻的环节。需要账号登录时请我本人处理。每项试取核实后再继续处理对应批次，按本页格式交付原件和回执。
-
-请使用本人获准使用的厦大机构和出版商渠道。新电脑可用以下命令一次取得两份清单、回执工具和模板。下面的本地命令以 `collaboration/xmu-xml/` 为工作目录，XML 回执工具仅需 Python 3.9 或以上版本。
+新电脑需要 Git 和 Python 3.11 以上。下面是唯一一次从仓库外开始的操作。已有仓库时先确保工作区干净，切到 `main` 并运行 `git pull --ff-only`。如果当前有未提交的工作，另建干净副本。
 
 ```sh
 git clone https://github.com/Hazard-cn/CA_meta_analysis.git
 cd CA_meta_analysis/collaboration/xmu-xml
+python -m venv .venv
 ```
+
+Windows PowerShell 用 `.\.venv\Scripts\Activate.ps1` 激活，macOS 或 Linux 可用 `python3` 创建，再执行 `source .venv/bin/activate`。**后续命令都在 `collaboration/xmu-xml/` 运行**。只安装本页依赖。已有同篇 PDF 并要定位表格时，另装 `python -m pip install PyMuPDF fonttools`。
+
+```sh
+python -m pip install -r requirements.txt
+python -B -X utf8 handoff.py doctor
+python -B -X utf8 -m unittest -v test_handoff
+python -B -X utf8 handoff.py todo B001 --limit 3
+python -B -X utf8 handoff.py todo SI-PILOT
+```
+
+先确认 `doctor` 是否显示 `XML v2 READY`。若显示 `PENDING`，仅做正文和 SI 试取并保存原件。`make` 仍可生成正文回执，表格任务标记待办，跳过的测试不算通过。更新到含 v2 的 `main` 后，在有原件和对应正文回执的分支补跑 `python -B -X utf8 handoff.py convert B001-2026-12-11-01`，不用重复下载。若已交过原件，另用干净的同名私有目录复核，避免覆盖旧 ZIP。
+
+自检使用临时合成样例，不请求论文、不生成真实回执。先看[认领记录](https://github.com/Hazard-cn/CA_meta_analysis/issues)和[待合并 PR](https://github.com/Hazard-cn/CA_meta_analysis/pulls)。`todo` 只排除本地已有回执的编号，包括曾失败的编号。它无法查看线上认领，也不判定是否已签收。换批时替换命令中的批号。续做失败项先查上次回执和原 Issue，在同一 Issue 标出重试编号。
+
+在首个空闲批次建 Issue，标题形如 `[XMU XML] B001`、`[XMU SI] SI-PILOT` 或 `[XMU SI] SI001`。填上实际范围，避免重复。表格沿用正文编号，不再认领。每次从最新 `main` 开独立分支，如 `git switch -c xmu/b001-20261211-01`。正文和对应表格共用一个 PR，SI 另开。
+
+**目录规则**　将 `xmu-private` 放在仓库的同级目录。每次在下面新建 `批号-YYYY-MM-DD-序号` 目录。示例为 `../../../xmu-private/B001-2026-12-11-01/`，使用实际批号和日期。试取也交回执。续做同批同日从 `02` 递增，只放本次尝试。不要覆盖旧回执或已有输出。
 
 ## 正文 XML
 
-2026 年 12 月 11 日的原始清单有 2,758 篇。前一轮取得出版社全文 905 篇，另有 1 篇只返回撤回通知，其余 1,852 篇当时返回 HTTP 403。本目录逐一与这 1,852 篇的开放渠道复查清单核对。部分论文已有从 PDF 转出的 XML 或作者稿，仍缺出版社原生 XML。厦大实际可取得的篇数以逐篇结果为准。
+[正文清单](tasks.csv)冻结于 2026 年 12 月 11 日。原有 2,758 篇中已取 905 份全文，另有 1 份撤回通知。这里只补当时返回 403 的 1,852 篇。B001 至 B038 每批最多 50 篇。排在前面的 621 篇 `priority=tables` 含 PDF 难还原的表。**无需重跑已有 905 篇。**
 
-每行是一篇，`paper_id` 是固定文件名，`doi` 是主 DOI。三行另有 `alternate_doi`，来自之前的补查记录，只在同一行内尝试，须核对题名、期刊和年份。题名取自索引，14 行另附 `project_title_to_compare`，请同时核对原清单题名。有差异且身份不确定时记为 `needs_review`。
+逐行读 `paper_id`、`doi`、题名、期刊和年份。有 `project_title_to_compare` 时同时核对两种题名。有 `alternate_doi` 时只在本行尝试，不能据编号推定同一论文。按本人获准的出版社渠道取全文。Elsevier 试取请求如下，`{doi}` 替换为该行 DOI。密钥仅从本机安全配置读取，不写入网址、命令记录、终端输出和回执。
 
-先做 `priority=tables` 的 621 篇，这些论文各有至少一张结构难以从 PDF 还原的表。其余 1,231 篇排在后面。按此顺序分成 B001 至 B038，每批最多 50 篇，最后一批 2 篇。认领时在[仓库 Issues](https://github.com/Hazard-cn/CA_meta_analysis/issues) 查批号，再查已合并的 `results/` 回执和[尚未合并的 PR](https://github.com/Hazard-cn/CA_meta_analysis/pulls)。为首个空闲批次建一个标题为 `[XMU XML] B001` 的 Issue，替换实际批号。接续已有批次时在原 Issue 留言，写明所接的编号范围。跳过已交付或他人正在处理的编号；重试失败项时引用上次回执。
-
-### 怎样下载和判断
-
-用清单 DOI 打开出版记录，先核对题名、期刊和年份。持有相应权限时，可用 Elsevier Article Retrieval API 的 `GET /content/article/doi/{doi}`，指定 `view=FULL` 和请求头 `Accept: text/xml`。API 密钥只在本人设备配置。具体文章与返回格式受机构和 API 权限限制。若试取全部被拒，先核实本机是否已获准使用该接口，再决定是否继续该批。遇到限流按服务返回的等待时间暂停。[接口说明](https://dev.elsevier.com/documentation/ArticleRetrievalAPI.wadl) · [权限和错误说明](https://dev.elsevier.com/tecdoc_article_access.html)
-
-原文件按 `<paper_id>.xml` 命名，保留收到的原始字节、字符编码、表格和脚注，不转存、不重新排版。打开文件核对文章自身元数据的 DOI、题名和实际研究正文，尤其留意勘误、撤回通知和只有摘要的响应。表格不是每篇必有。HTTP 200、参考文献里的 DOI、PDF 转出的 GROBID/TEI、补充附件或网页另存为 XML 都不能单独作为成功依据。
-
-### 每批交什么
-
-**在仓库外准备原件。** 为本次交付建立独立目录，例如与仓库同级的 `xmu-private/B001/`。将已核对且许可允许向项目接收人交付的 `<paper_id>.xml` 放在目录顶层。若授权仅限本机或校内使用，原件保留在获准的位置，回执记为 `local_only`。
-
-**公开交一张回执。** 有合格原件的记录由 [receipt.py](receipt.py) 生成。`structured_xml` 表示原生 XML 有正文段落，`text_xml` 表示仅有连续的纯文本正文。两者都要先人工或逐篇对照核实文件身份和全文范围；工具只检查可识别的格式和文件一致性。程序可识别 Elsevier 全文响应和常见 JATS。遇到其他合法格式时，先记 `needs_review` 并交负责人复核。
-
-其余**实际尝试过**的论文在私有批次目录建 `outcomes.csv`，UTF-8，表头固定为 `paper_id,status`。每行填清单中的真实编号和一个状态。无全文权限填 `no_access`，确认只有摘要、PDF 或其他替代格式填 `no_xml`，限流、超时或临时故障填 `retry`，身份或正文待核填 `needs_review`，交付受限填 `local_only`。同一篇在同一回执只列一次。未尝试的行留在任务清单即可。
-
-在本目录运行以下命令。示例中的批号和日期换成实际值，同批同日第二次提交使用 `02`。每个回执使用独立的私有批次目录，只包含该次尝试。程序会创建 `results/`，并拒绝覆盖已有回执。
-
-```sh
-python receipt.py make ../../../xmu-private/B001 results/B001-2026-12-11-01.csv
-python receipt.py check results/B001-2026-12-11-01.csv --xml-dir ../../../xmu-private/B001
+```http
+GET https://api.elsevier.com/content/article/doi/{doi}?view=FULL
+Accept: text/xml
+X-ELS-APIKey: <本机配置>
 ```
 
-回执列依次为 `paper_id,doi,status,returned_doi,bytes,sha256`。成功行记录 XML 自报的 DOI、原文件字节数和 SHA-256；其他行的后三列留空。部分完成也可提交，检查输出中的分母是整批篇数。没有可交付的原件时，直接提交回执 CSV，无需创建空 ZIP。
+检查文章元数据中的 DOI、题名、期刊、年份和研究正文。排除摘要、登录页、撤回通知、勘误、参考文献里的 DOI、PDF 转出的 TEI 和网页另存的 XML。HTTP 200 仍需验内容。403 记录权限问题，429 按返回的等待时间暂停。[正文接口](https://dev.elsevier.com/documentation/ArticleRetrievalAPI.wadl) · [访问说明](https://dev.elsevier.com/tecdoc_article_access.html)
 
-### 将 ZIP 上传到 Google Drive
+把核对过且可交付的原始字节保存为本次目录顶层的 `<paper_id>.xml`，不改编码和排版。[回执工具](receipt.py)识别 Elsevier 或 JATS，区分有段落的 `structured_xml` 和纯文本正文 `text_xml`。表格缺失不影响全文判定。若需 PDF 定位，将已有、允许在本机使用的同篇 PDF 放在本次目录的 `pdf/<paper_id>.pdf`。没有 PDF 也能转换。
 
-回执检查通过后，把本次成功行对应的所有 `<paper_id>.xml` 和刚生成的回执 CSV 放在 ZIP 顶层。ZIP 与回执使用相同的文件名主干，例如 `B001-2026-12-11-01.zip` 和 `B001-2026-12-11-01.csv`。用于生成回执的 `outcomes.csv` 留在本机。
+其他实际尝试过的编号写入同目录的 UTF-8 `outcomes.csv`，只用表头 `paper_id,status`。无权限填 `no_access`，仅有摘要、PDF 等填 `no_xml`，临时故障填 `retry`，身份、格式或正文待核填 `needs_review`，限制交付填 `local_only`。这些行对应的文件不要放进批次目录。同一编号不能同时交 XML 和失败行。未尝试的不填。全部成功时省略此文件。
 
-打开[厦大 XML 收件](https://drive.google.com/drive/folders/102yERMupPQbJUm9s0uKYEcH4vVuqZ87O)，用已获授权的账号将 ZIP 上传到文件夹顶层。等上传完成，确认文件夹里显示的包名和大小与本地一致。若提示需要访问权限，先核对登录账号；仍无法上传时保留本地 ZIP，在 PR 写明“待上传”。补交时沿用对应的回执和包名，新一次尝试则使用新序号。
+## 表格 v2
 
-### 将 CSV 提交到 GitHub 并签收
-
-在最新 `main` 上为本次回执建分支，再运行上面的生成与核验命令。有仓库写权限时，在本目录执行：
+准备好本次原件和失败记录后运行一次。下方批号是示例，后续所有命令保持同一个实际名称。
 
 ```sh
-git switch main
-git pull --ff-only
-git switch -c xmu/b001-20261211-01
-# 在这里生成并检查本次回执
-git add -- results/B001-2026-12-11-01.csv
-git diff --cached --stat
-git commit -m "Add XMU XML receipt for B001 attempt 01"
-git push -u origin HEAD
+python -B -X utf8 handoff.py make B001-2026-12-11-01
+python -B -X utf8 handoff.py check B001-2026-12-11-01
 ```
 
-在 GitHub 开 Pull Request，目标选 `Hazard-cn/CA_meta_analysis` 的 `main`。无直接推送权限时，在自己的 Fork 中按相同步骤提交分支，再向原仓库开 PR。正文 XML 的 PR 只提交 `collaboration/xmu-xml/results/` 下的本次回执 CSV。正文注明批号、认领 Issue、实际尝试篇数和各状态篇数。有原件时写明 ZIP 文件名和上传状态；没有可交付原件时注明“仅交回执”。XML、ZIP、单个文件的下载链接及私人账号信息均不写入公开仓库或 PR。
+[批次工具](handoff.py)按任务清单和 XML 元数据核实 DOI、字节数和 SHA-256，调用仓库根目录的 `field_extract/xml_bundle.py`。公开的 `results/<批次名>.csv` 每篇尝试一行。有可交付 XML 时，另生成 `tables/results/<批次名>.csv`，按 `paper_id` 和 XML 指纹逐一关联，记录表数、原格数、来源记录数、段落数、待核条数和 PDF 定位情况。全批无原件则只交正文 CSV。
 
-负责人收到原件后，在本目录对解包后的文件运行上面的 `check --xml-dir`。仅审核公开回执时可省略 `--xml-dir`，这只检查回执格式。成功行的文件集合、DOI、字节数和 SHA-256 全部匹配，且抽核题名及正文无误后，在 PR 回记实际收到的篇数。回执提交、原件签收分别记录。未尝试或待重试的编号留在认领 Issue，下一次用新的回执文件续交。
+**先验一篇。** 首次找到带数值的表，先按原表记下表号、处理、年份、土层、时点、列名和误差说明，再打开私有批次下 `tables/<paper_id>/review.html`，按行列回查一个数值格及其原格 ID。有 ± 或显著性字母时一并核对。把已查范围、结果、耗时和遗留问题记在私有目录，不在公开 PR 写原值。若错行、串列或指纹不一致，保留原件，暂停受影响的步骤，给出编号、表号和复核原因。后续返工只重做相关编号，用新序号保留旧结果。
+
+| 私有文件或状态 | 如何处理 |
+| --- | --- |
+| `manifest.json`、`tables.jsonl` | 文件指纹、原表和原格。原件、转换目录和回执三者保持同一编号 |
+| `values.jsonl`、`values.csv`、`paragraphs.jsonl` | 来源记录含描述格、代码和数字。用 `source_cell_id` 回查原格，继承信息只采用 `accepted=true` 的证据。保留单位冲突、空值、真实零值和未知误差类型 |
+| `review_queue.csv`、`pdf_locations.json` | 后者仅在使用 PDF 并生成定位报告时存在。页码从 1 起。仅 `located` 可用作整表定位，特殊字体、跨页和不确定项保留待核 |
+| `structured`、`mixed` | 全部或部分表有结构化网格。`mixed` 同时检查图片表、网格冲突和无网格项 |
+| `unstructured`、`no_tables` | 识别到表但没有可用网格，或未识别到表。保留记录，不能填零产量或判定文章无研究数据 |
+| `failed`、PDF 的 `error` | 查看私有 `tables/errors.json`。转换失败单列，其他论文继续。PDF 出错会重试纯 XML。缺 PDF 为 `absent`，身份未确认时为 `unverified` |
+
+五篇旧样本同口径测试中，440 个目标格均可唯一定位，单位严格一致 390/431，整表 PDF 定位 23/24。新文章仍需抽核。这里到原格和来源证据为止，不推断处理对照、独立重复数或实验设计，不生成分析观测，不修改五张核心表，不运行估计。
 
 ## 补充材料 SI
 
-### 第一步：用一份已知 Excel 验证厦大权限
-
-测试论文为 `CA001384`，项目编号 `S66bb539d4a0e193c`，DOI 为 `10.1016/j.fcr.2017.11.011`。在可识别厦大身份的网络环境下，用自己的 Key 通过请求头 `X-ELS-APIKey` 请求以下目录。不要把密钥写进仓库、回执或网址。
+**先做 SI-PILOT。** 试取 `CA001384`，回执的 `paper_id` 用 `S66bb539d4a0e193c`，DOI 用 `10.1016/j.fcr.2017.11.011`。在厦大授权环境，用本人的 Key 发以下请求。从目录里找 `mmc1.xlsx`，再按该对象的出版社链接下载。分别记录目录和对象的实际 HTTP 状态，只向受信的出版社 API 使用密钥。打开 Excel 核实内容。
 
 ```http
 GET https://api.elsevier.com/content/object/doi/10.1016/j.fcr.2017.11.011?view=META
+X-ELS-APIKey: <本机配置>
 ```
 
-在目录中找到 `mmc1.xlsx` 后，沿该条目返回的对象链接取实际 Excel 文件。核对文件能作为工作簿打开，并记录**目录和附件各自的 HTTP 状态**。项目已有原件名为 `1-s2.0-S0378429017312601-mmc1.xlsx`，共 **165872 字节**，SHA-256 为 `591680823bc0f8157898a76557165b09305ab6ddaa89f6eb4f89bb55b8801147`。目录可列、对象可取且指纹一致时，提交一张 `SI-PILOT` 回执即可，已有原件无需重复上传。若文件可读但指纹不同，记为 `needs_review`，保留版本差异供复核。
+已知原件为 `1-s2.0-S0378429017312601-mmc1.xlsx`，165872 字节，SHA-256 为 `591680823bc0f8157898a76557165b09305ab6ddaa89f6eb4f89bb55b8801147`。目录可读、对象可取且指纹一致后再批量查附件。已知文件无需重传。若公开链接可取而目录拒绝，分两行记录，仍须核实 API 权限。指纹不同记 `needs_review`，保留版本。可另用 `CA001290`（`10.1016/j.apsoil.2016.01.017`）对照，旧目录有两个 PDF 和一个 Excel。[附件接口](https://dev.elsevier.com/documentation/ObjectRetrievalAPI.wadl) · [权限设置](https://dev.elsevier.com/api_key_settings.html) · [厦大说明](https://library.xmu.edu.cn/info/5231/13543062.htm)
 
-这篇在人大查附件目录曾返回 403，但出版社公开链接能下载该 Excel。只从公开链接下载成功，应注明 `publisher_public`，厦大目录权限仍待验证。另一篇 `CA001290`（DOI `10.1016/j.apsoil.2016.01.017`）此前用人大 Key 列出了两个 PDF 和一个 Excel，取回的 Excel 与本地原件指纹一致，可供排查流程时对照。厦大试取成功只确认该篇本次请求。若试取未通过，先交试取回执并核对机构/API 授权，等查明情况再启动批量请求。[Elsevier 对象接口](https://dev.elsevier.com/documentation/ObjectRetrievalAPI.wadl) · [API 授权说明](https://dev.elsevier.com/api_key_settings.html) · [厦大 ScienceDirect 说明](https://library.xmu.edu.cn/info/5231/13543062.htm)
+**再做 SI001 至 SI034。** 运行 `python -B -X utf8 handoff.py todo SI001`。按清单先查有具体补表号的 8 篇，再查有补充材料章节的 26 篇。清单已排除此前目录可读的论文和已有实质附件的 161 篇。仅存共享声明的 10 篇仍需查。每篇先核对 DOI 和题名，再查目录中所有研究附件，保留原始文件名和字节，逐件打开核实。完整目录中只有标识、排版图片或共享声明时才填 `no_research_si`。外部受限仓储按其授权流程处理。
 
-### 第二步：按批查缺少研究附件的论文
+**填回执。** 复制 [SI 模板](si/receipt-template.csv) 到仓库外的本次目录，命名为 `receipt.csv`。例如 `../../../xmu-private/SI-PILOT-2026-12-11-01/receipt.csv`。一项研究附件一行，未取到也为实际尝试的论文留行。多附件按 `paper_id` 去重统计篇数。填清单编号和 DOI，`catalog_http`、`object_http` 分开记录，未请求或无响应的留空。`route` 用 `elsevier_api` 或 `publisher_public`。`object_ref` 仅填安全的对象标识，不放网址或参数。
 
-2026 年 12 月 11 日的全库清单共 2,758 篇。以**附件目录 HTTP 403**为筛选条件得 1,852 篇，逐篇对照归档文件后排除已有实质附件的 161 篇，留下 **1,691 篇**。本清单按发布时的归档状态冻结，已排除刚补到 Word 附件的 DOI `10.1016/j.still.2019.05.006`。其中 10 篇仅存数据共享声明，仍须查找研究附件。人大已有可读附件目录的论文全部排除，包括此前核查过的 626 篇。这 626 篇中已定位可读的 KML 坐标文件由原任务处理。试取论文也单独登记。外部仓储的受限数据沿仓储自己的申请流程处理。
+成功行填 `filename`，将文件放进本次目录的 `<paper_id>/<filename>`。同篇有同名文件时分别放 `<paper_id>/<object_ref>/<filename>`。`bytes,sha256` 留空由程序计算，已有值会核验。试取一致用 `pilot_match`，正式可交付用 `downloaded`。其他状态最后三列全空，按实际填写 `no_research_si`、`no_access`、`retry`、`needs_review` 或 `local_only`。试取目录被拒与具体附件被拒分开报告。
 
-清单一行一篇，按 `SI001` 至 `SI034` 分批，每批最多 50 篇。优先查原文提到具体补表号的 8 篇，再查出现补充材料章节的 26 篇；`未标注` 表示原文提示清单没有该标记。开始前在[仓库 Issues](https://github.com/Hazard-cn/CA_meta_analysis/issues) 和[现有 PR](https://github.com/Hazard-cn/CA_meta_analysis/pulls) 搜索批号，用 `[XMU SI] SI001` 这样的标题认领。接续同批时先查已经提交的 SI 回执。
+```sh
+python -B -X utf8 handoff.py make SI-PILOT-2026-12-11-01
+python -B -X utf8 handoff.py check SI-PILOT-2026-12-11-01
+```
 
-每篇先按 DOI 查 `view=META`，核实题名或文章标识，再按目录逐项取研究附件。保留作者或出版社提供的原始文件名和字节，包括 Excel、CSV、Word、PDF、ZIP 等。确认文件格式和实际内容，例如 Excel 应能打开，PDF 应以 PDF 阅读器打开。登录页面、错误响应和只有元数据的响应不能记为原件。目录完整且仅有期刊标识、排版图片或共享声明时，记为未列研究附件。目录被拒、附件下载被拒和暂时限流分别记录。原文或出版社给出了明确公开链接时可另行尝试，保留实际取得途径。429 或临时故障按服务提示稍后重试。
+正式批次将上面的名称换成如 `SI001-2026-12-11-01`。生成的唯一公开文件是 `si/results/<批次名>.csv`。
 
-### 第三步：交 SI 原件和回执
+## 交付与签收
 
-**回执。** 复制[SI 回执模板](si/receipt-template.csv)，按 UTF-8 CSV 填写。每个研究附件一行，同篇有多个附件就重复填写 `paper_id` 和 DOI。没有取得附件也要为实际尝试的论文留行。按论文计数时按 `paper_id` 去重。只交实际尝试过的行。
+**私有交付。** 仅在确认允许交付原文和转换内容后运行第一条。若只允许交付 XML 原件和回执，去掉 `--include-tables`，转换目录留在获准位置。第二条适用于正式 SI 批次。仅运行对应的一条。没有新原件时只交回执，跳过打包。
 
-回执前两列使用清单中的 `paper_id,doi`。在 `catalog_http,object_http` 中分别填两次实际响应码，未请求或未收到响应时留空。`route` 填 `elsevier_api` 或 `publisher_public`，按实际尝试分行。`object_ref` 填目录给出的对象标识（如有）。取到并允许交付的文件填 `filename,bytes,sha256`，指纹为原始文件的 64 位小写十六进制 SHA-256。试取文件匹配时也填这三列。
+```sh
+python -B -X utf8 handoff.py pack B001-2026-12-11-01 --include-tables
+python -B -X utf8 handoff.py pack SI001-2026-12-11-01
+```
 
-| status | 填写条件 |
-| --- | --- |
-| `pilot_match` | 试取附件与已知指纹一致。结合目录状态与实际途径判断权限。 |
-| `downloaded` | 取得研究附件原件，已核对格式且允许向项目交付。 |
-| `no_research_si` | 已完整读取出版社目录，未列研究附件。 |
-| `no_access` | 目录或具体对象被拒，保留对应 HTTP 状态。 |
-| `retry` | 限流、超时或服务临时异常，仍待重试。 |
-| `needs_review` | 对象缺失、身份或格式可疑、目录不完整，或版本待核。 |
-| `local_only` | 原件访问或交付受限，只在许可允许的位置保留。 |
+程序只选回执对应的原件、CSV 及可选的 v2 文件，核对文件集合和 SHA-256 后在本次私有目录生成同名 ZIP。不要整目录压缩。用获邀账号上传到[厦大 XML 收件夹](https://drive.google.com/drive/folders/102yERMupPQbJUm9s0uKYEcH4vVuqZ87O)顶层，核对名称和字节数。若无权限，保留 ZIP，在 PR 标记待上传。已上传的包不重复上传。
 
-**上传原件。** 把同次交付的 `downloaded` 文件按 `<paper_id>/<原文件名>` 存放，连同顶层回执 CSV 打成同名 ZIP，例如 `SI001-2026-12-11-01.zip`。若同一论文有同名的不同对象，在文件名前增加一层对象标识目录，避免覆盖。只包含许可允许向项目负责人交付的原件。将 ZIP 上传至[厦大 XML 收件](https://drive.google.com/drive/folders/102yERMupPQbJUm9s0uKYEcH4vVuqZ87O)，等上传完成后核对包名和大小。没有需交付的新原件时只交回执。
+**公开回执。** 只暂存命令打印的本次 CSV。以下示例为有原件的正文批次，无 XML 时去掉第二个路径。SI 分支只用 `git add -- si/results/实际批次名.csv`。逐行检查暂存差异，发现原文、私人信息或无关改动就停下排查。
 
-**提交 GitHub。** 将同一份 CSV 放入`collaboration/xmu-xml/si/results/`（首次提交时创建）。批次回执形如 `si/results/SI001-2026-12-11-01.csv`，试取回执形如 `si/results/SI-PILOT-2026-12-11-01.csv`。日期用实际日期，同批同日下一次提交将序号加一。从 `collaboration/xmu-xml/` 提交 SI 批次回执时，例如运行 `git add -- si/results/SI001-2026-12-11-01.csv`。用独立分支向 `main` 开 PR，写明认领 Issue、实际尝试论文数、取得附件数、ZIP 名称和上传状态。PR 中只提交 SI 回执；[receipt.py](receipt.py) 仅校验正文 XML。负责人按 CSV 复核包内文件数、字节数和 SHA-256，并在 PR 确认签收。[分支与 PR 操作示例](#将-csv-提交到-github-并签收)
+```sh
+git add -- results/B001-2026-12-11-01.csv tables/results/B001-2026-12-11-01.csv
+git diff --cached --name-only
+git diff --cached
+git commit -m "Add B001 XML and v2 receipts for attempt 01"
+git push -u origin HEAD
+```
+
+向 [Hazard-cn/CA_meta_analysis 的 main](https://github.com/Hazard-cn/CA_meta_analysis/compare) 开 PR，无写权限时从自己的 Fork 发起。PR 和给同学的进度说明写清批号、Issue、尝试篇数、各状态篇数、表格或附件数、抽核范围、未完成项、ZIP 名称、是否含转换目录、上传状态。SI 另报目录与对象是否分别成功。不要在 PR 放下载链接。未全部完成时保持认领记录开放。
+
+**负责人签收。** 在包含该 PR 回执的分支，运行下方命令复验实际下载包。按实际文件改名，不含转换目录时去掉最后的选项，SI 用对应批次名。省略 `--zip` 只检查公开 CSV。复核通过后再按原文抽查题名、正文、表格或附件，在 PR 写明实际收到的数量和仍待核部分。自动校验通过不能替代原文审核。
+
+```sh
+python -B -X utf8 handoff.py check B001-2026-12-11-01 --zip ../../../xmu-private/B001-2026-12-11-01/B001-2026-12-11-01.zip --include-tables
+```

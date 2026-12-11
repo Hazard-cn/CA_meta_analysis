@@ -1,0 +1,196 @@
+"""Offline XMU workflow tests. All inputs and outputs live in temporary directories."""
+from contextlib import redirect_stdout
+import csv
+import io
+from pathlib import Path
+import shutil
+import tempfile
+import unittest
+from unittest.mock import patch
+import zipfile
+
+import handoff as h
+
+BATCH = "B001-2026-12-11-01"
+SI_NAME = "SI001-2026-12-11-01"
+PILOT_NAME = "SI-PILOT-2026-12-11-01"
+GRID = """<table-wrap id="t1"><label>Table 1</label><table>
+<thead><tr><th>Treatment</th><th>Yield (kg)</th></tr></thead>
+<tbody><tr><td>NT</td><td>7.6 &#177; 0.8</td></tr></tbody></table></table-wrap>"""
+IMAGE = '<table-wrap id="t2"><label>Table 2</label><graphic href="img.png"/></table-wrap>'
+
+
+class Handoff(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        root = Path(tmp.name)
+        self.site = root / "repo/collaboration/xmu-xml"
+        (self.site / "si").mkdir(parents=True)
+        for name in ("tasks.csv", "si/tasks.csv", "si/receipt-template.csv"):
+            shutil.copyfile(h.HERE / name, self.site / name)
+        for obj, key, val in [(h, "HERE", self.site), (h.xml, "HERE", self.site),
+                              (h, "PRIVATE", root / "private")]:
+            mock = patch.object(obj, key, val)
+            mock.start()
+            self.addCleanup(mock.stop)
+        self.private = h.PRIVATE / BATCH
+        self.private.mkdir(parents=True)
+        self.tasks = list(h.queue("B001").values())
+        self.pid = self.tasks[0]["paper_id"]
+        self.quiet = redirect_stdout(io.StringIO())
+        self.quiet.__enter__()
+        self.addCleanup(self.quiet.__exit__, None, None, None)
+
+    def article(self, index=0, body=GRID, doi=None):
+        task = self.tasks[index]
+        path = self.private / (task["paper_id"] + ".xml")
+        path.write_text(f"""<article><front><article-meta>
+            <article-id pub-id-type="doi">{doi or task['doi']}</article-id>
+            <title-group><article-title>Test article</article-title></title-group>
+            </article-meta></front><body><p>Study paragraph</p>{body}</body></article>""", encoding="utf8")
+        return path
+
+    @unittest.skipUnless(h.ready(), "v2 source pending")
+    def test_end_to_end(self):
+        self.article()
+        self.article(1, IMAGE)
+        self.article(2, "")
+        self.article(3, GRID + IMAGE)
+        (self.private / "outcomes.csv").write_text(
+            "paper_id,status\n" + self.tasks[4]["paper_id"] + ",no_access\n", encoding="utf8")
+        (self.private / "private.env").write_text("ignored", encoding="utf8")
+        h.make(BATCH, self.private)
+        checked = h.check(BATCH)
+        files, tables, _ = checked
+        self.assertEqual(len(files), 4)
+        self.assertCountEqual([r["status"] for r in tables], ["structured", "unstructured", "no_tables", "mixed"])
+        h.pack(BATCH, self.private, checked, True)
+        archive = self.private / (BATCH + ".zip")
+        h.verify(archive, BATCH, checked, True)
+        with zipfile.ZipFile(archive) as z:
+            self.assertIn(f"tables/{self.pid}/review.html", z.namelist())
+            self.assertIn(self.pid + ".xml", z.namelist())
+            self.assertFalse({"outcomes.csv", "private.env"}.intersection(z.namelist()))
+        with self.assertRaises(ValueError):
+            h.make(BATCH, self.private)
+        with self.assertRaises(ValueError):
+            h.pack(BATCH, self.private, checked, True)
+        with zipfile.ZipFile(archive, "a") as z:
+            z.writestr("extra.xml", "")
+        with self.assertRaises(ValueError):
+            h.verify(archive, BATCH, checked, True)
+
+    @unittest.skipUnless(h.ready(), "v2 source pending")
+    def test_xml_only_and_pdf_fallback(self):
+        self.article()
+        (self.private / "pdf").mkdir()
+        (self.private / "pdf" / (self.pid + ".pdf")).write_bytes(b"invalid")
+        h.make(BATCH, self.private)
+        checked = h.check(BATCH)
+        self.assertEqual(checked[1][0]["pdf_status"], "error")
+        h.pack(BATCH, self.private, checked, False)
+        with zipfile.ZipFile(self.private / (BATCH + ".zip")) as z:
+            self.assertCountEqual(z.namelist(), [self.pid + ".xml", BATCH + ".csv", "tables/" + BATCH + ".csv"])
+
+    def test_pending_then_convert(self):
+        self.article()
+        with patch("handoff.ready", return_value=False):
+            h.make(BATCH, self.private)
+            checked = h.check(BATCH)
+            self.assertEqual(checked[1], [])
+            with self.assertRaises(ValueError):
+                h.pack(BATCH, self.private, checked, True)
+            h.pack(BATCH, self.private, checked, False)
+            with self.assertRaises(ValueError):
+                h.convert(BATCH, self.private)
+        if h.ready():
+            h.convert(BATCH, self.private)
+            self.assertEqual(h.check(BATCH)[1][0]["status"], "structured")
+
+    def test_reject_wrong_doi_and_bad_attempt(self):
+        self.article(doi="10.1234/not.this.doi")
+        with self.assertRaises(ValueError):
+            h.make(BATCH, self.private)
+        for name in ("../" + BATCH, "B001-2026-02-31-01", "SI001-2026-12-11-00"):
+            with self.assertRaises(ValueError):
+                h.attempt(name)
+
+    def test_declined_and_deferred(self):
+        (self.private / "outcomes.csv").write_text(
+            f"paper_id,status\n{self.pid},local_only\n", encoding="utf8")
+        h.make(BATCH, self.private)
+        checked = h.check(BATCH)
+        h.pack(BATCH, self.private, checked, False)
+        self.assertFalse(list(self.private.glob("*.zip")))
+        self.assertFalse(h.paths(BATCH)[1].exists())
+        out = io.StringIO()
+        with redirect_stdout(out):
+            h.todo("B001", 1)
+        self.assertNotIn(self.pid, out.getvalue())
+        self.assertIn(self.tasks[1]["paper_id"], out.getvalue())
+
+    @unittest.skipUnless(h.ready(), "v2 source pending")
+    def test_changed_article_or_table_blocks_pack(self):
+        path = self.article()
+        h.make(BATCH, self.private)
+        checked = h.check(BATCH)
+        (self.private / "tables" / self.pid / "values.csv").write_bytes(b"changed")
+        with self.assertRaises(ValueError):
+            h.pack(BATCH, self.private, checked, True)
+        path.write_bytes(b"changed")
+        with self.assertRaises(ValueError):
+            h.pack(BATCH, self.private, checked, False)
+        self.assertFalse(list(self.private.glob("*.zip")))
+
+    @unittest.skipUnless(h.ready(), "v2 source pending")
+    def test_no_missing_or_forged_conversion_rows(self):
+        self.article()
+        h.make(BATCH, self.private)
+        files, tables, _ = h.check(BATCH)
+        for changed in ([], tables * 2, [tables[0] | {"source_sha256": "a" * 64}],
+                        [tables[0] | {"tables": "66"}], [tables[0] | {"pdf_located": "1"}]):
+            with self.assertRaises(ValueError):
+                h.validate_tables(changed, list(files.values()))
+
+    @unittest.skipUnless(h.ready(), "v2 source pending")
+    def test_failed_conversion_is_explicit(self):
+        self.article()
+        with patch("field_extract.xml_bundle.build_bundle", side_effect=ValueError("private detail")):
+            h.make(BATCH, self.private)
+        checked = h.check(BATCH)
+        self.assertEqual(checked[1][0]["status"], "failed")
+        self.assertNotIn("private detail", str(checked))
+        h.pack(BATCH, self.private, checked, True)
+        with zipfile.ZipFile(self.private / (BATCH + ".zip")) as z:
+            self.assertNotIn("tables/errors.json", z.namelist())
+
+    def test_si_and_pilot(self):
+        with (self.site / "si/receipt-template.csv").open(encoding="utf-8-sig") as f:
+            self.assertEqual(next(csv.reader(f)), h.SI)
+        task = next(iter(h.queue("SI001").values()))
+        pid = task["paper_id"]
+        private = h.PRIVATE / SI_NAME
+        (private / pid).mkdir(parents=True)
+        (private / pid / "data.csv").write_bytes(b"column\n10\n")
+        row = dict.fromkeys(h.SI, "") | dict(paper_id=pid, doi=task["doi"], catalog_http="200",
+                   object_http="200", status="downloaded", route="elsevier_api", filename="data.csv")
+        h.write_csv(private / "receipt.csv", h.SI, [row])
+        h.make(SI_NAME, private)
+        checked = h.check(SI_NAME)
+        h.pack(SI_NAME, private, checked, False)
+        with zipfile.ZipFile(private / (SI_NAME + ".zip")) as z:
+            self.assertCountEqual(z.namelist(), [SI_NAME + ".csv", pid + "/data.csv"])
+        pilot = row | dict(paper_id=h.PILOT, doi=h.PILOT_DOI, filename="mmc1.xlsx", status="pilot_match",
+                           bytes="165872", sha256=h.PILOT_HASH)
+        self.assertEqual(h.si_files([pilot], "SI-PILOT"), {})
+        with self.assertRaises(ValueError):
+            h.si_files([pilot | {"sha256": "0" * 64}], "SI-PILOT")
+        for bad in ({"filename": "../data.csv"}, {"object_ref": "https://example.org"},
+                    {"status": "no_access"}, {"object_http": "403"}, {"doi": "10.1234/wrong"}):
+            with self.assertRaises(ValueError):
+                h.si_files([row | bad], "SI001", private)
+
+
+if __name__ == "__main__":
+    unittest.main()

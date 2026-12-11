@@ -2,11 +2,15 @@
 *
 !*/
 !/.gitignore
+!/.github/workflows/xmu-xml.yml
 !/.gitattributes
 !/README.md
 !/AGENTS.md
 !/requirements.txt
 !/field_extract/*.py
+!/table_evidence/__init__.py
+!/table_evidence/text.py
+!/table_evidence/values.py
 !/field_extract_checked/*.py
 !/field_extract_scoped/*.py
 !/field_extract_verified/*.py
@@ -52,7 +56,11 @@
 !/collaboration/xmu-xml/README.md
 !/collaboration/xmu-xml/tasks.csv
 !/collaboration/xmu-xml/receipt.py
+!/collaboration/xmu-xml/handoff.py
+!/collaboration/xmu-xml/test_handoff.py
+!/collaboration/xmu-xml/requirements.txt
 !/collaboration/xmu-xml/results/B[0-9][0-9][0-9]-[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]-[0-9][0-9].csv
+!/collaboration/xmu-xml/tables/results/B[0-9][0-9][0-9]-[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]-[0-9][0-9].csv
 
 !/collaboration/xmu-xml/si/README.md
 !/collaboration/xmu-xml/si/tasks.csv

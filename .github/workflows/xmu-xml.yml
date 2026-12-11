@@ -1,0 +1,50 @@
+name: XMU offline checks
+on:
+  push:
+    paths:
+      - "collaboration/xmu-xml/**"
+      - "field_extract/xml_*.py"
+      - "field_extract/test_xml_*.py"
+      - "table_evidence/**"
+      - ".github/workflows/xmu-xml.yml"
+  pull_request:
+    paths:
+      - "collaboration/xmu-xml/**"
+      - "field_extract/xml_*.py"
+      - "table_evidence/**"
+      - ".github/workflows/xmu-xml.yml"
+permissions:
+  contents: read
+jobs:
+  receipts:
+    runs-on: ubuntu-latest
+    timeout-minutes: 6
+    defaults:
+      run:
+        working-directory: collaboration/xmu-xml
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
+        with:
+          python-version: '3.12'
+      - name: Check installed converter and handoff using synthetic inputs
+        run: |
+          python -m pip install -r requirements.txt
+          python -B -X utf8 handoff.py doctor
+          python -B -X utf8 -m unittest -v test_handoff
+      - name: Check both DOI queues and all submitted CSV files
+        run: |
+          python -B -X utf8 - <<'PY'
+          from pathlib import Path
+          import handoff as h
+          for prefix, count, total in [('B', 38, 1852), ('SI', 34, 1691)]:
+              tasks = [r for i in range(1, count+1) for r in h.queue(f'{prefix}{i:03}').values()]
+              assert len(tasks) == len({r['paper_id'] for r in tasks}) == total
+              assert len({r['doi'].lower() for r in tasks}) == total
+          for folder in ['results', 'si/results', 'tables/results']:
+              for path in Path(folder).glob('*.csv'):
+                  _, _, csvs = h.check(path.stem)
+                  assert path.resolve() in csvs.values()
+          PY
