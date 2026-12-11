@@ -1,10 +1,10 @@
 # 厦大协作：补齐 1,852 篇论文的出版社全文 XML
 
-请用你本人获准使用的厦大图书馆或出版商渠道，按 [DOI 下载清单](tasks.csv) 获取论文原生全文 XML。GitHub 用来领任务、提交逐篇回执。允许交付的全文另行私下移交。初次接手只需要这个目录和 Python 3.9 或以上版本，无需安装项目依赖。
+请用你本人获准使用的厦大图书馆或出版商渠道，按 [DOI 下载清单](tasks.csv) 获取论文原生全文 XML。在 GitHub 认领任务，用 Pull Request（PR）提交逐篇回执 CSV。每批允许交付的 XML 原件打包后上传到 Google Drive 的[厦大 XML 收件](https://drive.google.com/drive/folders/102yERMupPQbJUm9s0uKYEcH4vVuqZ87O)。请用已获编辑权限的 Google 账号打开。初次接手只需要这个目录和 Python 3.9 或以上版本，无需安装项目依赖。
 
 **给 Codex 的第一条指令**
 
-“读取本目录的 README 和 tasks.csv。先查已有认领和回执，从第一个未认领批次选 3 篇试取。逐篇核对题名、DOI 和正文，按本目录规则生成回执，把允许交付的 XML 放在仓库外。先告诉我试取结果和需要我本人完成的登录步骤，再接着处理该批。”
+“读取本目录的 README 和 tasks.csv。先查已有认领和回执，从第一个未认领批次选 3 篇试取。逐篇核对题名、DOI 和正文，先告诉我试取结果和需要我本人完成的登录步骤，再接着处理该批。交付时用 receipt.py 生成并核验回执，把允许交付的 XML 和同一份回执打成 ZIP 上传到上面的收件夹，再向 GitHub 提交回执 CSV。”
 
 ## 从哪里开始
 
@@ -22,7 +22,7 @@
 
 ## 每批交什么
 
-**私下交原件。** 在仓库外建立独立批次目录，例如与仓库同级的 `xmu-private/B001/`。只把已核对、且许可允许向项目接收人交付的 XML 放在该目录顶层。其他文件移出这一批次目录。允许交付的原件连同本次回执放进同名 ZIP，例如 `B001-2026-12-11-01.zip`。使用与项目负责人的一对一渠道或双方已确认的限权空间发送。若授权仅限本机或校内使用，保留原件在允许的位置，回执记为 `local_only`。公开的 Issue、PR 和 Git 历史中只放任务编号、结果与回执。
+**在仓库外准备原件。** 为本次交付建立独立目录，例如与仓库同级的 `xmu-private/B001/`。将已核对且许可允许向项目接收人交付的 `<paper_id>.xml` 放在目录顶层。若授权仅限本机或校内使用，原件保留在获准的位置，回执记为 `local_only`。
 
 **公开交一张回执。** 有合格原件的记录由 [receipt.py](receipt.py) 生成。`structured_xml` 表示原生 XML 有正文段落，`text_xml` 表示仅有连续的纯文本正文。两者都要先人工或逐篇对照核实文件身份和全文范围；工具只检查可识别的格式和文件一致性。程序可识别 Elsevier 全文响应和常见 JATS。遇到其他合法格式时，先记 `needs_review` 并交负责人复核。
 
@@ -35,9 +35,15 @@ python receipt.py make ../../../xmu-private/B001 results/B001-2026-12-11-01.csv
 python receipt.py check results/B001-2026-12-11-01.csv --xml-dir ../../../xmu-private/B001
 ```
 
-回执列依次为 `paper_id,doi,status,returned_doi,bytes,sha256`。成功行记录 XML 自报的 DOI、原文件字节数和 SHA-256；其他行的后三列留空。部分完成也可提交，检查输出中的分母是整批篇数。没有成功原件时只交回执即可。
+回执列依次为 `paper_id,doi,status,returned_doi,bytes,sha256`。成功行记录 XML 自报的 DOI、原文件字节数和 SHA-256；其他行的后三列留空。部分完成也可提交，检查输出中的分母是整批篇数。没有可交付的原件时，直接提交回执 CSV，无需创建空 ZIP。
 
-## 怎样提交与验收
+## 将 ZIP 上传到 Google Drive
+
+回执检查通过后，把本次成功行对应的所有 `<paper_id>.xml` 和刚生成的回执 CSV 放在 ZIP 顶层。ZIP 与回执使用相同的文件名主干，例如 `B001-2026-12-11-01.zip` 和 `B001-2026-12-11-01.csv`。用于生成回执的 `outcomes.csv` 留在本机。
+
+打开[厦大 XML 收件](https://drive.google.com/drive/folders/102yERMupPQbJUm9s0uKYEcH4vVuqZ87O)，用已获授权的账号将 ZIP 上传到文件夹顶层。等上传完成，确认文件夹里显示的包名和大小与本地一致。若提示需要访问权限，先核对登录账号；仍无法上传时保留本地 ZIP，在 PR 写明“待上传”。补交时沿用对应的回执和包名，新一次尝试则使用新序号。
+
+## 将 CSV 提交到 GitHub 并签收
 
 在最新 `main` 上为本次回执建分支，再运行上面的生成与核验命令。有仓库写权限时，在本目录执行：
 
@@ -52,6 +58,6 @@ git commit -m "Add XMU XML receipt for B001 attempt 01"
 git push -u origin HEAD
 ```
 
-在 GitHub 开 Pull Request，目标选 `Hazard-cn/CA_meta_analysis` 的 `main`。无直接推送权限时，在自己的 Fork 中按相同步骤提交分支，再向原仓库开 PR。PR 写清批号、认领 Issue、实际尝试和各状态篇数、原件是否已私下发送。公开回执勿附原文、下载链接、网络日志、账号、密钥、Cookie 或私人联系方式。
+在 GitHub 开 Pull Request，目标选 `Hazard-cn/CA_meta_analysis` 的 `main`。无直接推送权限时，在自己的 Fork 中按相同步骤提交分支，再向原仓库开 PR。PR 只提交 `collaboration/xmu-xml/results/` 下的本次回执 CSV。正文注明批号、认领 Issue、实际尝试篇数和各状态篇数。有原件时写明 ZIP 文件名和上传状态；没有可交付原件时注明“仅交回执”。XML、ZIP、单个文件的下载链接及私人账号信息均不写入公开仓库或 PR。
 
 负责人收到原件后，在本目录对解包后的文件运行上面的 `check --xml-dir`。仅审核公开回执时可省略 `--xml-dir`，这只检查回执格式。成功行的文件集合、DOI、字节数和 SHA-256 全部匹配，且抽核题名及正文无误后，在 PR 回记实际收到的篇数。回执提交、原件签收分别记录。未尝试或待重试的编号留在认领 Issue，下一次用新的回执文件续交。
