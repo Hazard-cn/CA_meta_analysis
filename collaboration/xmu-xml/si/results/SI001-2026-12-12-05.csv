@@ -1,0 +1,4 @@
+paper_id,doi,catalog_http,object_http,route,object_ref,status,filename,bytes,sha256
+S2b1adef165e0f755,10.1016/j.aeolia.2018.01.009,200,200,elsevier_api,mmc1,needs_review,,,
+S34be089730896cda,10.1016/j.aeolia.2018.02.001,200,200,elsevier_api,mmc1,needs_review,,,
+Sb855af37c94ecdde,10.1016/j.geoderma.2019.113987,200,200,elsevier_api,mmc1,needs_review,,,

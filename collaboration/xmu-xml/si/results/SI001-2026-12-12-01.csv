@@ -1,0 +1,4 @@
+paper_id,doi,catalog_http,object_http,route,object_ref,status,filename,bytes,sha256
+Se0919501e1cabbf3,10.1016/j.agrformet.2019.107731,200,200,elsevier_api,mmc1,local_only,,,
+Sd5604a20f345eed2,10.1016/j.fcr.2017.08.006,200,200,elsevier_api,mmc1,local_only,,,
+S92033d8e737dfc9b,10.1016/j.fcr.2018.03.025,200,,elsevier_api,,no_research_si,,,
