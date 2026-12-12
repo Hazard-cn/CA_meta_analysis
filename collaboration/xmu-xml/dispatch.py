@@ -12,6 +12,7 @@ from collections import Counter
 from urllib.request import Request, urlopen
 
 import handoff as h
+import entitlement
 from receipt import require
 
 REPO = "Hazard-cn/CA_meta_analysis"
@@ -24,9 +25,15 @@ def orders():
     jobs, reserved = {}, set()
     for job in h.read_rows(h.HERE / "dispatch.csv", HEADER):
         key, batch, dep = job["order"], job["batch"], job["after"]
-        require(re.fullmatch(r"(XML|SI)-[0-9]+", key) and key not in jobs, "Invalid order")
+        require(re.fullmatch(r"(?:XML|SI)-[0-9]+|AUTH-01", key) and key not in jobs, "Invalid order")
         require(re.fullmatch("[1-9][0-9]*", job["issue"]) and re.fullmatch("[a-zA-Z0-9-]+", job["worker"]),
                 f"{key}: invalid worker or issue")
+        if key == "AUTH-01":
+            require(batch == "AUTH" and not dep and job["action"] in {"entitlement", "hold"}
+                    and job["first"] == "1" and int(job["last"]) == len(entitlement.DOIS), "Wrong AUTH scope")
+            job["ids"] = list(entitlement.DOIS)
+            jobs[key] = job
+            continue
         require(re.fullmatch(r"B[0-9]{3}|SI[0-9]{3}|SI-PILOT", batch)
                 and key.startswith("SI-") == batch.startswith("SI"), f"{key}: wrong batch")
         require(job["action"] in ({"probe", "hold"} if batch == "SI-PILOT" else {"resume", "collect", "hold"}),
@@ -46,6 +53,7 @@ def orders():
 
 
 def verify(job, name):
+    require(job["batch"] != "AUTH", "AUTH uses the redacted Issue report only")
     require(h.attempt(name) == job["batch"], "Wrong batch")
     _, _, csvs = h.check(name)
     path = csvs[name + ".csv"]
@@ -126,6 +134,11 @@ def markers(job, comments):
     status, pr, accepted, claim = "", None, False, None
     for comment in comments:
         first = (comment.get("body") or "").partition("\n")[0].strip()
+        if job["batch"] == "AUTH":
+            if comment["user"]["login"] == job["worker"] and entitlement.valid_report(comment.get("body") or ""):
+                return "REPORTED", None, False, claim
+            if first not in {"XMU AUTH-01 START", "XMU AUTH-01 BLOCKED"}:
+                continue
         match = re.fullmatch(r"XMU " + re.escape(job["order"]) +
                              r" (?:(START|BLOCKED)|(SENT|CHECKED|ACCEPTED) #([1-9][0-9]*))", first)
         if not match:
@@ -197,6 +210,8 @@ def board(jobs):
     for key, job in jobs.items():
         n, batch = int(job["issue"]), job["batch"]
         expected = ("[XMU SI] " if batch.startswith("SI") else "[XMU XML] ") + batch
+        if batch == "AUTH":
+            expected = "[XMU AUTH] AUTH-01"
         if n not in threads:
             issue = opened.get(n) or github(f"issues/{n}")
             require("pull_request" not in issue and issue["title"] == expected, f"Check issue #{n}")
@@ -215,10 +230,12 @@ def board(jobs):
         n, batch = int(job["issue"]), job["batch"]
         progress = progress_by_key[key]
         if batch not in data:
-            data[batch] = receipts(batch, pulls, merged)
+            data[batch] = {} if batch == "AUTH" else receipts(batch, pulls, merged)
         unique = not any(i != n and i not in pulls and obj["title"] == threads[n][0]
                          for i, obj in opened.items())
         state, seen, counts, numbers = decide(job, progress, data[batch], passed, n in opened and unique, authors)
+        if batch == "AUTH" and progress[0] == "REPORTED":
+            state, seen = "REPORTED", len(job["ids"])
         yield {"order": key, "worker": job["worker"], "issue": n, "batch": batch,
                "range": f"{job['first']}-{job['last']}", "action": job["action"], "after": job["after"],
                "state": state, "claim": progress[3], "covered": seen, "total": len(job["ids"]),

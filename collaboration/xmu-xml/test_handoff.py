@@ -49,6 +49,47 @@ class Handoff(unittest.TestCase):
         self.quiet.__enter__()
         self.addCleanup(self.quiet.__exit__, None, None, None)
 
+    def test_authorized_probe_and_independent_release(self):
+        import entitlement as e
+        from unittest.mock import MagicMock
+        job = "AUTH-01,5,nnzphy,AUTH,1,5,entitlement,"
+        path = self.site / "dispatch.csv"
+        path.write_text(path.read_text("utf-8").replace("collect,XML-01", "collect,") + job + "\n", "utf-8")
+        jobs = d.orders()
+        issues = [{"title": "[XMU XML] B001", "number": 1, "comments": 0},
+                  {"title": "[XMU SI] SI-PILOT", "number": 2, "comments": 0},
+                  {"title": "[XMU AUTH] AUTH-01", "number": 5, "comments": 0}]
+        with patch.object(d, "pages", return_value=issues):
+            states = {r["order"]: r["state"] for r in d.board(jobs)}
+            self.assertEqual((states["XML-02"], states["AUTH-01"]), ("READY", "READY"))
+        docs = [{"prism:doi": e.DOIS[2], "@status": "found", "entitled": True, "message": "SECRET"},
+                {"prism:doi": e.DOIS[1], "@status": "found", "entitled": False}]
+        obj = {"entitlement-response": {"document-entitlement": docs}}
+        client = MagicMock()
+        response = client.return_value.getresponse.return_value
+        response.status = 200
+        response.read.return_value = json.dumps(obj).encode()
+        with patch.object(e.http.client, "HTTPSConnection", client):
+            report = e.probe("TEST-KEY")
+            client.return_value.request.assert_called_once()
+            url = client.return_value.request.call_args.args[1]
+            self.assertTrue(all(doi in url for doi in e.DOIS))
+            self.assertNotIn("TEST-KEY", url)
+        self.assertTrue(e.valid_report(report))
+        self.assertNotIn("SECRET", report)
+        self.assertIn(e.DOIS[0] + " unknown unknown", report)
+        self.assertIn(e.DOIS[1] + " found false", report)
+        self.assertIn(e.DOIS[2] + " found true", report)
+        docs.append(docs[0])
+        self.assertNotIn("found true", e.summary(200, obj))
+        self.assertNotIn("found false", e.summary(403, obj))
+        self.assertFalse(e.valid_report(report.replace("HTTP 200", "HTTP 403")))
+        self.assertFalse(e.valid_report(report + "\nextra"))
+        msg = {"user": {"login": "other"}, "body": report}
+        self.assertEqual(d.markers(jobs["AUTH-01"], [msg])[0], "")
+        msg["user"]["login"] = "nnzphy"
+        self.assertEqual(d.markers(jobs["AUTH-01"], [msg])[0], "REPORTED")
+
     def test_dispatch_orders(self):
         self.jobs = d.orders()
         self.assertEqual(len(self.jobs["XML-02"]["ids"]), 47)
