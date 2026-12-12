@@ -1,0 +1,5 @@
+paper_id,doi,catalog_http,object_http,route,object_ref,status,filename,bytes,sha256
+Sadbdb031772c5c93,10.1016/j.fcr.2017.12.023,200,,elsevier_api,,no_research_si,,,
+S25c5bfafdf78076f,10.1016/j.fcr.2018.01.014,200,,elsevier_api,,no_research_si,,,
+Sb571dd4398dd5baf,10.1016/j.fcr.2018.01.018,200,,elsevier_api,,no_research_si,,,
+Sd2fa75fb940f3ec9,10.1016/j.fcr.2018.02.003,,,elsevier_api,,retry,,,
