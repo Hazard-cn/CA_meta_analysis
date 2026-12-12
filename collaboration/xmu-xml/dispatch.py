@@ -19,6 +19,14 @@ REPO = "Hazard-cn/CA_meta_analysis"
 OWNER = "Hazard-cn"
 ROOT = "collaboration/xmu-xml/"
 HEADER = "order issue worker batch first last action after".split()
+SI_PROOF = "XMU AUTH-01 SI_OK 200 200 15443 4429838c71659e1e290872940d8122b3aa154625653cda89a19ac6b64a0bbfd9"
+
+
+def series_gate(batch):
+    if batch == "SI001":
+        return "catalog:AUTH-01"
+    prefix = "SI" if batch.startswith("SI") else "XML"
+    return f"covered:{prefix}-{int(batch[-3:]):02}"
 
 
 def orders():
@@ -36,14 +44,26 @@ def orders():
             continue
         require(re.fullmatch(r"B[0-9]{3}|SI[0-9]{3}|SI-PILOT", batch)
                 and key.startswith("SI-") == batch.startswith("SI"), f"{key}: wrong batch")
-        require(job["action"] in ({"probe", "hold"} if batch == "SI-PILOT" else {"resume", "collect", "hold"}),
+        require(job["action"] in ({"probe", "hold"} if batch == "SI-PILOT" else {"resume", "collect", "series", "hold"}),
                 f"{key}: invalid action")
-        if dep:
+        if dep.startswith(("covered:", "catalog:")) or job["action"] == "series":
+            prev = dep.partition(":")[2]
+            require(batch not in {"B001", "SI-PILOT"} and dep == series_gate(batch)
+                    and job["action"] in {"series", "hold"} and prev in jobs
+                    and jobs[prev]["worker"] == job["worker"], f"{key}: invalid series predecessor")
+            seq = int(batch[-3:])
+            prefix = "SI" if batch.startswith("SI") else "XML"
+            expected_prev = ("AUTH" if batch == "SI001" else f"{batch[:-3]}{seq-1:03}")
+            require(key == f"{prefix}-{seq+1:02}" and jobs[prev]["batch"] == expected_prev,
+                    f"{key}: wrong series order")
+        elif dep:
             require(dep in jobs and jobs[dep]["worker"] == job["worker"]
                     and jobs[dep]["batch"].startswith("B") and batch.startswith("B"), f"{key}: invalid dependency")
         queue = list(h.queue(batch))
         first, last = int(job["first"]), int(job["last"])
         require(1 <= first <= last <= len(queue), f"{key}: outside queue")
+        if dep.startswith(("covered:", "catalog:")):
+            require(first == 1 and last == len(queue), f"{key}: partial series order")
         job["ids"] = queue[first-1:last]
         scope = {(batch, pid) for pid in job["ids"]}
         require(not reserved.intersection(scope), f"{key}: overlapping orders")
@@ -71,6 +91,13 @@ def github(path):
                       headers={"Accept": "application/vnd.github+json", "User-Agent": "xmu-read-only"})
     with urlopen(request, timeout=15) as response:
         return json.load(response)
+
+
+def gh_cli(path):
+    """Optional authenticated read for long queues. No secrets on the command line."""
+    data = subprocess.check_output(["gh", "api", "--hostname", "github.com", "--method", "GET",
+                                    f"repos/{REPO}/{path}"], timeout=40)
+    return json.loads(data)
 
 
 def pages(path):
@@ -161,6 +188,7 @@ def decide(job, progress, records, passed, is_open, authors):
     status, pr, accepted, _ = progress
     scope = set(job["ids"])
     seen, submitted, reviewed, counts, prs = set(), set(), set(), Counter(), set()
+    worker_covered = set()
     for number, rows, tables in records.values():
         selected = [r for r in rows if r["paper_id"] in scope]
         if not selected:
@@ -170,6 +198,9 @@ def decide(job, progress, records, passed, is_open, authors):
         seen.update(ids)
         if number:
             prs.add(number)
+        # Prior partial receipts in main are authoritative for skipping completed IDs.
+        if number == 0 or authors.get(number) == job["worker"]:
+            worker_covered.update(ids)
         if number == pr:
             submitted.update(ids)
             reviewed.update(r["paper_id"] for r in tables if r["paper_id"] in ids
@@ -178,6 +209,8 @@ def decide(job, progress, records, passed, is_open, authors):
     waiting = job["after"] and job["after"] not in passed
     if status == "CHECKED" and worker_pr and reviewed and submitted == scope and not waiting and job["action"] != "hold":
         passed.add(job["order"])
+    if (status == "SENT" or job["order"] in passed) and worker_pr and worker_covered == scope and not waiting and job["action"] != "hold":
+        passed.add("covered:" + job["order"])
     if status in {"CHECKED", "SENT"}:
         if not worker_pr or not seen or (status == "CHECKED" and job["order"] not in passed):
             state = "REVIEW"
@@ -210,6 +243,8 @@ def board(jobs):
     for key, job in jobs.items():
         n, batch = int(job["issue"]), job["batch"]
         expected = ("[XMU SI] " if batch.startswith("SI") else "[XMU XML] ") + batch
+        if job["after"].startswith(("covered:", "catalog:")):
+            expected = "[XMU SI] SI001-SI034" if batch.startswith("SI") else "[XMU XML] B002-B038"
         if batch == "AUTH":
             expected = "[XMU AUTH] AUTH-01"
         if n not in threads:
@@ -217,6 +252,10 @@ def board(jobs):
             require("pull_request" not in issue and issue["title"] == expected, f"Check issue #{n}")
             threads[n] = (expected, list(pages(f"issues/{n}/comments")) if issue["comments"] else [])
         require(threads[n][0] == expected, f"Wrong batch for #{n}")
+        if batch == "AUTH" and job["action"] != "hold" and any(
+                c["user"]["login"] == job["worker"] and (c.get("body") or "").strip() == SI_PROOF
+                for c in threads[n][1]):
+            passed.add("catalog:" + key)
         progress = progress_by_key[key] = markers(job, threads[n][1])
         pr = progress[1]
         if pr and pr not in pulls and pr not in authors:
@@ -231,7 +270,8 @@ def board(jobs):
         progress = progress_by_key[key]
         if batch not in data:
             data[batch] = {} if batch == "AUTH" else receipts(batch, pulls, merged)
-        unique = not any(i != n and i not in pulls and obj["title"] == threads[n][0]
+        single = ("[XMU SI] " if batch.startswith("SI") else "[XMU XML] ") + batch
+        unique = not any(i != n and i not in pulls and obj["title"] in {threads[n][0], single}
                          for i, obj in opened.items())
         state, seen, counts, numbers = decide(job, progress, data[batch], passed, n in opened and unique, authors)
         if batch == "AUTH" and progress[0] == "REPORTED":
@@ -251,7 +291,10 @@ def current():
 
 
 def run():
+    global github
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--gh", action="store_true", help="Read the public repo via the signed-in GitHub CLI")
+    parser.add_argument("--all", action="store_true", help="Include all waiting batches")
     sub = parser.add_subparsers(dest="command")
     check = sub.add_parser("check", help="Check a local attempt against its assigned range offline")
     check.add_argument("order")
@@ -261,9 +304,13 @@ def run():
     if args.command == "check":
         verify(jobs[args.order], args.attempt)
         return
+    if args.gh:
+        github = gh_cli
     current()
     rows = list(board(jobs))
     for row in rows:
+        if row["state"] == "WAIT" and not args.all and row["batch"] not in {"B001", "B002", "SI001"}:
+            continue
         print(json.dumps(row, ensure_ascii=False))
 
 

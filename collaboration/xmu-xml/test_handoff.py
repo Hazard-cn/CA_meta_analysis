@@ -90,6 +90,57 @@ class Handoff(unittest.TestCase):
         msg["user"]["login"] = "nnzphy"
         self.assertEqual(d.markers(jobs["AUTH-01"], [msg])[0], "REPORTED")
 
+    def test_scoped_rollover_and_independent_si(self):
+        path = self.site / "dispatch.csv"
+        source = path.read_text("utf-8").replace("collect,XML-01", "collect,")
+        source += ("AUTH-01,5,nnzphy,AUTH,1,5,entitlement,\n"
+                   "XML-03,6,nnzphy,B002,1,50,series,covered:XML-02\n"
+                   "XML-04,6,nnzphy,B003,1,50,series,covered:XML-03\n"
+                   "SI-02,7,nnzphy,SI001,1,50,series,catalog:AUTH-01\n"
+                   "SI-03,7,nnzphy,SI002,1,50,series,covered:SI-02\n")
+        for bad in [source.replace("covered:XML-02", "covered:XML-01"),
+                    source.replace("SI001,1,50", "SI001,1,49"),
+                    source.replace("catalog:AUTH-01", "covered:XML-02")]:
+            path.write_text(bad, "utf-8")
+            with self.assertRaises(ValueError):
+                d.orders()
+        path.write_text(source, "utf-8")
+        jobs = d.orders()
+        issues = [{"number": n, "title": title, "comments": int(n in (1, 5))}
+                  for n, title in [(1, "[XMU XML] B001"), (2, "[XMU SI] SI-PILOT"),
+                                   (5, "[XMU AUTH] AUTH-01"), (6, "[XMU XML] B002-B038"),
+                                   (7, "[XMU SI] SI001-SI034")]]
+        issues.append({"number": 8, "title": "B001", "pull_request": {}})
+        auth = {"user": {"login": "other"}, "body": d.SI_PROOF}
+        comment = {"user": {"login": "nnzphy"}, "body": "XMU XML-02 SENT #8"}
+        pull = {"user": {"login": "nnzphy"}, "base": {"ref": "main"}, "draft": False}
+        api = {"issues": issues, "issues/1/comments": [comment], "issues/5/comments": [auth],
+               "pulls/8": pull, "pulls/8/files": []}
+        statuses = [{"paper_id": pid, "status": "local_only"} for pid in jobs["XML-02"]["ids"]]
+        def run():
+            def receipts(batch, *args):
+                return {BATCH: (8, statuses, [])} if batch == "B001" else {}
+            with patch.object(d, "github", side_effect=lambda p: api[p.split("?")[0]]), \
+                    patch.object(d, "receipts", side_effect=receipts):
+                return {row["order"]: row["state"] for row in d.board(jobs)}
+
+        last = statuses.pop()
+        self.assertEqual(run()["XML-03"], "WAIT")
+        statuses.append(last)
+        self.assertEqual(run()["XML-03"], "READY")
+        self.assertEqual(run()["XML-04"], "WAIT")
+        self.assertEqual(run()["SI-02"], "WAIT")
+        pull["draft"] = True
+        self.assertEqual(run()["XML-03"], "WAIT")
+        auth["user"]["login"] = "nnzphy"
+        auth["body"] = d.SI_PROOF[:-1] + "!"
+        self.assertEqual(run()["SI-02"], "WAIT")
+        auth["body"] = d.SI_PROOF
+        self.assertEqual(run()["SI-02"], "READY")
+        self.assertEqual(run()["SI-03"], "WAIT")
+        issues.append({"number": 9, "title": "[XMU SI] SI001"})
+        self.assertEqual(run()["SI-02"], "HOLD")
+
     def test_dispatch_orders(self):
         self.jobs = d.orders()
         self.assertEqual(len(self.jobs["XML-02"]["ids"]), 47)
