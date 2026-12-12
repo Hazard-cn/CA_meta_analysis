@@ -1,0 +1,3 @@
+paper_id,doi,catalog_http,object_http,route,object_ref,status,filename,bytes,sha256
+S66bb539d4a0e193c,10.1016/j.fcr.2017.11.011,403,,elsevier_api,,no_access,,,
+S66bb539d4a0e193c,10.1016/j.fcr.2017.11.011,,200,publisher_public,mmc1,pilot_match,1-s2.0-S0378429017312601-mmc1.xlsx,165872,591680823bc0f8157898a76557165b09305ab6ddaa89f6eb4f89bb55b8801147
