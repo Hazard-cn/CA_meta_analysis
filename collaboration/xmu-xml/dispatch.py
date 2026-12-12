@@ -1,0 +1,257 @@
+"""Read the XMU work queue. No token, private files, remote code or writes."""
+import argparse
+import base64
+import csv
+import hashlib
+import io
+import json
+import re
+import subprocess
+import sys
+from collections import Counter
+from urllib.request import Request, urlopen
+
+import handoff as h
+from receipt import require
+
+REPO = "Hazard-cn/CA_meta_analysis"
+OWNER = "Hazard-cn"
+ROOT = "collaboration/xmu-xml/"
+HEADER = "order issue worker batch first last action after".split()
+
+
+def orders():
+    jobs, reserved = {}, set()
+    for job in h.read_rows(h.HERE / "dispatch.csv", HEADER):
+        key, batch, dep = job["order"], job["batch"], job["after"]
+        require(re.fullmatch(r"(XML|SI)-[0-9]+", key) and key not in jobs, "Invalid order")
+        require(re.fullmatch("[1-9][0-9]*", job["issue"]) and re.fullmatch("[a-zA-Z0-9-]+", job["worker"]),
+                f"{key}: invalid worker or issue")
+        require(re.fullmatch(r"B[0-9]{3}|SI[0-9]{3}|SI-PILOT", batch)
+                and key.startswith("SI-") == batch.startswith("SI"), f"{key}: wrong batch")
+        require(job["action"] in ({"probe", "hold"} if batch == "SI-PILOT" else {"resume", "collect", "hold"}),
+                f"{key}: invalid action")
+        if dep:
+            require(dep in jobs and jobs[dep]["worker"] == job["worker"]
+                    and jobs[dep]["batch"].startswith("B") and batch.startswith("B"), f"{key}: invalid dependency")
+        queue = list(h.queue(batch))
+        first, last = int(job["first"]), int(job["last"])
+        require(1 <= first <= last <= len(queue), f"{key}: outside queue")
+        job["ids"] = queue[first-1:last]
+        scope = {(batch, pid) for pid in job["ids"]}
+        require(not reserved.intersection(scope), f"{key}: overlapping orders")
+        reserved.update(scope)
+        jobs[key] = job
+    return jobs
+
+
+def verify(job, name):
+    require(h.attempt(name) == job["batch"], "Wrong batch")
+    _, _, csvs = h.check(name)
+    path = csvs[name + ".csv"]
+    rows = h.read_rows(path, h.SI if name.startswith("SI") else h.xml.FIELDS)
+    ids = {row["paper_id"] for row in rows}
+    require(ids <= set(job["ids"]), "Receipt outside order")
+    print(job["order"], f"本次覆盖 {len(ids)}/{len(job['ids'])}，未覆盖的编号不得报为已完成。")
+    if ids != set(job["ids"]):
+        print("本次未覆盖", *sorted(set(job["ids"]) - ids))
+    print("git add --", *(p.relative_to(h.HERE).as_posix() for p in csvs.values()))
+
+
+def github(path):
+    request = Request(f"https://api.github.com/repos/{REPO}/{path}",
+                      headers={"Accept": "application/vnd.github+json", "User-Agent": "xmu-read-only"})
+    with urlopen(request, timeout=15) as response:
+        return json.load(response)
+
+
+def pages(path):
+    for n in range(1, 31):
+        page = github(f"{path}{'&' if '?' in path else '?'}per_page=100&page={n}")
+        require(isinstance(page, list), "Unexpected GitHub response")
+        yield from page
+        if len(page) < 100:
+            return
+    raise ValueError("Too many pages to make an automatic decision")
+
+
+def pr_rows(file, header):
+    sha = file["sha"]
+    require(re.fullmatch("[a-f0-9]{40}", sha), "Invalid blob id")
+    obj = github("git/blobs/" + sha)
+    require(obj["encoding"] == "base64" and obj["size"] <= 2_000_000, "Unexpected receipt size or encoding")
+    text = base64.b64decode(obj["content"]).decode("utf-8-sig")
+    reader = csv.DictReader(io.StringIO(text))
+    require(reader.fieldnames == header, "Wrong PR receipt header")
+    rows = list(reader)
+    require(all(None not in r and None not in r.values() for r in rows), "Malformed PR receipt")
+    return rows
+
+
+def receipts(batch, pulls, merged):
+    """Validate public data only. Never check out a PR or import its code."""
+    si = batch.startswith("SI")
+    prefix = ROOT + ("si/" if si else "") + "results/"
+    records = {}
+    folder = h.HERE / ("si/results" if si else "results")
+    fields = h.SI if si else h.xml.FIELDS
+    for path in folder.glob(batch + "-*.csv"):
+        second = h.paths(path.stem)[1]
+        raw = path.read_bytes()
+        sha = hashlib.sha1(b"blob " + str(len(raw)).encode() + b"\0" + raw).hexdigest()
+        number = merged.get((prefix + path.name, sha), 0)
+        records[path.name] = (number, h.read_rows(path, fields),
+                              h.read_rows(second, h.FIELDS) if second.exists() and not si else [])
+    for number, files in pulls.items():
+        for filename, file in files.items():
+            if not filename.startswith(prefix + batch + "-") or not filename.endswith(".csv"):
+                continue
+            name = filename[len(prefix):]
+            require(file["status"] == "added" and name not in records, "Conflicting public receipts")
+            second = files.get(ROOT + "tables/results/" + name)
+            records[name] = (number, pr_rows(file, fields), pr_rows(second, h.FIELDS) if second and not si else [])
+    for name, (number, rows, tables) in records.items():
+        require(h.attempt(name[:-4]) == batch, "Invalid receipt batch")
+        if si:
+            h.si_files(rows, batch)
+        else:
+            h.xml.validate(rows, h.queue(batch))
+            if tables:
+                h.validate_tables(tables, rows)
+    return records
+
+
+def markers(job, comments):
+    """Ignore all free text. A worker reports state, only the owner can acknowledge delivery."""
+    status, pr, accepted, claim = "", None, False, None
+    for comment in comments:
+        first = (comment.get("body") or "").partition("\n")[0].strip()
+        match = re.fullmatch(r"XMU " + re.escape(job["order"]) +
+                             r" (?:(START|BLOCKED)|(SENT|CHECKED|ACCEPTED) #([1-9][0-9]*))", first)
+        if not match:
+            continue
+        user = comment["user"]["login"]
+        action, number = match[1] or match[2], int(match[3]) if match[3] else None
+        if action == "ACCEPTED":
+            if user == OWNER and number == pr:
+                accepted = True
+        elif user == job["worker"] and not accepted:
+            if action == "START":
+                if status:
+                    continue
+                claim = comment["id"]
+            status, pr = action, number
+    return status, pr, accepted, claim
+
+
+def decide(job, progress, records, passed, is_open, authors):
+    status, pr, accepted, _ = progress
+    scope = set(job["ids"])
+    seen, submitted, reviewed, counts, prs = set(), set(), set(), Counter(), set()
+    for number, rows, tables in records.values():
+        selected = [r for r in rows if r["paper_id"] in scope]
+        if not selected:
+            continue
+        counts.update(r["status"] for r in selected)
+        ids = {r["paper_id"] for r in selected}
+        seen.update(ids)
+        if number:
+            prs.add(number)
+        if number == pr:
+            submitted.update(ids)
+            reviewed.update(r["paper_id"] for r in tables if r["paper_id"] in ids
+                            and int(r["structured"] or 0) and int(r["values"] or 0))
+    worker_pr = pr in prs and authors.get(pr) == job["worker"]
+    waiting = job["after"] and job["after"] not in passed
+    if status == "CHECKED" and worker_pr and reviewed and submitted == scope and not waiting and job["action"] != "hold":
+        passed.add(job["order"])
+    if status in {"CHECKED", "SENT"}:
+        if not worker_pr or not seen or (status == "CHECKED" and job["order"] not in passed):
+            state = "REVIEW"
+        else:
+            state = "ACCEPTED" if accepted else status
+    elif not is_open or job["action"] == "hold":
+        state = "HOLD"
+    elif waiting:
+        state = "WAIT"
+    elif status:
+        state = status
+    elif seen:
+        state = "REVIEW"
+    else:
+        state = "READY"
+    return state, len(seen), dict(counts), sorted(prs | ({pr} if pr else set()))
+
+
+def board(jobs):
+    opened = {i["number"]: i for i in pages("issues?state=open")}
+    pulls = {n: {f["filename"]: f for f in pages(f"pulls/{n}/files")}
+             for n, item in opened.items() if "pull_request" in item}
+    authors = {}
+    for n in pulls:
+        pull = github(f"pulls/{n}")
+        if pull["base"]["ref"] == "main" and not pull["draft"]:
+            authors[n] = pull["user"]["login"]
+    threads, data, passed, merged = {}, {}, set(), {}
+    progress_by_key = {}
+    for key, job in jobs.items():
+        n, batch = int(job["issue"]), job["batch"]
+        expected = ("[XMU SI] " if batch.startswith("SI") else "[XMU XML] ") + batch
+        if n not in threads:
+            issue = opened.get(n) or github(f"issues/{n}")
+            require("pull_request" not in issue and issue["title"] == expected, f"Check issue #{n}")
+            threads[n] = (expected, list(pages(f"issues/{n}/comments")) if issue["comments"] else [])
+        require(threads[n][0] == expected, f"Wrong batch for #{n}")
+        progress = progress_by_key[key] = markers(job, threads[n][1])
+        pr = progress[1]
+        if pr and pr not in pulls and pr not in authors:
+            pull = github(f"pulls/{pr}")
+            if pull["merged_at"] and pull["base"]["ref"] == "main" and pull["user"]["login"] == job["worker"]:
+                authors[pr] = job["worker"]
+                for f in pages(f"pulls/{pr}/files"):
+                    if f["status"] == "added":
+                        merged[f["filename"], f["sha"]] = pr
+    for key, job in jobs.items():
+        n, batch = int(job["issue"]), job["batch"]
+        progress = progress_by_key[key]
+        if batch not in data:
+            data[batch] = receipts(batch, pulls, merged)
+        unique = not any(i != n and i not in pulls and obj["title"] == threads[n][0]
+                         for i, obj in opened.items())
+        state, seen, counts, numbers = decide(job, progress, data[batch], passed, n in opened and unique, authors)
+        yield {"order": key, "worker": job["worker"], "issue": n, "batch": batch,
+               "range": f"{job['first']}-{job['last']}", "action": job["action"], "after": job["after"],
+               "state": state, "claim": progress[3], "covered": seen, "total": len(job["ids"]),
+               "receipts": counts, "pr": numbers}
+
+
+def current():
+    def git(*args):
+        return subprocess.check_output(["git", "--no-optional-locks", *args], cwd=h.REPO, text=True).strip()
+    require(not git("status", "--porcelain", "--", ROOT), "请保留本地工作，改用干净副本查看。")
+    require(git("rev-parse", "HEAD") == github("git/ref/heads/main")["object"]["sha"],
+            "请先同步官方仓库 main，不能用旧版本分配任务。")
+
+
+def run():
+    parser = argparse.ArgumentParser(description=__doc__)
+    sub = parser.add_subparsers(dest="command")
+    check = sub.add_parser("check", help="Check a local attempt against its assigned range offline")
+    check.add_argument("order")
+    check.add_argument("attempt")
+    args = parser.parse_args()
+    jobs = orders()
+    if args.command == "check":
+        verify(jobs[args.order], args.attempt)
+        return
+    current()
+    rows = list(board(jobs))
+    for row in rows:
+        print(json.dumps(row, ensure_ascii=False))
+
+
+if __name__ == "__main__":
+    try:
+        run()
+    except (KeyError, TypeError, ValueError, OSError, csv.Error, subprocess.CalledProcessError) as exc:
+        sys.exit(f"STOP 请核对 main、Issue 和 PR，勿重复接单。{exc}")

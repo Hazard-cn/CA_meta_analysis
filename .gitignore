@@ -54,6 +54,8 @@
 *.zip
 
 !/collaboration/xmu-xml/README.md
+!/collaboration/xmu-xml/dispatch.csv
+!/collaboration/xmu-xml/dispatch.py
 !/collaboration/xmu-xml/tasks.csv
 !/collaboration/xmu-xml/receipt.py
 !/collaboration/xmu-xml/handoff.py

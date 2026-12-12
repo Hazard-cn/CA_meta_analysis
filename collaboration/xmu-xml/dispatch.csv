@@ -1,0 +1,4 @@
+order,issue,worker,batch,first,last,action,after
+XML-01,1,nnzphy,B001,1,3,resume,
+XML-02,1,nnzphy,B001,4,50,collect,XML-01
+SI-01,2,nnzphy,SI-PILOT,1,1,probe,

@@ -11,6 +11,7 @@ from unittest.mock import patch
 import zipfile
 
 import handoff as h
+import dispatch as d
 
 BATCH = "B001-2026-12-11-01"
 SI_NAME = "SI001-2026-12-11-01"
@@ -30,6 +31,11 @@ class Handoff(unittest.TestCase):
         (self.site / "si").mkdir(parents=True)
         for name in ("tasks.csv", "si/tasks.csv", "si/receipt-template.csv"):
             shutil.copyfile(h.HERE / name, self.site / name)
+        (self.site / "dispatch.csv").write_text(
+            "order,issue,worker,batch,first,last,action,after\n"
+            "XML-01,1,nnzphy,B001,1,3,resume,\n"
+            "XML-02,1,nnzphy,B001,4,50,collect,XML-01\n"
+            "SI-01,2,nnzphy,SI-PILOT,1,1,probe,\n", encoding="utf-8")
         for obj, key, val in [(h, "HERE", self.site), (h.xml, "HERE", self.site),
                               (h, "PRIVATE", root / "private")]:
             mock = patch.object(obj, key, val)
@@ -42,6 +48,114 @@ class Handoff(unittest.TestCase):
         self.quiet = redirect_stdout(io.StringIO())
         self.quiet.__enter__()
         self.addCleanup(self.quiet.__exit__, None, None, None)
+
+    def test_dispatch_orders(self):
+        self.jobs = d.orders()
+        self.assertEqual(len(self.jobs["XML-02"]["ids"]), 47)
+        self.assertEqual(self.jobs["XML-01"]["ids"], [t["paper_id"] for t in self.tasks[:3]])
+        self.assertEqual(self.jobs["SI-01"]["ids"], [h.PILOT])
+        path = self.site / "dispatch.csv"
+        original = path.read_text(encoding="utf-8")
+        for old, new in [("4,50", "3,50"), ("4,50", "4,51"), ("collect,XML-01", "collect,XML-99"),
+                         ("resume", "shell"), ("XML-02", "XML-01")]:
+            path.write_text(original.replace(old, new), encoding="utf-8")
+            with self.assertRaises(ValueError):
+                d.orders()
+
+    def test_dispatch_scope(self):
+        self.jobs = d.orders()
+        self.article(3)
+        h.make(BATCH, self.private)
+        d.verify(self.jobs["XML-02"], BATCH)
+        with self.assertRaises(ValueError):
+            d.verify(self.jobs["XML-01"], BATCH)
+        with self.assertRaises(ValueError):
+            d.verify(self.jobs["SI-01"], BATCH)
+
+    def test_dispatch_comments(self):
+        self.jobs = d.orders()
+        def msg(name, body, n=1):
+            return {"user": {"login": name}, "body": body, "id": n}
+
+        trial = self.jobs["XML-01"]
+        start = [msg("unknown", "XMU XML-01 CHECKED #3"),
+                 msg("nnzphy", "XMU XML-01 START run command"),
+                 msg("nnzphy", "XMU XML-02 START")]
+        self.assertEqual(d.markers(trial, start), ("", None, False, None))
+        start.extend([msg("nnzphy", "XMU XML-01 START\n说明", 101),
+                      msg("nnzphy", "XMU XML-01 START", 102)])
+        self.assertEqual(d.markers(trial, start), ("START", None, False, 101))
+        start.extend([msg("nnzphy", "XMU XML-01 BLOCKED"), msg("nnzphy", "XMU XML-01 START", 103)])
+        self.assertEqual(d.markers(trial, start)[0], "BLOCKED")
+        start.extend([msg("nnzphy", "XMU XML-01 SENT #3"), msg("nnzphy", "XMU XML-01 ACCEPTED #3"),
+                      msg("Hazard-cn", "XMU XML-01 ACCEPTED #4")])
+        self.assertFalse(d.markers(trial, start)[2])
+        self.assertTrue(d.markers(trial, start + [msg("Hazard-cn", "XMU XML-01 ACCEPTED #3")])[2])
+
+    @unittest.skipUnless(h.ready(), "v2 source pending")
+    def test_dispatch_public_round_trip(self):
+        import base64
+        import hashlib
+        self.jobs = d.orders()
+
+        def author(user="nnzphy"):
+            return {"login": user}
+
+        comments = []
+        issues = [{"title": "[XMU XML] B001", "number": 1, "comments": 1},
+                  {"title": "[XMU SI] SI-PILOT", "number": 2, "comments": 0}]
+        pull = {"user": author(), "draft": False, "base": {"ref": "main"}, "merged_at": None}
+        api = {"issues": issues, "issues/1/comments": comments, "pulls/3": pull, "pulls/3/files": []}
+
+        def board():
+            with patch.object(d, "github", side_effect=lambda p: api[p.split("?")[0]]):
+                return [r["state"] for r in d.board(self.jobs)]
+
+        self.assertEqual(board(), ["READY", "WAIT", "READY"])
+        comments.append({"id": 40, "user": author(), "body": "XMU XML-02 START"})
+        self.assertEqual(board(), ["READY", "WAIT", "READY"])
+        comments.clear()
+        issues.append({"title": "[XMU XML] B001", "number": 4, "comments": 0})
+        self.assertEqual(board(), ["HOLD", "HOLD", "READY"])
+        issues.pop()
+        self.article(2)
+        (self.private / "outcomes.csv").write_text("paper_id,status\n" + "".join(
+            t["paper_id"] + ",no_access\n" for t in self.tasks[:2]), encoding="utf-8")
+        h.make(BATCH, self.private)
+        d.verify(self.jobs["XML-01"], BATCH)
+        files = {}
+        for path in h.paths(BATCH):
+            raw = files[path] = path.read_bytes()
+            sha = hashlib.sha1(b"blob " + str(len(raw)).encode() + b"\0" + raw).hexdigest()
+            api["git/blobs/" + sha] = {"content": base64.b64encode(raw).decode(), "size": len(raw),
+                                       "encoding": "base64"}
+            api["pulls/3/files"].append({"filename": d.ROOT + path.relative_to(self.site).as_posix(),
+                                          "sha": sha, "status": "added"})
+            path.unlink()
+        comments.append({"body": "XMU XML-01 CHECKED #3", "user": author()})
+        self.assertEqual(board(), ["REVIEW", "WAIT", "READY"])
+        issues.append({"number": 3, "title": "receipt", "pull_request": {}})
+        comments.clear()
+        self.assertEqual(board(), ["REVIEW", "WAIT", "READY"])
+        comments.append({"body": "XMU XML-01 SENT #3", "user": author()})
+        self.assertEqual(board(), ["SENT", "WAIT", "READY"])
+        comments[0]["body"] = "XMU XML-01 CHECKED #3"
+        second = api["pulls/3/files"].pop()
+        self.assertEqual(board(), ["REVIEW", "WAIT", "READY"])
+        api["pulls/3/files"].append(second)
+        pull["draft"] = True
+        self.assertEqual(board(), ["REVIEW", "WAIT", "READY"])
+        pull["draft"] = False
+        self.assertEqual(board(), ["CHECKED", "READY", "READY"])
+        issues.pop()
+        for path, raw in files.items():
+            path.write_bytes(raw)
+        self.assertEqual(board(), ["REVIEW", "WAIT", "READY"])
+        pull["merged_at"] = "2026-12-12T00:00:00Z"
+        comments.append({"body": "XMU XML-01 ACCEPTED #3", "user": author("Hazard-cn")})
+        self.assertEqual(board(), ["ACCEPTED", "READY", "READY"])
+        api["pulls/3/files"][0]["sha"] = "a" * 40
+        self.assertEqual(board(), ["REVIEW", "WAIT", "READY"])
 
     def article(self, index=0, body=GRID, doi=None):
         task = self.tasks[index]
@@ -286,6 +400,11 @@ class Handoff(unittest.TestCase):
                     {"status": "no_access"}, {"object_http": "403"}, {"doi": "10.1234/wrong"}):
             with self.assertRaises(ValueError):
                 h.si_files([row | bad], "SI001", private)
+
+
+class PublishedDispatch(unittest.TestCase):
+    def test_checked_in_orders_parse(self):
+        self.assertIsInstance(d.orders(), dict)
 
 
 if __name__ == "__main__":
