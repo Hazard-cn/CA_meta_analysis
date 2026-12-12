@@ -498,20 +498,56 @@ class PublishedDispatch(unittest.TestCase):
     def test_parallel_work_only_for_eligible_batches(self):
         xml = dict(issue="6", batch="B009", action="series")
         si = dict(issue="7", batch="SI001", action="series")
+        polling = {"claim_poll_seconds": 180, "check_after_receipt": True}
         for state in ("READY", "START"):
             self.assertEqual(d.execution_options(xml, state),
-                             {"target_download_workers": 8, "shared_min_interval_seconds": 0.505})
+                             {**polling, "target_download_workers": 8, "shared_min_interval_seconds": 0.505})
         for state in ("SENT", "CHECKED", "ACCEPTED"):
             self.assertEqual(d.execution_options(xml, state), {})
         for state in ("READY", "START", "SENT", "CHECKED", "ACCEPTED"):
-            self.assertEqual(d.execution_options(si, state),
-                             {"public_si_search": ["article_page", "author_page", "external_database"]})
+            expected = {"public_si_search": ["article_page", "author_page", "external_database"]}
+            if state in {"READY", "START"}:
+                expected.update(polling)
+            self.assertEqual(d.execution_options(si, state), expected)
         for state in ("WAIT", "HOLD", "BLOCKED", "REVIEW"):
             for job in (xml, si):
                 self.assertEqual(d.execution_options(job, state), {})
         for job in (dict(xml, action="hold"), dict(si, action="probe"), dict(si, issue="2"),
                     dict(issue="5", batch="AUTH", action="entitlement")):
             self.assertEqual(d.execution_options(job, "READY"), {})
+
+    def test_watch_separates_claims_from_existing_work(self):
+        row = dict(issue=6, action="series", state="READY", covered=0, total=50)
+        active = dict(row, issue=7, state="START")
+        partial = dict(row, state="SENT", covered=20)
+        blocked = dict(row, state="BLOCKED")
+        other = dict(row, state="WAIT")
+        rounds = [[row, active, other, dict(row, issue=1)], [partial], [blocked, dict(partial, covered=50)]]
+        out = io.StringIO()
+        with (patch.object(d, "current") as check, patch.object(d, "board", side_effect=rounds),
+              patch.object(d.time, "monotonic", side_effect=[0, 12, 180, 191, 360]),
+              patch.object(d.time, "sleep") as sleep, redirect_stdout(out)):
+            d.watch({})
+        self.assertEqual(check.call_count, 3)
+        self.assertEqual([c.args[0] for c in sleep.call_args_list], [168, 169])
+        first, second, last = map(json.loads, out.getvalue().splitlines())
+        self.assertEqual(first["claim_poll_seconds"], 180)
+        self.assertEqual(first["ready"], [row])
+        self.assertEqual(first["active"], [active])
+        self.assertEqual(second["partial"], [partial])
+        self.assertEqual(second["ready"], [])
+        self.assertEqual(last["ready"], [])
+        self.assertEqual(last["stopped"], [blocked])
+
+    def test_failed_check_never_emits_partial_snapshot(self):
+        def broken(jobs):
+            yield dict(issue=6, action="series", state="READY")
+            raise ValueError("Incomplete board")
+        out = io.StringIO()
+        with (patch.object(d, "current"), patch.object(d, "board", broken), redirect_stdout(out),
+              self.assertRaisesRegex(ValueError, "Incomplete board")):
+            d.watch({})
+        self.assertEqual(out.getvalue(), "")
 
     def test_checked_in_orders_parse(self):
         self.assertIsInstance(d.orders(), dict)

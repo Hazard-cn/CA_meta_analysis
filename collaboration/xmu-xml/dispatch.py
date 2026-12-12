@@ -8,6 +8,9 @@ import json
 import re
 import subprocess
 import sys
+import time
+from datetime import datetime, timezone
+from functools import lru_cache
 from collections import Counter
 from urllib.request import Request, urlopen
 
@@ -17,6 +20,7 @@ from receipt import require
 
 REPO = "Hazard-cn/CA_meta_analysis"
 OWNER = "Hazard-cn"
+CLAIM_POLL_SECONDS = 180
 ROOT = "collaboration/xmu-xml/"
 HEADER = "order issue worker batch first last action after".split()
 SI_PROOF = "XMU AUTH-01 SI_OK 200 200 15443 4429838c71659e1e290872940d8122b3aa154625653cda89a19ac6b64a0bbfd9"
@@ -110,10 +114,16 @@ def pages(path):
     raise ValueError("Too many pages to make an automatic decision")
 
 
+@lru_cache(maxsize=256)
+def receipt_blob(sha):
+    """Only immutable receipt blobs can be reused across checks."""
+    return github("git/blobs/" + sha)
+
+
 def pr_rows(file, header):
     sha = file["sha"]
     require(re.fullmatch("[a-f0-9]{40}", sha), "Invalid blob id")
-    obj = github("git/blobs/" + sha)
+    obj = receipt_blob(sha)
     require(obj["encoding"] == "base64" and obj["size"] <= 2_000_000, "Unexpected receipt size or encoding")
     text = base64.b64decode(obj["content"]).decode("utf-8-sig")
     reader = csv.DictReader(io.StringIO(text))
@@ -233,10 +243,11 @@ def execution_options(job, state):
     """Expose targets to the local runner without changing claim or receipt state."""
     if job["action"] != "series" or state not in {"READY", "START", "SENT", "CHECKED", "ACCEPTED"}:
         return {}
-    if job["issue"] == "6" and job["batch"].startswith("B") and state in {"READY", "START"}:
-        return {"target_download_workers": 8, "shared_min_interval_seconds": 0.505}
+    polling = {"claim_poll_seconds": CLAIM_POLL_SECONDS, "check_after_receipt": True} if state in {"READY", "START"} else {}
+    if job["issue"] == "6" and job["batch"].startswith("B") and polling:
+        return {**polling, "target_download_workers": 8, "shared_min_interval_seconds": 0.505}
     if job["issue"] == "7" and job["batch"].startswith("SI"):
-        return {"public_si_search": ["article_page", "author_page", "external_database"]}
+        return {**polling, "public_si_search": ["article_page", "author_page", "external_database"]}
     return {}
 
 
@@ -301,22 +312,48 @@ def current():
             "请先同步官方仓库 main，不能用旧版本分配任务。")
 
 
+def watch(jobs):
+    """Emit complete snapshots for the local runner. Never claim or start a job."""
+    while True:
+        started = time.monotonic()
+        checked_at = datetime.now(timezone.utc).isoformat(timespec="seconds")
+        current()
+        rows = [r for r in board(jobs) if r["issue"] in (6, 7) and r["action"] == "series"]
+        ready = [r for r in rows if r["state"] == "READY"]
+        active = [r for r in rows if r["state"] == "START"]
+        partial = [r for r in rows if r["state"] == "SENT" and r["covered"] < r["total"]]
+        stopped = [r for r in rows if r["state"] in {"HOLD", "BLOCKED", "REVIEW"}]
+        print(json.dumps({"checked_at_utc": checked_at, "claim_poll_seconds": CLAIM_POLL_SECONDS,
+                          "ready": ready, "active": active, "partial": partial, "stopped": stopped},
+                         ensure_ascii=False), flush=True)
+        if not (ready or active or partial):
+            return
+        # Count the check itself in the interval. Never overlap or queue missed ticks.
+        time.sleep(max(0, CLAIM_POLL_SECONDS - (time.monotonic() - started)))
+
+
 def run():
     global github
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--gh", action="store_true", help="Read the public repo via the signed-in GitHub CLI")
     parser.add_argument("--all", action="store_true", help="Include all waiting batches")
+    parser.add_argument("--watch", action="store_true", help="Print a read-only XML/SI snapshot every 180 seconds")
     sub = parser.add_subparsers(dest="command")
     check = sub.add_parser("check", help="Check a local attempt against its assigned range offline")
     check.add_argument("order")
     check.add_argument("attempt")
     args = parser.parse_args()
+    if args.watch and (args.command or args.all):
+        parser.error("--watch cannot be combined with check or --all")
     jobs = orders()
     if args.command == "check":
         verify(jobs[args.order], args.attempt)
         return
     if args.gh:
         github = gh_cli
+    if args.watch:
+        watch(jobs)
+        return
     current()
     rows = list(board(jobs))
     for row in rows:
@@ -328,5 +365,5 @@ def run():
 if __name__ == "__main__":
     try:
         run()
-    except (KeyError, TypeError, ValueError, OSError, csv.Error, subprocess.CalledProcessError) as exc:
+    except (KeyError, TypeError, ValueError, OSError, csv.Error, subprocess.SubprocessError) as exc:
         sys.exit(f"STOP 请核对 main、Issue 和 PR，勿重复接单。{exc}")
