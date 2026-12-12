@@ -229,6 +229,17 @@ def decide(job, progress, records, passed, is_open, authors):
     return state, len(seen), dict(counts), sorted(prs | ({pr} if pr else set()))
 
 
+def execution_options(job, state):
+    """Expose targets to the local runner without changing claim or receipt state."""
+    if job["action"] != "series" or state not in {"READY", "START", "SENT", "CHECKED", "ACCEPTED"}:
+        return {}
+    if job["issue"] == "6" and job["batch"].startswith("B") and state in {"READY", "START"}:
+        return {"target_download_workers": 8, "shared_min_interval_seconds": 0.505}
+    if job["issue"] == "7" and job["batch"].startswith("SI"):
+        return {"public_si_search": ["article_page", "author_page", "external_database"]}
+    return {}
+
+
 def board(jobs):
     opened = {i["number"]: i for i in pages("issues?state=open")}
     pulls = {n: {f["filename"]: f for f in pages(f"pulls/{n}/files")}
@@ -279,7 +290,7 @@ def board(jobs):
         yield {"order": key, "worker": job["worker"], "issue": n, "batch": batch,
                "range": f"{job['first']}-{job['last']}", "action": job["action"], "after": job["after"],
                "state": state, "claim": progress[3], "covered": seen, "total": len(job["ids"]),
-               "receipts": counts, "pr": numbers}
+               "receipts": counts, "pr": numbers, **execution_options(job, state)}
 
 
 def current():

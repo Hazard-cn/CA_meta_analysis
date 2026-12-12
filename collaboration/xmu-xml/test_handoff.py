@@ -495,6 +495,24 @@ class Handoff(unittest.TestCase):
 
 
 class PublishedDispatch(unittest.TestCase):
+    def test_parallel_work_only_for_eligible_batches(self):
+        xml = dict(issue="6", batch="B009", action="series")
+        si = dict(issue="7", batch="SI001", action="series")
+        for state in ("READY", "START"):
+            self.assertEqual(d.execution_options(xml, state),
+                             {"target_download_workers": 8, "shared_min_interval_seconds": 0.505})
+        for state in ("SENT", "CHECKED", "ACCEPTED"):
+            self.assertEqual(d.execution_options(xml, state), {})
+        for state in ("READY", "START", "SENT", "CHECKED", "ACCEPTED"):
+            self.assertEqual(d.execution_options(si, state),
+                             {"public_si_search": ["article_page", "author_page", "external_database"]})
+        for state in ("WAIT", "HOLD", "BLOCKED", "REVIEW"):
+            for job in (xml, si):
+                self.assertEqual(d.execution_options(job, state), {})
+        for job in (dict(xml, action="hold"), dict(si, action="probe"), dict(si, issue="2"),
+                    dict(issue="5", batch="AUTH", action="entitlement")):
+            self.assertEqual(d.execution_options(job, "READY"), {})
+
     def test_checked_in_orders_parse(self):
         self.assertIsInstance(d.orders(), dict)
 
