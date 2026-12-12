@@ -1,0 +1,7 @@
+paper_id,doi,catalog_http,object_http,route,object_ref,status,filename,bytes,sha256
+Se63e4b08dac9f105,10.1016/j.fcr.2019.04.005,200,,elsevier_api,,no_research_si,,,
+S2aecbef1aef1f49e,10.1016/j.fcr.2020.107781,200,200,elsevier_api,mmc1,local_only,,,
+Sdce506efad264b2c,10.1016/j.still.2013.07.014,200,200,elsevier_api,mmc2,local_only,,,
+Sdce506efad264b2c,10.1016/j.still.2013.07.014,200,200,elsevier_api,mmc1,local_only,,,
+Se3c44199914b1bfe,10.1016/j.still.2020.104791,200,200,elsevier_api,mmc1,local_only,,,
+Saf48768a3bdb662b,10.1016/j.still.2020.104840,200,,elsevier_api,,no_research_si,,,
